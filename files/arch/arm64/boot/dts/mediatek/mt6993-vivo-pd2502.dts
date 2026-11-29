@@ -19,7 +19,7 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte clk_ignore_unused pd_ignore_unused panic=5 pstore.backend=ramoops rdinit=/sbin/mainline_init";
+		bootargs = "console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte clk_ignore_unused pd_ignore_unused panic=5 rdinit=/sbin/mainline_init ramoops.mem_address=0xaec00000 ramoops.mem_size=0x310000 ramoops.console_size=0x200000 ramoops.pmsg_size=0x100000";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
@@ -27,7 +27,7 @@
 			width = <1260>;
 			height = <2800>;
 			stride = <5040>;
-			format = "a8r8g8b8";
+			format = "x8b8g8r8";
 		};
 	};
 
@@ -40,6 +40,14 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		ramoops: ramoops@aec00000 {
+			compatible = "ramoops";
+			reg = <0x0 0xaec00000 0x0 0x310000>;
+			record-size = <0x10000>;
+			console-size = <0x200000>;
+			pmsg-size = <0x100000>;
+		};
 	};
 };
 
@@ -48,9 +56,9 @@
 };
 
 &xsphy {
-	status = "disabled";
+	status = "okay";
 };
 
 &usb0 {
-	status = "disabled";
+	status = "okay";
 };
