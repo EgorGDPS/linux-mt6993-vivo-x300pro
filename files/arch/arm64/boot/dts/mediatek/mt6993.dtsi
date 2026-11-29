@@ -182,5 +182,20 @@
 			dma-coherent;
 			status = "disabled";
 		};
+
+		watchdog: watchdog@1c010000 {
+			compatible = "mediatek,mt6993-wdt", "mediatek,mt6589-wdt", "syscon", "simple-mfd";
+			reg = <0x0 0x1c010000 0x0 0x1000>;
+			#reset-cells = <1>;
+
+			reboot-mode {
+				compatible = "syscon-reboot-mode";
+				offset = <0x24>;
+				mask = <0xf>;
+				mode-charger = <0x1>;
+				mode-recovery = <0x2>;
+				mode-bootloader = <0x3>;
+			};
+		};
 	};
 };
