@@ -31,6 +31,49 @@ mkdir -p "$WORK_DIR/vboot"
     "$MAGISKBOOT" unpack -n "$WORK_DIR/vendor_boot_base.img" || true
     cp "$WORK_DIR/dtb.img" dtb
     cp "$REPO_DIR/prebuilt/bootconfig" bootconfig
+
+    if [ -f "$ARTIFACTS_DIR/busybox" ] && [ -f "vendor_ramdisk/ramdisk.cpio" ]; then
+        echo "   Injecting static busybox + /sbin/mainline_init into vendor_ramdisk/ramdisk.cpio..."
+        cat << 'EOF' > "$WORK_DIR/mainline_init"
+#!/bin/busybox sh
+/bin/busybox mkdir -p /proc /sys /dev /sys/kernel/config /sys/fs/pstore /tmp
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t configfs none /sys/kernel/config
+/bin/busybox mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+
+echo "=== MT6993 MAINLINE LINUX USERSPACE ===" > /dev/kmsg
+/bin/busybox dmesg > /dev/tty0 2>/dev/null || true
+
+UDC=$(/bin/busybox ls /sys/class/udc 2>/dev/null | /bin/busybox head -n 1)
+if [ -n "$UDC" ]; then
+    G=/sys/kernel/config/usb_gadget/g1
+    /bin/busybox mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/acm.usb0"
+    echo 0x18d1 > "$G/idVendor"
+    echo 0x4ee7 > "$G/idProduct"
+    echo "vivo" > "$G/strings/0x409/manufacturer"
+    echo "X300 Pro Mainline" > "$G/strings/0x409/product"
+    echo "MT6993" > "$G/strings/0x409/serialnumber"
+    echo "ACM" > "$G/configs/c.1/strings/0x409/configuration"
+    /bin/busybox ln -s "$G/functions/acm.usb0" "$G/configs/c.1/"
+    echo "$UDC" > "$G/UDC"
+    /bin/busybox sleep 1
+    if [ -c /dev/ttyGS0 ]; then
+        /bin/busybox dmesg > /dev/ttyGS0
+        while true; do
+            /bin/busybox sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1 || /bin/busybox sleep 1
+        done
+    fi
+fi
+
+while true; do
+    /bin/busybox sleep 10
+done
+EOF
+        "$MAGISKBOOT" cpio vendor_ramdisk/ramdisk.cpio "mkdir 0755 bin" "mkdir 0755 sbin" "add 0755 bin/busybox $(realpath "$ARTIFACTS_DIR/busybox")" "add 0755 sbin/mainline_init $WORK_DIR/mainline_init"
+    fi
+
     "$MAGISKBOOT" repack -n "$WORK_DIR/vendor_boot_base.img" "$OUT_DIR/vendor_boot-mainline.img"
 )
 
