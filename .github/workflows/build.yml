@@ -45,10 +45,10 @@ jobs:
           chmod +x bringup/scripts/apply_tree.sh
           ./bringup/scripts/apply_tree.sh linux
 
-      - name: Configure kernel (defconfig + mt6993.config)
+      - name: Configure kernel (allnoconfig + mt6993.config)
         working-directory: linux
         run: |
-          make defconfig
+          make allnoconfig
           ./scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/mt6993.config
           make olddefconfig
 
