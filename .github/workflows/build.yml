@@ -55,7 +55,7 @@ jobs:
       - name: Build Image.gz and MT6993 DTB natively on ARM64
         working-directory: linux
         run: |
-          make -j"$(nproc)" Image.gz mediatek/mt6993-vivo-pd2502.dtb
+          make -j"$(nproc)" DTC_FLAGS="-p 65536" Image.gz mediatek/mt6993-vivo-pd2502.dtb
 
       - name: Collect build artifacts
         run: |
