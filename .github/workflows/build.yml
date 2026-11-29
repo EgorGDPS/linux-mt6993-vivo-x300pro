@@ -45,10 +45,12 @@ jobs:
           chmod +x bringup/scripts/apply_tree.sh
           ./bringup/scripts/apply_tree.sh linux
 
-      - name: Configure kernel (allnoconfig + mt6993.config)
+      - name: Configure kernel (defconfig + mt6993.config)
         working-directory: linux
         run: |
-          make allnoconfig
+          make defconfig
+          ./scripts/config --disable ARCH_ACTIONS --disable ARCH_SUNXI --disable ARCH_ALPINE --disable ARCH_APPLE --disable ARCH_BCM --disable ARCH_BCM2835 --disable ARCH_BCM_IPROC --disable ARCH_BERLIN --disable ARCH_BRCMSTB --disable ARCH_EXYNOS --disable ARCH_K3 --disable ARCH_LG1K --disable ARCH_HISI --disable ARCH_KEEMBAY --disable ARCH_MESON --disable ARCH_MVEBU --disable ARCH_MXC --disable ARCH_MA35 --disable ARCH_NPCM --disable ARCH_QCOM --disable ARCH_REALTEK --disable ARCH_RENESAS --disable ARCH_ROCKCHIP --disable ARCH_SEATTLE --disable ARCH_INTEL_SOCFPGA --disable ARCH_STM32 --disable ARCH_SYNQUACER --disable ARCH_TEGRA --disable ARCH_SPRD --disable ARCH_THUNDER --disable ARCH_THUNDER2 --disable ARCH_UNIPHIER --disable ARCH_VEXPRESS --disable ARCH_VISCONTI --disable ARCH_XGENE --disable ARCH_ZYNQMP
+          ./scripts/config --disable SOUND --disable WLAN --disable BT --disable PCI --disable DRM_NOUVEAU --disable DRM_AMDGPU --disable DRM_ETNAVIV --disable DRM_LIMA --disable DRM_PANFROST --disable DRM_PANTHOR --disable VIRTUALIZATION --disable KVM
           ./scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/mt6993.config
           make olddefconfig
 
