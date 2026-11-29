@@ -62,6 +62,7 @@ jobs:
           mkdir -p artifacts
           cp linux/arch/arm64/boot/Image.gz artifacts/
           cp linux/arch/arm64/boot/dts/mediatek/mt6993-vivo-pd2502.dtb artifacts/
+          python3 bringup/scripts/pack_dt_table.py artifacts/dtb.img artifacts/mt6993-vivo-pd2502.dtb
           cp linux/.config artifacts/kernel.config
           ls -lh artifacts/
 

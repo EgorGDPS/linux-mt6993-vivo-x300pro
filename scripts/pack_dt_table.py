@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Wrap one or more raw FDT (.dtb) files into an Android dt_table_header image (magic 0xd7b7ab1e)."""
+import struct
+import sys
+
+DT_TABLE_MAGIC = 0xd7b7ab1e
+HEADER_SIZE = 32
+ENTRY_SIZE = 32
+
+def pack_dt_table(dtb_paths, out_path):
+    entries_data = []
+    for p in dtb_paths:
+        with open(p, "rb") as f:
+            entries_data.append(f.read())
+
+    count = len(entries_data)
+    offset = HEADER_SIZE + count * ENTRY_SIZE
+    entry_headers = bytearray()
+    payload = bytearray()
+
+    for data in entries_data:
+        dt_size = len(data)
+        entry_headers += struct.pack(">8I", dt_size, offset, 0, 0, 0, 0, 0, 0)
+        payload += data
+        offset += dt_size
+
+    total_size = HEADER_SIZE + len(entry_headers) + len(payload)
+    header = struct.pack(">8I", DT_TABLE_MAGIC, total_size, HEADER_SIZE, ENTRY_SIZE, count, HEADER_SIZE, 4096, 0)
+
+    with open(out_path, "wb") as out:
+        out.write(header)
+        out.write(entry_headers)
+        out.write(payload)
+
+    print(f"Packed {count} DTB(s) into {out_path} ({total_size} bytes)")
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        print("Usage: pack_dt_table.py <out.img> <in1.dtb> [in2.dtb ...]")
+        sys.exit(1)
+    pack_dt_table(sys.argv[2:], sys.argv[1])
