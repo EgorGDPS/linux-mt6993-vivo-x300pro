@@ -48,9 +48,9 @@
 };
 
 &xsphy {
-	status = "okay";
+	status = "disabled";
 };
 
 &usb0 {
-	status = "okay";
+	status = "disabled";
 };

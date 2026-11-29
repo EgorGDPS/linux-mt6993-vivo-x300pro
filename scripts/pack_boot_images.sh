@@ -73,8 +73,9 @@ done
 EOF
         mkdir -p "$WORK_DIR/initfs/bin" "$WORK_DIR/initfs/sbin" "$WORK_DIR/initfs/proc" "$WORK_DIR/initfs/sys" "$WORK_DIR/initfs/dev" "$WORK_DIR/initfs/tmp"
         cp "$ARTIFACTS_DIR/busybox" "$WORK_DIR/initfs/bin/busybox"
+        cp "$WORK_DIR/mainline_init" "$WORK_DIR/initfs/init"
         cp "$WORK_DIR/mainline_init" "$WORK_DIR/initfs/sbin/mainline_init"
-        chmod 0755 "$WORK_DIR/initfs/bin/busybox" "$WORK_DIR/initfs/sbin/mainline_init"
+        chmod 0755 "$WORK_DIR/initfs/bin/busybox" "$WORK_DIR/initfs/init" "$WORK_DIR/initfs/sbin/mainline_init"
         ( cd "$WORK_DIR/initfs" && find . | cpio -o -H newc --quiet > "$WORK_DIR/ramdisk_raw.cpio" )
         "$MAGISKBOOT" compress=lz4_legacy "$WORK_DIR/ramdisk_raw.cpio" vendor_ramdisk/ramdisk.cpio
     fi
