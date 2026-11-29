@@ -19,7 +19,7 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "console=tty0 fbcon=font:TER16x32 clk_ignore_unused pd_ignore_unused pstore.backend=ramoops";
+		bootargs = "console=tty0 fbcon=font:TER16x32 clk_ignore_unused pd_ignore_unused panic=30 pstore.backend=ramoops";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
@@ -28,32 +28,12 @@
 			height = <2800>;
 			stride = <5040>;
 			format = "a8r8g8b8";
-			memory-region = <&fb_reserved>;
 		};
 	};
 
 	memory@80000000 {
 		device_type = "memory";
 		reg = <0x0 0x80000000 0x0 0x80000000>;
-	};
-
-	reserved-memory {
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-
-		ramoops@aec00000 {
-			compatible = "ramoops";
-			reg = <0x0 0xaec00000 0x0 0x310000>;
-			record-size = <0x10000>;
-			console-size = <0x200000>;
-			pmsg-size = <0x100000>;
-		};
-
-		fb_reserved: framebuffer@fd470000 {
-			reg = <0x0 0xfd470000 0x0 0x02b00000>;
-			no-map;
-		};
 	};
 };
 
