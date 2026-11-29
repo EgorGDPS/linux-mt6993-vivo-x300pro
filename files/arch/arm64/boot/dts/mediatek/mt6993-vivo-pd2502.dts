@@ -48,7 +48,6 @@
 		ramoops: ramoops@aec00000 {
 			compatible = "ramoops";
 			reg = <0x0 0xaec00000 0x0 0x310000>;
-			record-size = <0x10000>;
 			console-size = <0x200000>;
 			pmsg-size = <0x100000>;
 		};
