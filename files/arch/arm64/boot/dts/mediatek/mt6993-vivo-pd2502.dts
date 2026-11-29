@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Device Tree Source for vivo X300 Pro (PD2502) - MediaTek MT6993
+ */
+
+/dts-v1/;
+
+#include "mt6993.dtsi"
+
+/ {
+	model = "vivo X300 Pro (PD2502)";
+	compatible = "vivo,pd2502", "mediatek,mt6993";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:921600n8";
+		bootargs = "console=ttyS0,921600n8 earlycon=uart8250,mmio32,0x16000000 pstore.backend=ramoops";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ramoops@aec00000 {
+			compatible = "ramoops";
+			reg = <0x0 0xaec00000 0x0 0x310000>;
+			record-size = <0x10000>;
+			console-size = <0x200000>;
+			pmsg-size = <0x100000>;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};

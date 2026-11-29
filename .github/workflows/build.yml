@@ -1,0 +1,72 @@
+name: Build Mainline Linux Kernel (ARM64 Native)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      linux_ref:
+        description: 'Upstream Linux git tag or branch (e.g. v6.13, master)'
+        required: false
+        default: 'v6.13'
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check native architecture
+        run: |
+          uname -a
+          nproc
+
+      - name: Checkout bringup repository
+        uses: actions/checkout@v4
+        with:
+          path: bringup
+
+      - name: Install native kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            device-tree-compiler cpio lz4 python3 git dwarves
+
+      - name: Shallow clone upstream mainline Linux
+        run: |
+          LINUX_REF="${{ github.event.inputs.linux_ref || 'v6.13' }}"
+          echo "Cloning Linux ref: $LINUX_REF"
+          git clone --depth 1 --branch "$LINUX_REF" \
+            https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
+
+      - name: Apply MT6993 / vivo X300 Pro bringup tree
+        run: |
+          chmod +x bringup/scripts/apply_tree.sh
+          ./bringup/scripts/apply_tree.sh linux
+
+      - name: Configure kernel (defconfig + mt6993.config)
+        working-directory: linux
+        run: |
+          make defconfig
+          ./scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/mt6993.config
+          make olddefconfig
+
+      - name: Build Image.gz and MT6993 DTB natively on ARM64
+        working-directory: linux
+        run: |
+          make -j"$(nproc)" Image.gz mediatek/mt6993-vivo-pd2502.dtb
+
+      - name: Collect build artifacts
+        run: |
+          mkdir -p artifacts
+          cp linux/arch/arm64/boot/Image.gz artifacts/
+          cp linux/arch/arm64/boot/dts/mediatek/mt6993-vivo-pd2502.dtb artifacts/
+          cp linux/.config artifacts/kernel.config
+          ls -lh artifacts/
+
+      - name: Upload kernel & DTB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt6993-mainline-kernel
+          path: artifacts/
