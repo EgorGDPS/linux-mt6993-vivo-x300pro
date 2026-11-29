@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ARTIFACTS_DIR="${1:?Usage: pack_boot_images.sh <artifacts-dir-with-Image.gz-and-dtb>}"
+ARTIFACTS_DIR="$(realpath "${1:?Usage: pack_boot_images.sh <artifacts-dir-with-Image.gz-and-dtb>}")"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -32,8 +32,8 @@ mkdir -p "$WORK_DIR/vboot"
     cp "$WORK_DIR/dtb.img" dtb
     cp "$REPO_DIR/prebuilt/bootconfig" bootconfig
 
-    if [ -f "$ARTIFACTS_DIR/busybox" ] && [ -f "vendor_ramdisk/ramdisk.cpio" ]; then
-        echo "   Injecting static busybox + /sbin/mainline_init into vendor_ramdisk/ramdisk.cpio..."
+    if [ -f "$ARTIFACTS_DIR/busybox" ] && [ -d "vendor_ramdisk" ]; then
+        echo "   Building clean BusyBox initramfs (bin/busybox + /sbin/mainline_init) into vendor_ramdisk/ramdisk.cpio..."
         cat << 'EOF' > "$WORK_DIR/mainline_init"
 #!/bin/busybox sh
 /bin/busybox mkdir -p /proc /sys /dev /sys/kernel/config /sys/fs/pstore /tmp
@@ -71,7 +71,12 @@ while true; do
     /bin/busybox sleep 10
 done
 EOF
-        "$MAGISKBOOT" cpio vendor_ramdisk/ramdisk.cpio "mkdir 0755 bin" "mkdir 0755 sbin" "add 0755 bin/busybox $(realpath "$ARTIFACTS_DIR/busybox")" "add 0755 sbin/mainline_init $WORK_DIR/mainline_init"
+        mkdir -p "$WORK_DIR/initfs/bin" "$WORK_DIR/initfs/sbin" "$WORK_DIR/initfs/proc" "$WORK_DIR/initfs/sys" "$WORK_DIR/initfs/dev" "$WORK_DIR/initfs/tmp"
+        cp "$ARTIFACTS_DIR/busybox" "$WORK_DIR/initfs/bin/busybox"
+        cp "$WORK_DIR/mainline_init" "$WORK_DIR/initfs/sbin/mainline_init"
+        chmod 0755 "$WORK_DIR/initfs/bin/busybox" "$WORK_DIR/initfs/sbin/mainline_init"
+        ( cd "$WORK_DIR/initfs" && find . | cpio -o -H newc --quiet > "$WORK_DIR/ramdisk_raw.cpio" )
+        "$MAGISKBOOT" compress=lz4_legacy "$WORK_DIR/ramdisk_raw.cpio" vendor_ramdisk/ramdisk.cpio
     fi
 
     "$MAGISKBOOT" repack -n "$WORK_DIR/vendor_boot_base.img" "$OUT_DIR/vendor_boot-mainline.img"
