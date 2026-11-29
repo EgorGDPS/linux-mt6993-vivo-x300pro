@@ -30,7 +30,7 @@ with open(path, "r") as f:
 if "mt6993_fb_bar" not in src:
     helper = """
 #include <asm/early_ioremap.h>
-static noinline void mt6993_fb_bar(unsigned int idx, u32 argb)
+static __init noinline void mt6993_fb_bar(unsigned int idx, u32 argb)
 {
 	unsigned long off = (unsigned long)idx * 1260UL * 60UL * 4UL;
 	volatile u32 __iomem *fb = (volatile u32 __iomem *)early_memremap(0xfd470000UL + off, 1260UL * 60UL * 4UL);
