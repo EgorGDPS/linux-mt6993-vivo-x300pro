@@ -15,9 +15,9 @@ if [ -z "$MAGISKBOOT" ]; then
     exit 1
 fi
 
-IMAGE_GZ="$ARTIFACTS_DIR/Image.gz"
-DTB_RAW="$ARTIFACTS_DIR/mt6993-vivo-pd2502.dtb"
-OUT_DIR="$ARTIFACTS_DIR/images"
+IMAGE_GZ="$(realpath "$ARTIFACTS_DIR/Image.gz")"
+DTB_RAW="$(realpath "$ARTIFACTS_DIR/mt6993-vivo-pd2502.dtb")"
+OUT_DIR="$(realpath "$ARTIFACTS_DIR")/images"
 mkdir -p "$OUT_DIR"
 
 echo "1. Packing Android DT table (dtb.img)..."
@@ -28,7 +28,7 @@ xz -dc "$REPO_DIR/prebuilt/vendor_boot_base.img.xz" > "$WORK_DIR/vendor_boot_bas
 mkdir -p "$WORK_DIR/vboot"
 (
     cd "$WORK_DIR/vboot"
-    "$MAGISKBOOT" unpack -n "$WORK_DIR/vendor_boot_base.img"
+    "$MAGISKBOOT" unpack -n "$WORK_DIR/vendor_boot_base.img" || true
     cp "$WORK_DIR/dtb.img" dtb
     cp "$REPO_DIR/prebuilt/bootconfig" bootconfig
     "$MAGISKBOOT" repack -n "$WORK_DIR/vendor_boot_base.img" "$OUT_DIR/vendor_boot-mainline.img"
