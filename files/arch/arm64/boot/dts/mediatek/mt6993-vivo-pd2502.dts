@@ -16,8 +16,20 @@
 	};
 
 	chosen {
-		stdout-path = "serial0:921600n8";
-		bootargs = "console=ttyS0,921600n8 earlycon=uart8250,mmio32,0x16000000 pstore.backend=ramoops";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		bootargs = "console=tty0 fbcon=font:TER16x32 clk_ignore_unused pd_ignore_unused pstore.backend=ramoops";
+
+		framebuffer0: framebuffer@fd470000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfd470000 0x0 0x00d75400>;
+			width = <1260>;
+			height = <2800>;
+			stride = <5040>;
+			format = "a8r8g8b8";
+			memory-region = <&fb_reserved>;
+		};
 	};
 
 	memory@80000000 {
@@ -36,6 +48,11 @@
 			record-size = <0x10000>;
 			console-size = <0x200000>;
 			pmsg-size = <0x100000>;
+		};
+
+		fb_reserved: framebuffer@fd470000 {
+			reg = <0x0 0xfd470000 0x0 0x02b00000>;
+			no-map;
 		};
 	};
 };
