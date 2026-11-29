@@ -19,7 +19,7 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "console=tty0 fbcon=font:TER16x32 clk_ignore_unused pd_ignore_unused panic=30 pstore.backend=ramoops";
+		bootargs = "console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte clk_ignore_unused pd_ignore_unused panic=30 pstore.backend=ramoops";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
