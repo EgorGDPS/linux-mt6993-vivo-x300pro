@@ -67,7 +67,6 @@ static __init noinline void mt6993_ckpt(const char *msg)
         ("parse_early_param();", "CKPT3: parse_early_param\\n"),
         ("arm64_memblock_init();", "CKPT4: arm64_memblock_init\\n"),
         ("paging_init();", "CKPT5: paging_init\\n"),
-        ("psci_dt_init();", "CKPT6: psci_dt_init\\n"),
     ]:
         if target in src:
             src = src.replace(target, f'{target}\n\tmt6993_ckpt("{label}");', 1)
