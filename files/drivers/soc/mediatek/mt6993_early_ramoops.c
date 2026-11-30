@@ -17,7 +17,7 @@
 #include <asm/early_ioremap.h>
 
 #define EARLY_RAMOOPS_ADDR	0xaec0f000UL
-#define EARLY_RAMOOPS_EARLY_SZ	0x00040000UL /* 256 KiB (fits NR_FIX_BTMAPS) */
+#define EARLY_RAMOOPS_EARLY_SZ	0x00010000UL /* 64 KiB (safe within NR_FIX_BTMAPS) */
 #define EARLY_RAMOOPS_FULL_SZ	0x00200000UL /* 2 MiB */
 #define PERSISTENT_RAM_SIG	0x43474244U  /* "DBGC" */
 
@@ -83,20 +83,30 @@ static void early_ramoops_write_common(struct console *con, const char *s,
 static int __init early_ramoops_setup(struct earlycon_device *dev,
 				      const char *opt)
 {
+	u32 existing_size = 0;
+
 	early_buf = (struct early_pram_buf *)
 		early_memremap(EARLY_RAMOOPS_ADDR, EARLY_RAMOOPS_EARLY_SZ);
 	if (!early_buf)
 		return -ENOMEM;
 
 	pram_cap = EARLY_RAMOOPS_EARLY_SZ - sizeof(struct early_pram_buf);
-	pram_pos = 0;
-	pram_len = 0;
+	/* Preserve pre-earlycon messages (uniLoader / setup_arch checkpoints) */
+	if (early_buf->sig == PERSISTENT_RAM_SIG &&
+	    early_buf->start == 0 &&
+	    early_buf->size < pram_cap &&
+	    early_buf->size < 4096) {
+		existing_size = early_buf->size;
+	} else {
+		early_buf->sig = PERSISTENT_RAM_SIG;
+		early_buf->start = 0;
+		early_buf->size = 0;
+		clean_dcache_line(early_buf);
+		dsb(sy);
+	}
 
-	early_buf->sig = PERSISTENT_RAM_SIG;
-	early_buf->start = 0;
-	early_buf->size = 0;
-	clean_dcache_line(early_buf);
-	dsb(sy);
+	pram_pos = existing_size;
+	pram_len = existing_size;
 
 	dev->con->write = early_ramoops_write_common;
 	return 0;

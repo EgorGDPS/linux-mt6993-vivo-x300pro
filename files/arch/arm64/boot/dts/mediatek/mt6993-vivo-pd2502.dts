@@ -19,14 +19,14 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte clk_ignore_unused pd_ignore_unused panic=5 rdinit=/sbin/mainline_init ramoops.mem_address=0xaec00000 ramoops.mem_size=0x310000 ramoops.console_size=0x200000 ramoops.pmsg_size=0x100000";
+		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte clk_ignore_unused pd_ignore_unused panic=5 rdinit=/sbin/mainline_init";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
-			reg = <0x0 0xfd470000 0x0 0x00d75400>;
+			reg = <0x0 0xfd470000 0x0 0x00dc0000>;
 			width = <1260>;
 			height = <2800>;
-			stride = <5040>;
+			stride = <5120>;
 			format = "x8b8g8r8";
 		};
 	};
@@ -52,14 +52,21 @@
 	};
 };
 
+/*
+ * Keep uart0, xsphy, and usb0 disabled during initial Stage-1 bringup until
+ * pericfg_ao (0x16640000), ap_pd_clk HWV (0x1c040000 ssusb_p0/ssusb_dp_phy_p0),
+ * cksys_vlp (0x1c200000), usb0cfg_ao (0x167a0000), and SPMI mt6379 eUSB2
+ * repeater clocks/domains are enabled; probing them ungated locks up MMIO
+ * before mtk_wdt_probe() runs.
+ */
 &uart0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &xsphy {
-	status = "okay";
+	status = "disabled";
 };
 
 &usb0 {
-	status = "okay";
+	status = "disabled";
 };
