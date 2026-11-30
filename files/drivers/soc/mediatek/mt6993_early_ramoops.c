@@ -2,8 +2,8 @@
 /*
  * Early ramoops console for MT6993 bringup.
  * Phase 1 (earlycon): runs inside parse_early_param() at 0.000000s using
- *   early_memremap(0xaec00000, 256 KiB) + dc cvac cache clean.
- * Phase 2 (console_initcall): switches to ioremap_wc(0xaec00000, 2 MiB)
+ *   early_memremap(0xaec0f000, 256 KiB) + dc cvac cache clean.
+ * Phase 2 (console_initcall): switches to ioremap_wc(0xaec0f000, 2 MiB)
  *   before early_ioremap window is torn down.
  */
 
@@ -16,7 +16,7 @@
 #include <asm/barrier.h>
 #include <asm/early_ioremap.h>
 
-#define EARLY_RAMOOPS_ADDR	0xaec00000UL
+#define EARLY_RAMOOPS_ADDR	0xaec0f000UL
 #define EARLY_RAMOOPS_EARLY_SZ	0x00040000UL /* 256 KiB (fits NR_FIX_BTMAPS) */
 #define EARLY_RAMOOPS_FULL_SZ	0x00200000UL /* 2 MiB */
 #define PERSISTENT_RAM_SIG	0x43474244U  /* "DBGC" */

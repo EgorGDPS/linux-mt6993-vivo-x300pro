@@ -41,7 +41,7 @@ static __init noinline void mt6993_ckpt(const char *msg)
 {
 	struct { u32 sig; u32 start; u32 size; char data[4084]; } *b;
 	size_t n = strlen(msg);
-	b = early_memremap(0xaec00000UL, 4096);
+	b = early_memremap(0xaec0f000UL, 4096);
 	if (!b)
 		return;
 	if (mt6993_ckpt_pos == 0) {
