@@ -34,7 +34,7 @@ Builds are compiled **natively on ARM64** using GitHub's `ubuntu-24.04-arm` runn
 
 ## Building
 
-Push to `main` or trigger **Build Mainline Linux Kernel (ARM64 Native)** via GitHub Actions (`workflow_dispatch`) with any upstream Linux tag/branch (default `v6.13`). Artifacts produced:
+Push to `main` or trigger **Build Mainline Linux Kernel (ARM64 Native)** via GitHub Actions (`workflow_dispatch`) with any upstream Linux tag/branch (default `v7.3`). Artifacts produced:
 - `Image.gz`
 - `mt6993-vivo-pd2502.dtb`
 - `kernel.config`
