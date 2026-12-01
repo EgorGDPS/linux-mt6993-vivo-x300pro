@@ -19,7 +19,7 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte clk_ignore_unused pd_ignore_unused panic=5 rdinit=/sbin/mainline_init";
+		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte arm64.nogcs arm64.nompam clk_ignore_unused pd_ignore_unused panic=5 rdinit=/sbin/mainline_init";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
