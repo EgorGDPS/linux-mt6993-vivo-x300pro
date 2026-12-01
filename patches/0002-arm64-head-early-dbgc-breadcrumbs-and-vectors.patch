@@ -1,5 +1,5 @@
 diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
-index 5ab1970..7ac6dff 100644
+index 5ab1970..7ea76dc 100644
 --- a/arch/arm64/kernel/head.S
 +++ b/arch/arm64/kernel/head.S
 @@ -86,6 +86,12 @@ SYM_CODE_START(primary_entry)
@@ -60,7 +60,7 @@ index 5ab1970..7ac6dff 100644
  	adrp	x1, early_init_stack
  	mov	sp, x1
  	mov	x29, xzr
-@@ -533,7 +546,181 @@ SYM_FUNC_START_LOCAL(__primary_switch)
+@@ -533,7 +546,183 @@ SYM_FUNC_START_LOCAL(__primary_switch)
  	mov	x1, x21				// pass the FDT
  	bl	__pi_early_map_kernel		// Map and relocate the kernel
  
@@ -71,6 +71,8 @@ index 5ab1970..7ac6dff 100644
  	adrp	x0, KERNEL_START		// __pa(KERNEL_START)
  	br	x8
  SYM_FUNC_END(__primary_switch)
++
++	__INIT
 +
 +/*
 + * Append NUL-terminated string in x9 to DBGC buffer at 0xaec0f000.
@@ -243,7 +245,7 @@ index 5ab1970..7ac6dff 100644
 +	wfi
 +	b	11b
 diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
-index b8edc57..c0c4106 100644
+index b8edc57..75dac0c 100644
 --- a/arch/arm64/mm/proc.S
 +++ b/arch/arm64/mm/proc.S
 @@ -507,6 +507,9 @@ alternative_else_nop_endif
@@ -275,10 +277,11 @@ index b8edc57..c0c4106 100644
  
  	/*
  	 * Prepare SCTLR
-@@ -548,6 +558,12 @@ alternative_else_nop_endif
+@@ -548,6 +558,13 @@ alternative_else_nop_endif
  	mov_q	x0, INIT_SCTLR_EL1_MMU_ON
  	ret					// return to head.S
  
++	__INIT
 +.Lmt_c1:	.asciz "C1\n"
 +.Lmt_c2:	.asciz "C2\n"
 +.Lmt_c3:	.asciz "C3\n"
