@@ -245,7 +245,7 @@ index 5ab1970..7ea76dc 100644
 +	wfi
 +	b	11b
 diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
-index b8edc57..75dac0c 100644
+index b8edc57..6c3beb9 100644
 --- a/arch/arm64/mm/proc.S
 +++ b/arch/arm64/mm/proc.S
 @@ -507,6 +507,9 @@ alternative_else_nop_endif
@@ -277,17 +277,14 @@ index b8edc57..75dac0c 100644
  
  	/*
  	 * Prepare SCTLR
-@@ -548,6 +558,13 @@ alternative_else_nop_endif
- 	mov_q	x0, INIT_SCTLR_EL1_MMU_ON
- 	ret					// return to head.S
- 
+@@ -552,3 +562,10 @@ alternative_else_nop_endif
+ 	.unreq	tcr
+ 	.unreq	tcr2
+ SYM_FUNC_END(__cpu_setup)
++
 +	__INIT
 +.Lmt_c1:	.asciz "C1\n"
 +.Lmt_c2:	.asciz "C2\n"
 +.Lmt_c3:	.asciz "C3\n"
 +.Lmt_c4:	.asciz "C4\n"
 +	.balign 4
-+
- 	.unreq	mair
- 	.unreq	tcr
- 	.unreq	tcr2
