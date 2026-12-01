@@ -1,0 +1,290 @@
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index 5ab1970..7ac6dff 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -86,6 +86,12 @@ SYM_CODE_START(primary_entry)
+ 	bl	record_mmu_state
+ 	bl	preserve_boot_args
+ 
++	adr_l	x8, mt6993_early_vectors
++	msr	vbar_el1, x8
++	isb
++	adr_l	x9, .Lmt_h1
++	bl	mt6993_idmap_puts
++
+ 	adrp	x1, early_init_stack
+ 	mov	sp, x1
+ 	mov	x29, xzr
+@@ -116,9 +122,13 @@ SYM_CODE_START(primary_entry)
+ 	adr_l	x2, dcache_clean_poc
+ 	blr	x2
+ 
+-1:	mov	x0, x19
++1:	adr_l	x9, .Lmt_h2
++	bl	mt6993_idmap_puts
++	mov	x0, x19
+ 	bl	init_kernel_el			// w0=cpu_boot_mode
+ 	mov	x20, x0
++	adr_l	x9, .Lmt_h3
++	bl	mt6993_idmap_puts
+ 
+ 	/*
+ 	 * The following calls CPU setup code, see arch/arm64/mm/proc.S for
+@@ -127,6 +137,8 @@ SYM_CODE_START(primary_entry)
+ 	 * the TCR will have been set.
+ 	 */
+ 	bl	__cpu_setup			// initialise processor
++	adr_l	x9, .Lmt_h4
++	bl	mt6993_idmap_puts
+ 	b	__primary_switch
+ SYM_CODE_END(primary_entry)
+ 
+@@ -221,9 +233,7 @@ SYM_FUNC_START_LOCAL(__primary_switched)
+ 	adr_l	x4, init_task
+ 	init_cpu_task x4, x5, x6
+ 
+-	adr_l	x8, vectors			// load VBAR_EL1 with virtual
+-	msr	vbar_el1, x8			// vector table address
+-	isb
++	/* keep mt6993_early_vectors until setup_arch restores vectors */
+ 
+ 	stp	x29, x30, [sp, #-16]!
+ 	mov	x29, sp
+@@ -526,6 +536,9 @@ SYM_FUNC_START_LOCAL(__primary_switch)
+ 	adrp	x2, init_idmap_pg_dir
+ 	bl	__enable_mmu
+ 
++	adr_l	x9, .Lmt_h5
++	bl	mt6993_idmap_puts
++
+ 	adrp	x1, early_init_stack
+ 	mov	sp, x1
+ 	mov	x29, xzr
+@@ -533,7 +546,181 @@ SYM_FUNC_START_LOCAL(__primary_switch)
+ 	mov	x1, x21				// pass the FDT
+ 	bl	__pi_early_map_kernel		// Map and relocate the kernel
+ 
++	adr_l	x9, .Lmt_h6
++	bl	mt6993_idmap_puts
++
+ 	ldr	x8, =__primary_switched
+ 	adrp	x0, KERNEL_START		// __pa(KERNEL_START)
+ 	br	x8
+ SYM_FUNC_END(__primary_switch)
++
++/*
++ * Append NUL-terminated string in x9 to DBGC buffer at 0xaec0f000.
++ * Uses only x9..x14; preserves x0..x8, x15..x29, x30.
++ */
++SYM_FUNC_START(mt6993_idmap_puts)
++	movz	x10, #0xf000
++	movk	x10, #0xaec0, lsl #16
++	mrs	x11, sctlr_el1
++	tbz	x11, #0, 1f
++	bic	x12, x11, #1
++	bic	x12, x12, #4
++	msr	sctlr_el1, x12
++	isb
++1:
++	ldr	w12, [x10]
++	movz	w13, #0x4244
++	movk	w13, #0x4347, lsl #16
++	cmp	w12, w13
++	b.ne	2f
++	ldr	w12, [x10, #4]
++	cbnz	w12, 2f
++	ldr	w12, [x10, #8]
++	cmp	w12, #4000
++	b.lo	3f
++2:
++	str	w13, [x10]
++	str	wzr, [x10, #4]
++	mov	w12, wzr
++	str	wzr, [x10, #8]
++3:
++	ldrb	w13, [x9], #1
++	cbz	w13, 4f
++	add	x14, x10, #12
++	strb	w13, [x14, x12]
++	add	w12, w12, #1
++	cmp	w12, #4080
++	b.lo	3b
++4:
++	str	w12, [x10, #8]
++	mov	x13, x10
++	add	x14, x10, #4096
++5:
++	dc	cvac, x13
++	add	x13, x13, #64
++	cmp	x13, x14
++	b.lo	5b
++	dsb	sy
++	tbz	x11, #0, 6f
++	msr	sctlr_el1, x11
++	isb
++6:
++	ret
++SYM_FUNC_END(mt6993_idmap_puts)
++
++.Lmt_h1:		.asciz "H1\n"
++.Lmt_h2:		.asciz "H2\n"
++.Lmt_h3:		.asciz "H3\n"
++.Lmt_h4:		.asciz "H4\n"
++.Lmt_h5:		.asciz "H5\n"
++.Lmt_h6:		.asciz "H6\n"
++.Lmt_exc_hdr:	.asciz "EXC v="
++.Lmt_esr:	.asciz " esr=0x"
++.Lmt_elr:	.asciz " elr=0x"
++.Lmt_far:	.asciz " far=0x"
++.Lmt_sctlr:	.asciz " sctlr=0x"
++.Lmt_nl:		.asciz "\n"
++	.balign 4
++
++/* Append 64-bit hex in x0 to DBGC buffer at 0xaec0f000 (MMU must already be off). */
++.Lmt6993_puts_hex64:
++	mov	x8, x30
++	movz	x9, #0xf000
++	movk	x9, #0xaec0, lsl #16
++	ldr	w12, [x9, #8]
++	add	x14, x9, #12
++	mov	x15, #60
++7:
++	cmp	w12, #4080
++	b.hs	8f
++	lsr	x13, x0, x15
++	and	x13, x13, #0xf
++	cmp	w13, #9
++	b.ls	9f
++	add	w13, w13, #('a' - 10)
++	b	10f
++9:
++	add	w13, w13, #'0'
++10:
++	strb	w13, [x14, x12]
++	add	w12, w12, #1
++	subs	x15, x15, #4
++	b.ge	7b
++8:
++	str	w12, [x9, #8]
++	ret	x8
++
++	.balign 2048
++SYM_CODE_START_LOCAL(mt6993_early_vectors)
++	.balign 128
++	mov	x15, #0
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #1
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #2
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #3
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #4
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #5
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #6
++	b	.Lmt6993_trap_common
++	.balign 128
++	mov	x15, #7
++	b	.Lmt6993_trap_common
++SYM_CODE_END(mt6993_early_vectors)
++
++.Lmt6993_trap_common:
++	mrs	x11, sctlr_el1
++	bic	x12, x11, #1
++	bic	x12, x12, #4
++	msr	sctlr_el1, x12
++	isb
++	mov	x19, x15
++	mrs	x20, esr_el1
++	mrs	x21, elr_el1
++	mrs	x22, far_el1
++	mov	x23, x11
++	adr	x9, .Lmt_exc_hdr
++	bl	mt6993_idmap_puts
++	movz	x9, #0xf000
++	movk	x9, #0xaec0, lsl #16
++	ldr	w12, [x9, #8]
++	cmp	w12, #4080
++	b.hs	12f
++	add	x14, x9, #12
++	add	w13, w19, #'0'
++	strb	w13, [x14, x12]
++	add	w12, w12, #1
++	str	w12, [x9, #8]
++12:
++	adr	x9, .Lmt_esr
++	bl	mt6993_idmap_puts
++	mov	x0, x20
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_elr
++	bl	mt6993_idmap_puts
++	mov	x0, x21
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_far
++	bl	mt6993_idmap_puts
++	mov	x0, x22
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_sctlr
++	bl	mt6993_idmap_puts
++	mov	x0, x23
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_nl
++	bl	mt6993_idmap_puts
++11:
++	wfe
++	wfi
++	b	11b
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index b8edc57..c0c4106 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -507,6 +507,9 @@ alternative_else_nop_endif
+ #endif	/* CONFIG_ARM64_HW_AFDBM */
+ 	msr	mair_el1, mair
+ 	msr	tcr_el1, tcr
++	mov	x7, x30
++	adr_l	x9, .Lmt_c1
++	bl	mt6993_idmap_puts
+ 
+ 	mrs_s	x1, SYS_ID_AA64MMFR3_EL1
+ 	ubfx	x1, x1, #ID_AA64MMFR3_EL1_S1PIE_SHIFT, #4
+@@ -536,11 +539,18 @@ alternative_else_nop_endif
+ 
+ .Lskip_indirection:
+ 
++	adr_l	x9, .Lmt_c2
++	bl	mt6993_idmap_puts
+ 	mrs_s	x1, SYS_ID_AA64MMFR3_EL1
+ 	ubfx	x1, x1, #ID_AA64MMFR3_EL1_TCRX_SHIFT, #4
+ 	cbz	x1, 1f
++	adr_l	x9, .Lmt_c3
++	bl	mt6993_idmap_puts
+ 	msr	REG_TCR2_EL1, tcr2
+ 1:
++	adr_l	x9, .Lmt_c4
++	bl	mt6993_idmap_puts
++	mov	x30, x7
+ 
+ 	/*
+ 	 * Prepare SCTLR
+@@ -548,6 +558,12 @@ alternative_else_nop_endif
+ 	mov_q	x0, INIT_SCTLR_EL1_MMU_ON
+ 	ret					// return to head.S
+ 
++.Lmt_c1:	.asciz "C1\n"
++.Lmt_c2:	.asciz "C2\n"
++.Lmt_c3:	.asciz "C3\n"
++.Lmt_c4:	.asciz "C4\n"
++	.balign 4
++
+ 	.unreq	mair
+ 	.unreq	tcr
+ 	.unreq	tcr2

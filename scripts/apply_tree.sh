@@ -36,6 +36,7 @@ with open(path, "r") as f:
 if "mt6993_ckpt" not in src:
     helper = """
 #include <asm/early_ioremap.h>
+#include <asm/vectors.h>
 static __init noinline void mt6993_ckpt(const char *msg)
 {
 	struct { u32 sig; u32 start; u32 size; char data[4084]; } *b;
@@ -69,9 +70,13 @@ static __init noinline void mt6993_ckpt(const char *msg)
         ("parse_early_param();", 'pr_info("CKPT3: parse_early_param\\n");'),
         ("arm64_memblock_init();", 'pr_info("CKPT4: arm64_memblock_init\\n");'),
         ("paging_init();", 'pr_info("CKPT5: paging_init\\n");'),
+        ("local_daif_restore(DAIF_PROCCTX_NOIRQ);", 'write_sysreg((u64)vectors, vbar_el1);\n\tisb();\n\tlocal_daif_restore(DAIF_PROCCTX_NOIRQ);'),
     ]:
         if target in src:
-            src = src.replace(target, f"{target}\n\t{call}", 1)
+            if "local_daif_restore" in target:
+                src = src.replace(target, call, 1)
+            else:
+                src = src.replace(target, f"{target}\n\t{call}", 1)
         else:
             print(f"WARNING: {target} not found in setup.c")
     with open(path, "w") as f:
