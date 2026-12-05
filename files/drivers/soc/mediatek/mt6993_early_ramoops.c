@@ -113,6 +113,23 @@ static int __init early_ramoops_setup(struct earlycon_device *dev,
 }
 EARLYCON_DECLARE(earlyramoops, early_ramoops_setup);
 
+static void __init mt6993_set_wdt_fastboot_mode(void)
+{
+	void __iomem *rgu = ioremap(0x1c010000UL, 0x100);
+	u32 val;
+
+	if (!rgu)
+		return;
+
+	/* Temporary bringup helper: route warm WDT reset straight into fastboot. */
+	val = (readl(rgu + 0x24) & ~0xfU) | 0x3U;
+	writel(val, rgu + 0x24);
+	wmb();
+	pr_info("mt6993_early_ramoops: armed NONRST_REG2=0x%x\n",
+		readl(rgu + 0x24));
+	iounmap(rgu);
+}
+
 static int __init mt6993_early_ramoops_init(void)
 {
 	struct early_pram_buf __iomem *new_buf;
@@ -138,6 +155,7 @@ static int __init mt6993_early_ramoops_init(void)
 	wc_buf = new_buf;
 	pr_info("mt6993_early_ramoops: switched to ioremap_wc (%u bytes)\n",
 		pram_cap);
+	mt6993_set_wdt_fastboot_mode();
 	return 0;
 }
 console_initcall(mt6993_early_ramoops_init);
