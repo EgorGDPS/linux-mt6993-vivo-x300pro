@@ -45,10 +45,14 @@ static __init noinline void mt6993_ckpt(const char *msg)
 	b = early_memremap(0xaec0f000UL, 4096);
 	if (!b)
 		return;
-	if (b->sig != 0x43474244U || b->start != 0 || b->size >= sizeof(b->data)) {
+	if (b->sig != 0x43474244U) {
 		b->sig = 0x43474244U;
 		b->start = 0;
 		b->size = 0;
+	}
+	if (b->start != 0 || b->size >= sizeof(b->data)) {
+		early_memunmap(b, 4096);
+		return;
 	}
 	pos = b->size;
 	if (pos + n < sizeof(b->data)) {
