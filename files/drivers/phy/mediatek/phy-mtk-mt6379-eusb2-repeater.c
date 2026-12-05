@@ -47,6 +47,7 @@
 #define EUSB2_RG_REV_31			0x31
 #define EUSB2_RG_REV_34			0x34
 #define EUSB2_RG_REV_35			0x35
+#define EUSB2_RG_REV_88			0x88
 #define EUSB2_RG_REV_89			0x89
 #define EUSB2_RG_REV_8A			0x8a
 #define EUSB2_RG_REV_8B			0x8b
@@ -296,13 +297,25 @@ static int mt6379_eusb2_set_mode(struct phy *phy, enum phy_mode mode, int submod
 	struct mt6379_eusb2_repeater *rptr = phy_get_drvdata(phy);
 
 	rptr->submode = submode;
-	if (submode)
-		return 0;
-
-	if (mode == PHY_MODE_USB_DEVICE)
-		mt6379_eusb2_apply_tuning(rptr, &rptr->dev_tune);
-	else if (mode == PHY_MODE_USB_HOST)
-		mt6379_eusb2_apply_tuning(rptr, &rptr->host_tune);
+	switch (submode) {
+	case 0:
+		if (mode == PHY_MODE_USB_DEVICE)
+			mt6379_eusb2_apply_tuning(rptr, &rptr->dev_tune);
+		else if (mode == PHY_MODE_USB_HOST)
+			mt6379_eusb2_apply_tuning(rptr, &rptr->host_tune);
+		break;
+	case 5:
+		rptr_update(rptr, EUSB2_RG_REV_88, 0x48, 0x48);
+		break;
+	case 6:
+		rptr_update(rptr, EUSB2_RG_REV_88, 0x48, 0x00);
+		break;
+	case 11:
+		rptr_update(rptr, EUSB2_RG_EQ_PE, 0x70, 0x00);
+		break;
+	default:
+		break;
+	}
 
 	return 0;
 }

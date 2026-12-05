@@ -27,7 +27,7 @@ index ba5a63669..f1192666e 100644
  	struct otg_switch_mtk otg_switch;
  	enum usb_dr_mode dr_mode;
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
-index b4f4c776a..437067489 100644
+index b4f4c776a..137777917 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -13,12 +13,21 @@
@@ -167,7 +167,22 @@ index b4f4c776a..437067489 100644
  static int ssusb_phy_init(struct ssusb_mtk *ssusb)
  {
  	int i;
-@@ -138,10 +255,15 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -128,6 +245,14 @@ static void ssusb_phy_power_off(struct ssusb_mtk *ssusb)
+ 		phy_power_off(ssusb->phys[i]);
+ }
+ 
++static void ssusb_phy_set_mode(struct ssusb_mtk *ssusb, enum phy_mode mode)
++{
++	unsigned int i;
++
++	for (i = 0; i < ssusb->num_phys; i++)
++		phy_set_mode(ssusb->phys[i], mode);
++}
++
+ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+ {
+ 	int ret = 0;
+@@ -138,10 +263,15 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  		goto vusb33_err;
  	}
  
@@ -183,7 +198,16 @@ index b4f4c776a..437067489 100644
  	ret = ssusb_phy_init(ssusb);
  	if (ret) {
  		dev_err(ssusb->dev, "failed to init phy\n");
-@@ -159,8 +281,10 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -154,13 +284,19 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+ 		goto phy_err;
+ 	}
+ 
++	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
++	    IS_ENABLED(CONFIG_USB_MTU3_GADGET))
++		ssusb_phy_set_mode(ssusb, PHY_MODE_USB_DEVICE);
++
+ 	return 0;
+ 
  phy_err:
  	ssusb_phy_exit(ssusb);
  phy_init_err:
@@ -194,7 +218,7 @@ index b4f4c776a..437067489 100644
  	regulator_disable(ssusb->vusb33);
  vusb33_err:
  	return ret;
-@@ -168,10 +292,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -168,10 +304,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  
  static void ssusb_rscs_exit(struct ssusb_mtk *ssusb)
  {
@@ -209,7 +233,7 @@ index b4f4c776a..437067489 100644
  }
  
  static void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
-@@ -230,12 +356,25 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -230,12 +368,25 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  		return PTR_ERR(ssusb->vusb33);
  	}
  
@@ -241,7 +265,7 @@ index b4f4c776a..437067489 100644
  	ret = devm_clk_bulk_get_optional(dev, BULK_CLKS_CNT, clks);
  	if (ret)
  		return ret;
-@@ -253,10 +392,9 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -253,10 +404,9 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  
  	for (i = 0; i < ssusb->num_phys; i++) {
  		ssusb->phys[i] = devm_of_phy_get_by_index(dev, node, i);
@@ -255,7 +279,18 @@ index b4f4c776a..437067489 100644
  	}
  
  	ssusb->ippc_base = devm_platform_ioremap_resource_byname(pdev, "ippc");
-@@ -613,6 +751,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
+@@ -570,6 +720,10 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
+ 	if (ret)
+ 		goto phy_err;
+ 
++	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
++	    IS_ENABLED(CONFIG_USB_MTU3_GADGET))
++		ssusb_phy_set_mode(ssusb, PHY_MODE_USB_DEVICE);
++
+ 	return resume_ip_and_ports(ssusb, msg);
+ 
+ phy_err:
+@@ -613,6 +767,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
  #define DEV_PM_OPS (IS_ENABLED(CONFIG_PM) ? &mtu3_pm_ops : NULL)
  
  static const struct of_device_id mtu3_of_match[] = {

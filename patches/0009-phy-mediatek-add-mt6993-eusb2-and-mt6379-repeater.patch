@@ -31,7 +31,7 @@ index ed0da7087..a985b427f 100644
  
  phy-mtk-hdmi-drv-y			:= phy-mtk-hdmi.o
 diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
-index cc1d66954..1c6279dd5 100644
+index cc1d66954..4478c24ac 100644
 --- a/drivers/phy/mediatek/phy-mtk-xsphy.c
 +++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
 @@ -13,6 +13,7 @@
@@ -166,7 +166,7 @@ index cc1d66954..1c6279dd5 100644
 +		mtk_phy_set_bits(pbase + XSP_USBPHYCOM_44, P2C44_REFCLK_SEL);
 +		udelay(250);
 +	}
-+
+ 
 +	mtk_phy_set_bits(pbase + XSP_U2PHYDTM0, P2D0_FORCE_SUSPENDM);
 +	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D0_RG_SUSPENDM);
 +	mtk_phy_set_bits(pbase + XSP_U2PHYDTM0, P2D0_RG_SUSPENDM);
@@ -182,7 +182,7 @@ index cc1d66954..1c6279dd5 100644
 +	/* Clear forced suspend/tx/opmode/term/databus control bits */
 +	tmp = readl(pbase + XSP_U2PHYDTM0);
 +	writel(tmp & 0xff41c30bU, pbase + XSP_U2PHYDTM0);
- 
++
 +	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_BC11_SW_EN);
 +	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
  	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
@@ -194,11 +194,11 @@ index cc1d66954..1c6279dd5 100644
 +			    BIT(31) | P2A6_RG_FORCE_SUSPENDM | P2A6_RG_SUSPENDM,
 +			    P2A6_RG_FORCE_SUSPENDM);
 +	udelay(800);
- 
--	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
++
 +	if (inst->lpm_para_set)
 +		u2_phy_lpm_pll_set(xsphy, inst);
-+
+ 
+-	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
 +	dev_dbg(xsphy->dev, "%s eUSB2(%d)\n", __func__, index);
  }
  
@@ -385,7 +385,7 @@ index cc1d66954..1c6279dd5 100644
  
  	clk_disable_unprepare(inst->ref_clk);
  	return 0;
-@@ -446,9 +645,22 @@ static int mtk_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
+@@ -446,9 +645,37 @@ static int mtk_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
  {
  	struct xsphy_instance *inst = phy_get_drvdata(phy);
  	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
@@ -400,7 +400,22 @@ index cc1d66954..1c6279dd5 100644
 +				return ret;
 +		}
 +
-+		if (xsphy->is_eusb2 && mode == PHY_MODE_USB_DEVICE && !submode)
++		if (submode == 5) {
++			if (xsphy->is_eusb2)
++				mtk_phy_set_bits(inst->port_base + SSUSB_SIFSLV_U2PHY_COM + 0x1c,
++						 0x1200);
++			return 0;
++		}
++		if (submode == 6) {
++			if (xsphy->is_eusb2)
++				mtk_phy_clear_bits(inst->port_base + SSUSB_SIFSLV_U2PHY_COM + 0x1c,
++						   0x1200);
++			return 0;
++		}
++		if (submode)
++			return 0;
++
++		if (xsphy->is_eusb2 && mode == PHY_MODE_USB_DEVICE)
 +			u2_phy_props_set(xsphy, inst);
  
 -	if (inst->type == PHY_TYPE_USB2)
@@ -409,7 +424,7 @@ index cc1d66954..1c6279dd5 100644
  
  	return 0;
  }
-@@ -503,6 +715,7 @@ static const struct phy_ops mtk_xsphy_ops = {
+@@ -503,6 +730,7 @@ static const struct phy_ops mtk_xsphy_ops = {
  
  static const struct of_device_id mtk_xsphy_id_table[] = {
  	{ .compatible = "mediatek,xsphy", },
@@ -417,7 +432,7 @@ index cc1d66954..1c6279dd5 100644
  	{ },
  };
  MODULE_DEVICE_TABLE(of, mtk_xsphy_id_table);
-@@ -516,6 +729,7 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
+@@ -516,6 +744,7 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
  	struct mtk_xsphy *xsphy;
  	struct resource res;
  	size_t nphys;
@@ -425,7 +440,7 @@ index cc1d66954..1c6279dd5 100644
  	int port;
  
  	nphys = of_get_child_count(np);
-@@ -525,8 +739,26 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
+@@ -525,8 +754,26 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
  
  	xsphy->nphys = nphys;
  	xsphy->dev = dev;
