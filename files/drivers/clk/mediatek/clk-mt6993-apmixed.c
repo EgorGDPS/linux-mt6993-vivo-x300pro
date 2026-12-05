@@ -132,7 +132,11 @@ static struct platform_driver clk_mt6993_apmixed_drv = {
 		.of_match_table = of_match_clk_mt6993_apmixed,
 	},
 };
-module_platform_driver(clk_mt6993_apmixed_drv);
+static int __init clk_mt6993_apmixed_init(void)
+{
+	return platform_driver_register(&clk_mt6993_apmixed_drv);
+}
+subsys_initcall(clk_mt6993_apmixed_init);
 
 MODULE_DESCRIPTION("MediaTek MT6993 AP/VLP PLL controllers driver");
 MODULE_LICENSE("GPL");

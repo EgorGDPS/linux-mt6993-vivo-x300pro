@@ -301,35 +301,35 @@ static const struct mtk_mux vlp_muxes[] = {
 		0x004, 19),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG0_SEL, "vlp_camtg0_sel", vlp_camtg0_sel_parents,
 		0x060, 0x064, 0x068,
-		0x12614, 0x03c, 0x040,
+		0x12614, 0x2003c, 0x20040,
 		0, 4, 7, 0x004, 20, 0x270, 11),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG1_SEL, "vlp_camtg1_sel", vlp_camtg0_sel_parents,
 		0x060, 0x064, 0x068,
-		0x12614, 0x03c, 0x040,
+		0x12614, 0x2003c, 0x20040,
 		8, 4, 15, 0x004, 21, 0x270, 10),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG2_SEL, "vlp_camtg2_sel", vlp_camtg2_sel_parents,
 		0x060, 0x064, 0x068,
-		0x12614, 0x03c, 0x040,
+		0x12614, 0x2003c, 0x20040,
 		16, 4, 23, 0x004, 22, 0x270, 9),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG3_SEL, "vlp_camtg3_sel", vlp_camtg2_sel_parents,
 		0x060, 0x064, 0x068,
-		0x12614, 0x03c, 0x040,
+		0x12614, 0x2003c, 0x20040,
 		24, 4, 31, 0x004, 23, 0x270, 8),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG4_SEL, "vlp_camtg4_sel", vlp_camtg2_sel_parents,
 		0x070, 0x074, 0x078,
-		0x12618, 0x048, 0x04c,
+		0x12618, 0x20048, 0x2004c,
 		0, 4, 7, 0x004, 24, 0x270, 7),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG5_SEL, "vlp_camtg5_sel", vlp_camtg2_sel_parents,
 		0x070, 0x074, 0x078,
-		0x12618, 0x048, 0x04c,
+		0x12618, 0x20048, 0x2004c,
 		8, 4, 15, 0x004, 25, 0x270, 6),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG6_SEL, "vlp_camtg6_sel", vlp_camtg2_sel_parents,
 		0x070, 0x074, 0x078,
-		0x12618, 0x048, 0x04c,
+		0x12618, 0x20048, 0x2004c,
 		16, 4, 23, 0x004, 26, 0x270, 5),
 	MUX_GATE_HWV_FENC_CLR_SET_UPD(CLK_VLP_CAMTG7_SEL, "vlp_camtg7_sel", vlp_camtg2_sel_parents,
 		0x070, 0x074, 0x078,
-		0x12618, 0x048, 0x04c,
+		0x12618, 0x20048, 0x2004c,
 		24, 4, 31, 0x004, 27, 0x270, 4),
 	MUX_GATE_FENC_CLR_SET_UPD(CLK_VLP_AUD_ENGEN1_SEL, "vlp_aud_engen1_sel", vlp_aud_engen1_sel_parents,
 		0x080, 0x084, 0x088, 0, 2, 7,
@@ -412,7 +412,11 @@ static struct platform_driver clk_mt6993_vlp_drv = {
 		.of_match_table = of_match_clk_mt6993_vlp,
 	},
 };
-module_platform_driver(clk_mt6993_vlp_drv);
+static int __init clk_mt6993_vlp_init(void)
+{
+	return platform_driver_register(&clk_mt6993_vlp_drv);
+}
+subsys_initcall(clk_mt6993_vlp_init);
 
 MODULE_DESCRIPTION("MediaTek MT6993 VLP clock generator driver");
 MODULE_LICENSE("GPL");

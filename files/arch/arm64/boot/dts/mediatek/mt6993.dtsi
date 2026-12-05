@@ -189,7 +189,7 @@
 			mediatek,hardware-voter = <&ap_pd_clk>;
 		};
 
-		xsphy: usb-phy0@16760000 {
+		xsphy: usb-phy0 {
 			compatible = "mediatek,mt6993-xsphy", "mediatek,xsphy";
 			#address-cells = <2>;
 			#size-cells = <2>;

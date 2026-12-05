@@ -19,8 +19,8 @@ static const struct mtk_gate_regs ap_pd_cg_regs_0 = {
 };
 
 static const struct mtk_gate_regs ap_hwv_regs_0 = {
-	.set_ofs = 0x700,
-	.clr_ofs = 0x704,
+	.set_ofs = 0x20700,
+	.clr_ofs = 0x20704,
 	.sta_ofs = 0x1132c,
 };
 
@@ -85,7 +85,11 @@ static struct platform_driver clk_mt6993_pd_drv = {
 		.of_match_table = of_match_clk_mt6993_pd,
 	},
 };
-module_platform_driver(clk_mt6993_pd_drv);
+static int __init clk_mt6993_pd_init(void)
+{
+	return platform_driver_register(&clk_mt6993_pd_drv);
+}
+subsys_initcall(clk_mt6993_pd_init);
 
 MODULE_DESCRIPTION("MediaTek MT6993 AP power-domain clocks driver");
 MODULE_LICENSE("GPL");

@@ -26,8 +26,8 @@ static const struct mtk_gate_regs perao1_cg_regs = {
 
 static const struct mtk_gate_regs perao1_hwv_regs = {
 	.sta_ofs = 0x1261c,
-	.set_ofs = 0x054,
-	.clr_ofs = 0x058,
+	.set_ofs = 0x20054,
+	.clr_ofs = 0x20058,
 };
 
 static const struct mtk_gate_regs perao2_cg_regs = {
@@ -228,7 +228,11 @@ static struct platform_driver clk_mt6993_peri_drv = {
 		.of_match_table = of_match_clk_mt6993_peri,
 	},
 };
-module_platform_driver(clk_mt6993_peri_drv);
+static int __init clk_mt6993_peri_init(void)
+{
+	return platform_driver_register(&clk_mt6993_peri_drv);
+}
+subsys_initcall(clk_mt6993_peri_init);
 
 MODULE_DESCRIPTION("MediaTek MT6993 peripheral and IO AO clocks driver");
 MODULE_LICENSE("GPL");
