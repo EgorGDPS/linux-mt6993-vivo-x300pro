@@ -194,6 +194,7 @@
 			#address-cells = <2>;
 			#size-cells = <2>;
 			ranges;
+			phys = <&mt6379_eusb2_repeater>;
 			status = "disabled";
 
 			u2port0: usb-phy@16760000 {
@@ -201,6 +202,12 @@
 				clocks = <&cksys_vlp CLK_VLP_F26M_CK>;
 				clock-names = "ref";
 				#phy-cells = <1>;
+				mediatek,lpm-parameter = <0x19 0x1e 0x1e>;
+				mediatek,refclk-sel;
+				mediatek,hsrx-vref-sel = <7>;
+				mediatek,fs-cr = <7>;
+				mediatek,rx-sqth = <0xc>;
+				mediatek,rx-sqd = <3>;
 			};
 		};
 
@@ -219,6 +226,8 @@
 				 <&usb0cfg_ao CLK_USBAO_USB0_SSUSB0_FRMCNT_SSUSB>;
 			clock-names = "u2_pd", "u3_pd", "sys_ck", "host_ck", "frmcnt_ck";
 			mediatek,clkgate = <&usb0cfg_ao_sec 0x13>;
+			mediatek,vs-voter = <&mt6661_4 0x1787 0x01 0x01>;
+			mediatek,hwrscs-vers = <2>;
 			dr_mode = "peripheral";
 			maximum-speed = "high-speed";
 			mediatek,force-vbus;
@@ -319,6 +328,62 @@
 				mode-charger = <0x1>;
 				mode-recovery = <0x2>;
 				mode-bootloader = <0x3>;
+			};
+		};
+
+		spmi_arb: spmi-arbiter@1c018000 {
+			compatible = "mediatek,mt6993-spmi";
+			ranges = <0x0 0x0 0x1c018000 0x4900>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			spmi_p: spmi@0 {
+				reg = <0x0 0x111c>, <0x4800 0x100>;
+				reg-names = "pmif", "spmimst";
+				clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+				clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+				#address-cells = <2>;
+				#size-cells = <0>;
+
+				mt6379: pmic@e {
+					compatible = "mediatek,mt6379";
+					reg = <0xe 0x0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					mt6379_eusb2_repeater: eusb2-repeater@d00 {
+						compatible = "mtk,mt6379-eusb2-repeater";
+						reg = <0xd00>;
+						#phy-cells = <0>;
+						mediatek,vrt-sel = <1>;
+						mediatek,rx-sqth = <3>;
+						mediatek,discth = <6>;
+						mediatek,pre-emphasis = <4>;
+						mediatek,usb20-fs-sr = <7>;
+						mediatek,eusb20-fsrx-hys-sel = <0>;
+						mediatek,intr-ofs = "12";
+						mediatek,term-ofs = "3";
+						mediatek,host-vrt-sel = <1>;
+						mediatek,host-rx-sqth = <3>;
+						mediatek,host-discth = <6>;
+						mediatek,host-intr-ofs = "12";
+						mediatek,host-term-ofs = "3";
+					};
+				};
+			};
+
+			spmi_m: spmi@2000 {
+				reg = <0x2000 0x111c>, <0x4000 0x100>;
+				reg-names = "pmif", "spmimst";
+				clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+				clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+				#address-cells = <2>;
+				#size-cells = <0>;
+
+				mt6661_4: pmic@4 {
+					compatible = "mediatek,mt6661";
+					reg = <0x4 0x0>;
+				};
 			};
 		};
 	};

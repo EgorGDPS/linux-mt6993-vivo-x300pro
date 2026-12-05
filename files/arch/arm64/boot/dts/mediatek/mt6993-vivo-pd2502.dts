@@ -13,6 +13,8 @@
 
 	aliases {
 		serial0 = &uart0;
+		spmi0 = &spmi_m;
+		spmi1 = &spmi_p;
 	};
 
 	chosen {
