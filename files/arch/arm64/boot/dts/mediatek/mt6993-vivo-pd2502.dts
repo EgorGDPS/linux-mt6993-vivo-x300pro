@@ -53,20 +53,18 @@
 };
 
 /*
- * Keep uart0, xsphy, and usb0 disabled during initial Stage-1 bringup until
- * pericfg_ao (0x16640000), ap_pd_clk HWV (0x1c040000 ssusb_p0/ssusb_dp_phy_p0),
- * cksys_vlp (0x1c200000), usb0cfg_ao (0x167a0000), and SPMI mt6379 eUSB2
- * repeater clocks/domains are enabled; probing them ungated locks up MMIO
- * before mtk_wdt_probe() runs.
+ * Enable uart0, xsphy, and usb0 now that MT6993 apmixed PLLs, cksys_vlp,
+ * cksys_top, ap_pd_clk HWV (ssusb_p0/ssusb_dp_phy_p0), pericfg_ao, and
+ * usb0cfg_ao / usb0cfg_ao_sec clock/reset paths are wired up.
  */
 &uart0 {
-	status = "disabled";
+	status = "okay";
 };
 
 &xsphy {
-	status = "disabled";
+	status = "okay";
 };
 
 &usb0 {
-	status = "disabled";
+	status = "okay";
 };

@@ -4,6 +4,7 @@
  * Hardware addresses and interrupts derived from stock DTB.
  */
 
+#include <dt-bindings/clock/mediatek,mt6993-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
@@ -95,6 +96,41 @@
 		clock-output-names = "clk26m";
 	};
 
+	clksq: oscillator-clksq {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "clksq";
+	};
+
+	clk32k: oscillator-32k {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <32768>;
+		clock-output-names = "clk32k";
+	};
+
+	ulposc: oscillator-ulposc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <520000000>;
+		clock-output-names = "ulposc";
+	};
+
+	ulposc3: oscillator-ulposc3 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "ulposc3";
+	};
+
+	mmpll: oscillator-mmpll {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <2600000000>;
+		clock-output-names = "mmpll";
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <2>;
@@ -130,7 +166,8 @@
 			compatible = "mediatek,mt6577-uart";
 			reg = <0x0 0x16000000 0x0 0x1000>;
 			interrupts = <GIC_SPI 325 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&clk26m>, <&clk26m>;
+			clocks = <&cksys_top CLK_TOP_UART_CK>,
+				 <&pericfg_ao CLK_PERAO_U_UART0_BCLK_UART>;
 			clock-names = "baud", "bus";
 			status = "disabled";
 		};
@@ -139,9 +176,17 @@
 			compatible = "mediatek,mt6577-uart";
 			reg = <0x0 0x16010000 0x0 0x1000>;
 			interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
-			clocks = <&clk26m>, <&clk26m>;
+			clocks = <&cksys_top CLK_TOP_UART_CK>,
+				 <&pericfg_ao CLK_PERAO_U_UART1_BCLK_UART>;
 			clock-names = "baud", "bus";
 			status = "disabled";
+		};
+
+		pericfg_ao: clock-controller@16640000 {
+			compatible = "mediatek,mt6993-pericfg_ao";
+			reg = <0x0 0x16640000 0x0 0x1000>;
+			#clock-cells = <1>;
+			mediatek,hardware-voter = <&ap_pd_clk>;
 		};
 
 		xsphy: usb-phy0@16760000 {
@@ -153,7 +198,7 @@
 
 			u2port0: usb-phy@16760000 {
 				reg = <0x0 0x16760000 0x0 0x400>;
-				clocks = <&clk26m>;
+				clocks = <&cksys_vlp CLK_VLP_F26M_CK>;
 				clock-names = "ref";
 				#phy-cells = <1>;
 			};
@@ -167,12 +212,91 @@
 			interrupts = <GIC_SPI 501 IRQ_TYPE_LEVEL_HIGH 0>;
 			interrupt-names = "device";
 			phys = <&u2port0 PHY_TYPE_USB2>;
-			clocks = <&clk26m>, <&clk26m>;
-			clock-names = "sys_ck", "frmcnt_ck";
+			clocks = <&ap_pd_clk CLK_PD_AP_SSUSB_P0_SSUSB>,
+				 <&ap_pd_clk CLK_PD_AP_SSUSB_DP_PHY_P0_SSUSB>,
+				 <&cksys_vlp CLK_VLP_USB_SEL>,
+				 <&cksys_vlp CLK_VLP_USB_XHCI_SEL>,
+				 <&usb0cfg_ao CLK_USBAO_USB0_SSUSB0_FRMCNT_SSUSB>;
+			clock-names = "u2_pd", "u3_pd", "sys_ck", "host_ck", "frmcnt_ck";
+			mediatek,clkgate = <&usb0cfg_ao_sec 0x13>;
 			dr_mode = "peripheral";
 			maximum-speed = "high-speed";
 			mediatek,force-vbus;
 			status = "disabled";
+		};
+
+		usb0cfg_ao_sec: syscon@16790000 {
+			compatible = "mediatek,mt6993-usb0cfg_ao_sec", "syscon";
+			reg = <0x0 0x16790000 0x0 0x1000>;
+		};
+
+		usb0cfg_ao: clock-controller@167a0000 {
+			compatible = "mediatek,mt6993-usb0cfg_ao";
+			reg = <0x0 0x167a0000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		ufs0cfg_ao: clock-controller@16840000 {
+			compatible = "mediatek,mt6993-ufs0cfg_ao";
+			reg = <0x0 0x16840000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		ap_pd_clk: clock-controller@1c040000 {
+			compatible = "mediatek,mt6993-ap_pd_clk";
+			reg = <0x0 0x1c040000 0x0 0x74900>;
+			#clock-cells = <1>;
+			mediatek,hardware-voter = <&ap_pd_clk>;
+		};
+
+		cksys_vlp: clock-controller@1c200000 {
+			compatible = "mediatek,mt6993-cksys_vlp";
+			reg = <0x0 0x1c200000 0x0 0x1000>;
+			#clock-cells = <1>;
+			mediatek,hardware-voter = <&ap_pd_clk>;
+		};
+
+		apll1_ctrl: clock-controller@1c203000 {
+			compatible = "mediatek,mt6993-apll1_ctrl";
+			reg = <0x0 0x1c203000 0x0 0x100>;
+			#clock-cells = <1>;
+		};
+
+		apll2_ctrl: clock-controller@1c203100 {
+			compatible = "mediatek,mt6993-apll2_ctrl";
+			reg = <0x0 0x1c203100 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		cksys_top: clock-controller@1c210000 {
+			compatible = "mediatek,mt6993-cksys_top";
+			reg = <0x0 0x1c210000 0x0 0x1000>;
+			#clock-cells = <1>;
+			mediatek,hardware-voter = <&ap_pd_clk>;
+		};
+
+		mainpll_ctrl: clock-controller@1c213000 {
+			compatible = "mediatek,mt6993-mainpll_ctrl";
+			reg = <0x0 0x1c213000 0x0 0x100>;
+			#clock-cells = <1>;
+		};
+
+		univpll_ctrl: clock-controller@1c213100 {
+			compatible = "mediatek,mt6993-univpll_ctrl";
+			reg = <0x0 0x1c213100 0x0 0x100>;
+			#clock-cells = <1>;
+		};
+
+		msdcpll_ctrl: clock-controller@1c213200 {
+			compatible = "mediatek,mt6993-msdcpll_ctrl";
+			reg = <0x0 0x1c213200 0x0 0x100>;
+			#clock-cells = <1>;
+		};
+
+		emipll_ctrl: clock-controller@1c213300 {
+			compatible = "mediatek,mt6993-emipll_ctrl";
+			reg = <0x0 0x1c213300 0x0 0x1000>;
+			#clock-cells = <1>;
 		};
 
 		ufs0: ufshci@16810000 {
