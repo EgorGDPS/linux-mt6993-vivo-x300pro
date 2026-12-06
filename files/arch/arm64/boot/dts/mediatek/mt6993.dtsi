@@ -359,7 +359,6 @@
 			mediatek,ufs-rtff-mtcmos;
 			mediatek,ufs-pmc-via-fastauto;
 			mediatek,ufs-disable-mcq;
-			dma-coherent;
 			status = "disabled";
 		};
 
