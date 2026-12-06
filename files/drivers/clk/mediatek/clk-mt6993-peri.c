@@ -7,6 +7,8 @@
 
 #include <linux/clk-provider.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 
 #include "clk-gate.h"
@@ -220,8 +222,22 @@ static const struct of_device_id of_match_clk_mt6993_peri[] = {
 };
 MODULE_DEVICE_TABLE(of, of_match_clk_mt6993_peri);
 
+static int clk_mt6993_peri_probe(struct platform_device *pdev)
+{
+	int ret;
+
+	ret = mtk_clk_simple_probe(pdev);
+	if (ret)
+		return ret;
+
+	if (of_device_is_compatible(pdev->dev.of_node, "simple-mfd"))
+		return devm_of_platform_populate(&pdev->dev);
+
+	return 0;
+}
+
 static struct platform_driver clk_mt6993_peri_drv = {
-	.probe = mtk_clk_simple_probe,
+	.probe = clk_mt6993_peri_probe,
 	.remove = mtk_clk_simple_remove,
 	.driver = {
 		.name = "clk-mt6993-peri",

@@ -246,9 +246,20 @@
 		};
 
 		ufs0cfg_ao: clock-controller@16840000 {
-			compatible = "mediatek,mt6993-ufs0cfg_ao";
+			compatible = "mediatek,mt6993-ufs0cfg_ao", "syscon", "simple-mfd";
 			reg = <0x0 0x16840000 0x0 0x1000>;
 			#clock-cells = <1>;
+
+			ufs0cfgao_rst: reset-controller {
+				compatible = "ti,syscon-reset";
+				#reset-cells = <1>;
+				ti,reset-bits = <
+					0x048 0x03 0x04c 0x03 0x00 0x00 0x1c
+					0x148 0x00 0x14c 0x00 0x00 0x00 0x1c
+					0x148 0x01 0x14c 0x01 0x00 0x00 0x1c
+					0x148 0x02 0x14c 0x02 0x00 0x00 0x1c
+				>;
+			};
 		};
 
 		ap_pd_clk: clock-controller@1c040000 {
@@ -308,10 +319,46 @@
 			#clock-cells = <1>;
 		};
 
+		ufsphy0: ufsphy@16800000 {
+			compatible = "mediatek,mt8183-ufsphy";
+			reg = <0x0 0x16800000 0x0 0x10000>;
+			clocks = <&ufs0cfg_ao CLK_UFSAO_UNIPRO_SYS_UFS>,
+				 <&ufs0cfg_ao CLK_UFSAO_U_PHY_SAP_UFS>;
+			clock-names = "unipro", "mp";
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
 		ufs0: ufshci@16810000 {
 			compatible = "mediatek,mt8183-ufshci";
 			reg = <0x0 0x16810000 0x0 0x5000>;
+			phys = <&ufsphy0>;
 			interrupts = <GIC_SPI 333 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&cksys_top CLK_TOP_U_0_SEL>,
+				 <&cksys_top CLK_TOP_MAINPLL_D4_D2>,
+				 <&cksys_top CLK_TOP_UNIVPLL_D5>,
+				 <&cksys_top CLK_TOP_AES_UFSFDE_0_SEL>,
+				 <&cksys_top CLK_TOP_UNIVPLL_D6>,
+				 <&cksys_top CLK_TOP_MAINPLL_D4>,
+				 <&ufs0cfg_ao CLK_UFSAO_UNIPRO_SYS_UFS>,
+				 <&ufs0cfg_ao CLK_UFSAO_UNIPRO_SAP_UFS>,
+				 <&ufs0cfg_ao CLK_UFSAO_U_PHY_SAP_UFS>,
+				 <&ufs0cfg_ao CLK_UFSAO_UFSHCI_UFS_UFS>,
+				 <&ufs0cfg_ao CLK_UFSAO_UFSHCI_AES_UFS>;
+			clock-names = "ufs_sel", "ufs_sel_min_src", "ufs_sel_max_src",
+				      "ufs_fde", "ufs_fde_min_src", "ufs_fde_max_src",
+				      "unipro_sys", "unipro_sap", "ufs_phy_sap",
+				      "ufshci_ufs", "ufshci_aes";
+			freq-table-hz = <273000000 499200000>,
+					<0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
+					<0 0>, <0 0>, <0 0>, <0 0>, <0 0>;
+			resets = <&ufs0cfgao_rst 1>,
+				 <&ufs0cfgao_rst 2>,
+				 <&ufs0cfgao_rst 3>;
+			reset-names = "unipro_rst", "crypto_rst", "hci_rst";
+			mediatek,ufs-rtff-mtcmos;
+			mediatek,ufs-pmc-via-fastauto;
+			mediatek,ufs-disable-mcq;
 			dma-coherent;
 			status = "disabled";
 		};

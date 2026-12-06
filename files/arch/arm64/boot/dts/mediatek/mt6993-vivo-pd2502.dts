@@ -70,3 +70,11 @@
 &usb0 {
 	status = "okay";
 };
+
+&ufsphy0 {
+	status = "okay";
+};
+
+&ufs0 {
+	status = "okay";
+};
