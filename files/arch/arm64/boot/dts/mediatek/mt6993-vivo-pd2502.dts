@@ -78,3 +78,9 @@
 &ufs0 {
 	status = "okay";
 };
+
+&simplefb_flush {
+	width = <1260>;
+	height = <2800>;
+	status = "okay";
+};
