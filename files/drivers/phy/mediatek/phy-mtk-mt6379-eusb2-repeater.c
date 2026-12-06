@@ -297,6 +297,8 @@ static int mt6379_eusb2_set_mode(struct phy *phy, enum phy_mode mode, int submod
 	struct mt6379_eusb2_repeater *rptr = phy_get_drvdata(phy);
 
 	rptr->submode = submode;
+	dev_info(rptr->dev, "%s: mode=%d submode=%d intr_cal=%u term_cal=%u\n",
+		 __func__, mode, submode, rptr->intr_cal, rptr->term_cal);
 	switch (submode) {
 	case 0:
 		if (mode == PHY_MODE_USB_DEVICE)

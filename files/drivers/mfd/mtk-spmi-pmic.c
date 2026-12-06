@@ -26,6 +26,8 @@ static int mtk_spmi_pmic_probe(struct spmi_device *sdev)
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
 
+	dev_info(&sdev->dev, "MTK SPMI PMIC probed (usid=0x%02x)\n", sdev->usid);
+
 	return devm_of_platform_populate(&sdev->dev);
 }
 

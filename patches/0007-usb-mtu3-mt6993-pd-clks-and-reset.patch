@@ -27,7 +27,7 @@ index ba5a63669..f1192666e 100644
  	struct otg_switch_mtk otg_switch;
  	enum usb_dr_mode dr_mode;
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
-index b4f4c776a..137777917 100644
+index b4f4c776a..643450909 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -13,12 +13,21 @@
@@ -52,7 +52,7 @@ index b4f4c776a..137777917 100644
  /* u2-port0 should be powered on and enabled; */
  int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
  {
-@@ -72,6 +81,114 @@ static int wait_for_ip_sleep(struct ssusb_mtk *ssusb)
+@@ -72,6 +81,118 @@ static int wait_for_ip_sleep(struct ssusb_mtk *ssusb)
  	return ret;
  }
  
@@ -125,14 +125,18 @@ index b4f4c776a..137777917 100644
 +
 +static void ssusb_vsvoter_update(struct ssusb_mtk *ssusb, bool on)
 +{
++	int ret;
++
 +	if (IS_ERR_OR_NULL(ssusb->vsvoter) || ssusb->vsv_vers != 1)
 +		return;
 +
 +	if (on == ssusb->vsv_active)
 +		return;
 +
-+	regmap_update_bits(ssusb->vsvoter, ssusb->vsv_reg + (on ? 1 : 2),
-+			   ssusb->vsv_mask, ssusb->vsv_mask);
++	ret = regmap_update_bits(ssusb->vsvoter, ssusb->vsv_reg + (on ? 1 : 2),
++				 ssusb->vsv_mask, ssusb->vsv_mask);
++	dev_info(ssusb->dev, "vs-voter reg=%#x mask=%#x on=%d ret=%d\n",
++		 ssusb->vsv_reg + (on ? 1 : 2), ssusb->vsv_mask, on, ret);
 +	ssusb->vsv_active = on;
 +}
 +
@@ -167,7 +171,7 @@ index b4f4c776a..137777917 100644
  static int ssusb_phy_init(struct ssusb_mtk *ssusb)
  {
  	int i;
-@@ -128,6 +245,14 @@ static void ssusb_phy_power_off(struct ssusb_mtk *ssusb)
+@@ -128,6 +249,14 @@ static void ssusb_phy_power_off(struct ssusb_mtk *ssusb)
  		phy_power_off(ssusb->phys[i]);
  }
  
@@ -182,7 +186,7 @@ index b4f4c776a..137777917 100644
  static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  {
  	int ret = 0;
-@@ -138,10 +263,15 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -138,10 +267,15 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  		goto vusb33_err;
  	}
  
@@ -198,7 +202,7 @@ index b4f4c776a..137777917 100644
  	ret = ssusb_phy_init(ssusb);
  	if (ret) {
  		dev_err(ssusb->dev, "failed to init phy\n");
-@@ -154,13 +284,19 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -154,13 +288,19 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  		goto phy_err;
  	}
  
@@ -218,7 +222,7 @@ index b4f4c776a..137777917 100644
  	regulator_disable(ssusb->vusb33);
  vusb33_err:
  	return ret;
-@@ -168,10 +304,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -168,10 +308,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  
  static void ssusb_rscs_exit(struct ssusb_mtk *ssusb)
  {
@@ -233,7 +237,7 @@ index b4f4c776a..137777917 100644
  }
  
  static void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
-@@ -230,12 +368,25 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -230,12 +372,25 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  		return PTR_ERR(ssusb->vusb33);
  	}
  
@@ -265,7 +269,7 @@ index b4f4c776a..137777917 100644
  	ret = devm_clk_bulk_get_optional(dev, BULK_CLKS_CNT, clks);
  	if (ret)
  		return ret;
-@@ -253,10 +404,9 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -253,10 +408,9 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  
  	for (i = 0; i < ssusb->num_phys; i++) {
  		ssusb->phys[i] = devm_of_phy_get_by_index(dev, node, i);
@@ -279,7 +283,7 @@ index b4f4c776a..137777917 100644
  	}
  
  	ssusb->ippc_base = devm_platform_ioremap_resource_byname(pdev, "ippc");
-@@ -570,6 +720,10 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
+@@ -570,6 +724,10 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
  	if (ret)
  		goto phy_err;
  
@@ -290,7 +294,7 @@ index b4f4c776a..137777917 100644
  	return resume_ip_and_ports(ssusb, msg);
  
  phy_err:
-@@ -613,6 +767,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
+@@ -613,6 +771,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
  #define DEV_PM_OPS (IS_ENABLED(CONFIG_PM) ? &mtu3_pm_ops : NULL)
  
  static const struct of_device_id mtu3_of_match[] = {
