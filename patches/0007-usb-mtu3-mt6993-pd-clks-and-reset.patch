@@ -1,5 +1,5 @@
 diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
-index ba5a63669..f1192666e 100644
+index ba5a63669..6fef2edbd 100644
 --- a/drivers/usb/mtu3/mtu3.h
 +++ b/drivers/usb/mtu3/mtu3.h
 @@ -91,7 +91,7 @@ struct mtu3_request;
@@ -11,7 +11,7 @@ index ba5a63669..f1192666e 100644
  
  /* device operated link and speed got from DEVICE_CONF register */
  enum mtu3_speed {
-@@ -258,6 +258,14 @@ struct ssusb_mtk {
+@@ -258,10 +258,19 @@ struct ssusb_mtk {
  	/* common power & clock */
  	struct regulator *vusb33;
  	struct clk_bulk_data clks[BULK_CLKS_CNT];
@@ -26,8 +26,88 @@ index ba5a63669..f1192666e 100644
  	/* otg */
  	struct otg_switch_mtk otg_switch;
  	enum usb_dr_mode dr_mode;
+ 	bool is_host;
++	bool force_vbus;
+ 	int u2_ports;
+ 	int u3_ports;
+ 	int u2p_dis_msk;
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+index a40bf5bad..17033ef87 100644
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -115,6 +115,10 @@ static int mtu3_device_enable(struct mtu3 *mtu)
+ 		if (mtu->u3_capable)
+ 			mtu3_setbits(ibase, SSUSB_U3_CTRL(0),
+ 				     SSUSB_U3_PORT_DUAL_MODE);
++	} else if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL) {
++		mtu3_setbits(ibase, SSUSB_U2_CTRL(0),
++			     SSUSB_U2_PORT_FORCE_IDDIG |
++			     SSUSB_U2_PORT_RG_IDDIG);
+ 	}
+ 
+ 	return ssusb_check_clocks(mtu->ssusb, check_clk);
+@@ -339,15 +343,41 @@ void mtu3_ep_stall_set(struct mtu3_ep *mep, bool set)
+ 		set ? "SEND STALL" : "CLEAR STALL, with EP RESET");
+ }
+ 
++static void mtu3_set_force_vbus(struct mtu3 *mtu, bool on)
++{
++	if (!mtu->ssusb->force_vbus)
++		return;
++
++	if (on)
++		mtu3_setbits(mtu->mac_base, U3D_MISC_CTRL,
++			     VBUS_FRC_EN | VBUS_ON);
++	else
++		mtu3_clrbits(mtu->mac_base, U3D_MISC_CTRL,
++			     VBUS_FRC_EN | VBUS_ON);
++}
++
+ void mtu3_dev_on_off(struct mtu3 *mtu, int is_on)
+ {
++	void __iomem *ibase = mtu->ippc_base;
++	void __iomem *mbase = mtu->mac_base;
++
+ 	if (mtu->u3_capable && mtu->speed >= USB_SPEED_SUPER)
+ 		mtu3_ss_func_set(mtu, is_on);
+ 	else
+ 		mtu3_hs_softconn_set(mtu, is_on);
+ 
+-	dev_info(mtu->dev, "gadget (%s) pullup D%s\n",
+-		usb_speed_string(mtu->speed), is_on ? "+" : "-");
++	dev_info(mtu->dev,
++		 "gadget (%s) pullup D%s pw0=0x%x sts1=0x%x u2p0=0x%x otg=0x%x misc=0x%x dcfg=0x%x pm=0x%x u2m=0x%x op=0x%x\n",
++		 usb_speed_string(mtu->speed), is_on ? "+" : "-",
++		 mtu3_readl(ibase, U3D_SSUSB_IP_PW_CTRL0),
++		 mtu3_readl(ibase, U3D_SSUSB_IP_PW_STS1),
++		 mtu3_readl(ibase, SSUSB_U2_CTRL(0)),
++		 mtu3_readl(ibase, U3D_SSUSB_OTG_STS),
++		 mtu3_readl(mbase, U3D_MISC_CTRL),
++		 mtu3_readl(mbase, U3D_DEVICE_CONF),
++		 mtu3_readl(mbase, U3D_POWER_MANAGEMENT),
++		 mtu3_readl(mbase, U3D_USB20_MISC_CONTROL),
++		 mtu3_readl(mbase, U3D_USB20_OPSTATE));
+ }
+ 
+ void mtu3_start(struct mtu3 *mtu)
+@@ -359,6 +389,7 @@ void mtu3_start(struct mtu3 *mtu)
+ 
+ 	mtu3_dev_power_on(mtu);
+ 	mtu3_csr_init(mtu);
++	mtu3_set_force_vbus(mtu, true);
+ 	mtu3_set_speed(mtu, mtu->speed);
+ 
+ 	/* Initialize the default interrupts */
+@@ -379,6 +410,7 @@ void mtu3_stop(struct mtu3 *mtu)
+ 		mtu3_dev_on_off(mtu, 0);
+ 
+ 	mtu->is_active = 0;
++	mtu3_set_force_vbus(mtu, false);
+ 	mtu3_dev_power_down(mtu);
+ }
+ 
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
-index b4f4c776a..643450909 100644
+index b4f4c776a..a61a90026 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -13,12 +13,21 @@
@@ -283,7 +363,15 @@ index b4f4c776a..643450909 100644
  	}
  
  	ssusb->ippc_base = devm_platform_ioremap_resource_byname(pdev, "ippc");
-@@ -570,6 +724,10 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
+@@ -272,6 +426,7 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+ 		ssusb->dr_mode = USB_DR_MODE_OTG;
+ 
+ 	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
++	ssusb->force_vbus = of_property_read_bool(node, "mediatek,force-vbus");
+ 
+ 	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
+ 		goto out;
+@@ -570,6 +725,10 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
  	if (ret)
  		goto phy_err;
  
@@ -294,7 +382,7 @@ index b4f4c776a..643450909 100644
  	return resume_ip_and_ports(ssusb, msg);
  
  phy_err:
-@@ -613,6 +771,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
+@@ -613,6 +772,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
  #define DEV_PM_OPS (IS_ENABLED(CONFIG_PM) ? &mtu3_pm_ops : NULL)
  
  static const struct of_device_id mtu3_of_match[] = {

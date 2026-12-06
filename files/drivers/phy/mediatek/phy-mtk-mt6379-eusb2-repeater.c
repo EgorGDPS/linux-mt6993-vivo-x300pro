@@ -437,7 +437,16 @@ static int mt6379_eusb2_repeater_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(provider),
 				     "Failed to register repeater PHY provider\n");
 
-	dev_info(dev, "MT6379 eUSB2 repeater probed at 0x%x\n", rptr->base);
+	{
+		u32 reg_0e_before = 0, reg_0e_after = 0;
+
+		regmap_read(rptr->regmap, 0x000e, &reg_0e_before);
+		regmap_update_bits(rptr->regmap, 0x000e, 0x02, 0x00);
+		regmap_read(rptr->regmap, 0x000e, &reg_0e_after);
+		dev_info(dev,
+			 "MT6379 eUSB2 repeater probed at 0x%x reg0e=0x%x->0x%x\n",
+			 rptr->base, reg_0e_before, reg_0e_after);
+	}
 	return 0;
 }
 
