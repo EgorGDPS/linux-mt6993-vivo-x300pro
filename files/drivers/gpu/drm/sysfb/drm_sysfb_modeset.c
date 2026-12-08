@@ -13,6 +13,7 @@
 #include <drm/drm_edid.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_gem.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_panic.h>
 #include <drm/drm_print.h>
@@ -364,6 +365,28 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
 
 		if (!drm_rect_intersect(&dst_clip, &damage))
 			continue;
+
+#ifdef CONFIG_ARM64
+		/*
+		 * When a non-coherent render GPU (e.g. Panthor/Mali) renders
+		 * into an exported simpledrm shmem dumb buffer, invalidate the
+		 * damaged rows from CPU caches before the cached blit read.
+		 */
+		if (!shadow_plane_state->data[0].is_iomem && fb->obj[0] &&
+		    !drm_gem_is_imported(fb->obj[0]) && fb->obj[0]->dma_buf) {
+			unsigned int line = cache_line_size();
+			uintptr_t start = (uintptr_t)shadow_plane_state->data[0].vaddr +
+					  (size_t)damage.y1 * fb->pitches[0];
+			uintptr_t end = (uintptr_t)shadow_plane_state->data[0].vaddr +
+					(size_t)damage.y2 * fb->pitches[0];
+			uintptr_t p;
+
+			start = round_down(start, line);
+			for (p = start; p < end; p += line)
+				asm volatile("dc civac, %0" : : "r"(p) : "memory");
+			dsb(sy);
+		}
+#endif
 
 		iosys_map_incr(&dst, drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip));
 		blit_to_crtc(&dst, &dst_pitch, shadow_plane_state->data, fb, &damage,
