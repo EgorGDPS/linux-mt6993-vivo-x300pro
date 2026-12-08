@@ -1,4 +1,7 @@
 out/
+out_latest/
+**/__pycache__/
+*.pyc
 *.img
 *.dtb
 Image*

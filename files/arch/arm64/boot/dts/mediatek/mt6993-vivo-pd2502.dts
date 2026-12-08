@@ -5,6 +5,8 @@
 
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
 #include "mt6993.dtsi"
 
 / {
@@ -21,7 +23,7 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte arm64.nogcs arm64.nompam clk_ignore_unused pd_ignore_unused panic=5 rdinit=/sbin/mainline_init";
+		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte arm64.nogcs arm64.nompam clk_ignore_unused pd_ignore_unused panic=5 rdinit=/pmos_init";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
@@ -52,9 +54,50 @@
 		#size-cells = <2>;
 		ranges;
 
+		gpueb_shared_memory: gpueb-shared@f3680000 {
+			reg = <0x0 0xf3680000 0x0 0x4000>;
+			no-map;
+		};
+
 		ramoops: ramoops@aec00000 {
 			reg = <0x0 0xaec00000 0x0 0x310000>;
 			no-map;
+		};
+	};
+
+	reg_touch_avdd: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-avdd";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+
+	reg_touch_vddio: regulator-touch-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		button-volume-up {
+			label = "Volume_Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pio 40 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+
+		button-smart-key {
+			label = "Smart_Key";
+			linux,code = <0x2ee>;
+			gpios = <&pio 10 GPIO_ACTIVE_LOW>;
+			debounce-interval = <50>;
+			wakeup-source;
 		};
 	};
 };
@@ -87,5 +130,62 @@
 &simplefb_flush {
 	width = <1260>;
 	height = <2800>;
+	status = "okay";
+};
+
+&pio {
+	spi6_pins: spi6-pins {
+		pins {
+			pinmux = <PINMUX_GPIO80__FUNC_SPI6_A_CLK>,
+				 <PINMUX_GPIO81__FUNC_SPI6_A_CSB>,
+				 <PINMUX_GPIO82__FUNC_SPI6_A_MO>,
+				 <PINMUX_GPIO83__FUNC_SPI6_A_MI>;
+		};
+	};
+
+	ts_pins: ts-pins {
+		pins {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>,
+				 <PINMUX_GPIO8__FUNC_GPIO8>;
+		};
+	};
+};
+
+&spi6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi6_pins>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "goodix,gt9916";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+		interrupt-parent = <&pio>;
+		interrupts = <4 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 8 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&reg_touch_avdd>;
+		vddio-supply = <&reg_touch_vddio>;
+		touchscreen-size-x = <1260>;
+		touchscreen-size-y = <2800>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_pins>;
+	};
+};
+
+&simplefb_flush {
+	width-mm = <70>;
+	height-mm = <156>;
+};
+
+&gpueb_mbox {
+	status = "okay";
+};
+
+&gpufreq {
+	memory-region = <&gpueb_shared_memory>;
+	status = "okay";
+};
+
+&gpu {
 	status = "okay";
 };
