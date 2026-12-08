@@ -314,6 +314,73 @@
 			};
 		};
 
+		pextp0cfg_ao: clock-controller@169b0000 {
+			compatible = "mediatek,mt6993-pextp0cfg_ao", "syscon", "simple-mfd";
+			reg = <0x0 0x169b0000 0x0 0x1000>;
+			#clock-cells = <1>;
+
+			pextp0ao_rst: reset-controller {
+				compatible = "ti,syscon-reset";
+				#reset-cells = <1>;
+				ti,reset-bits = <
+					0x08 0x00 0x0c 0x00 0x00 0x00 0x1c
+					0x08 0x01 0x0c 0x01 0x00 0x00 0x1c
+				>;
+			};
+		};
+
+		pciephy0: phy@16900000 {
+			compatible = "mediatek,mt6993-pcie-phy";
+			reg = <0x0 0x16900000 0x0 0x10000>,
+			      <0x0 0x16920000 0x0 0x10000>;
+			reg-names = "sif", "ckm";
+			#phy-cells = <0>;
+			num-lanes = <1>;
+			clocks = <&pextp0cfg_ao CLK_PEXTP0_PHY0_MCU_BUS_PEXTP>,
+				 <&pextp0cfg_ao CLK_PEXTP0_PHY0_PEXTP_REF_PEXTP>,
+				 <&ap_pd_clk CLK_PD_AP_PEXTP_PHY0_PEXTP>;
+			status = "disabled";
+		};
+
+		pcie0: pcie@16910000 {
+			device_type = "pci";
+			compatible = "mediatek,mt6993-pcie";
+			reg = <0x0 0x16910000 0x0 0x4000>;
+			reg-names = "pcie-mac";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			interrupts = <GIC_SPI 369 IRQ_TYPE_LEVEL_HIGH 0>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x82000000 0x00 0x50000000 0x00 0x50000000 0x00 0x08000000>;
+			linux,pci-domain = <0>;
+			num-lanes = <1>;
+			pextpcfg = <&pextp0cfg_ao>;
+			clocks = <&pextp0cfg_ao CLK_PEXTP0_MAC0_TL_PEXTP>,
+				 <&pextp0cfg_ao CLK_PEXTP0_MAC0_REF_PEXTP>,
+				 <&pextp0cfg_ao CLK_PEXTP0_MAC0_AXI_250_PEXTP>,
+				 <&pextp0cfg_ao CLK_PEXTP0_MAC0_AHB_APB_PEXTP>,
+				 <&pextp0cfg_ao CLK_PEXTP0_MAC0_PL_P_PEXTP>,
+				 <&cksys_top CLK_TOP_PERI_AXI_PEXTP0_CK>,
+				 <&ap_pd_clk CLK_PD_AP_PEXTP_MAC0_PEXTP>;
+			resets = <&pextp0ao_rst 0>, <&pextp0ao_rst 1>;
+			reset-names = "mac", "phy";
+			phys = <&pciephy0>;
+			phy-names = "pcie-phy";
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &pcie_intc0 0>,
+					<0 0 0 2 &pcie_intc0 1>,
+					<0 0 0 3 &pcie_intc0 2>,
+					<0 0 0 4 &pcie_intc0 3>;
+			status = "disabled";
+
+			pcie_intc0: interrupt-controller {
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+		};
+
 		ap_pd_clk: clock-controller@1c040000 {
 			compatible = "mediatek,mt6993-ap_pd_clk";
 			reg = <0x0 0x1c040000 0x0 0x74900>;

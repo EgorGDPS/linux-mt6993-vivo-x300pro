@@ -214,10 +214,47 @@ static const struct mtk_clk_desc ufs0ao_desc = {
 	.num_factor_clks = ARRAY_SIZE(ufs0ao_factors),
 };
 
+static const struct mtk_gate_regs pextp0_cg_regs = {
+	.sta_ofs = 0x014,
+	.set_ofs = 0x018,
+	.clr_ofs = 0x01c,
+};
+
+#define GATE_PEXTP0(_id, _name, _parent, _shift) \
+	GATE_MTK(_id, _name, _parent, &pextp0_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+
+static const struct mtk_fixed_factor pextp0_factors[] = {
+	FACTOR_FLAGS(CLK_PEXTP0_MAC0_TL_PEXTP, "pextp0_mac0_tl_pextp", "pextp0_mac0_tl", 1, 1, CLK_SET_RATE_PARENT),
+	FACTOR_FLAGS(CLK_PEXTP0_MAC0_REF_PEXTP, "pextp0_mac0_ref_pextp", "pextp0_mac0_ref", 1, 1, CLK_SET_RATE_PARENT),
+	FACTOR_FLAGS(CLK_PEXTP0_PHY0_MCU_BUS_PEXTP, "pextp0_phy0_mcu_bus_pextp", "pextp0_phy0_mcu_bus", 1, 1, CLK_SET_RATE_PARENT),
+	FACTOR_FLAGS(CLK_PEXTP0_PHY0_PEXTP_REF_PEXTP, "pextp0_phy0_pextp_ref_pextp", "pextp0_phy0_pextp_ref", 1, 1, CLK_SET_RATE_PARENT),
+	FACTOR_FLAGS(CLK_PEXTP0_MAC0_AXI_250_PEXTP, "pextp0_mac0_axi_250_pextp", "pextp0_mac0_axi_250", 1, 1, CLK_SET_RATE_PARENT),
+	FACTOR_FLAGS(CLK_PEXTP0_MAC0_AHB_APB_PEXTP, "pextp0_mac0_ahb_apb_pextp", "pextp0_mac0_ahb_apb", 1, 1, CLK_SET_RATE_PARENT),
+	FACTOR_FLAGS(CLK_PEXTP0_MAC0_PL_P_PEXTP, "pextp0_mac0_pl_p_pextp", "pextp0_mac0_pl_p", 1, 1, CLK_SET_RATE_PARENT),
+};
+
+static const struct mtk_gate pextp0_clks[] = {
+	GATE_PEXTP0(CLK_PEXTP0_MAC0_TL, "pextp0_mac0_tl", "cksys_vlp_f26m_ck", 0),
+	GATE_PEXTP0(CLK_PEXTP0_MAC0_REF, "pextp0_mac0_ref", "cksys_vlp_f26m_ck", 1),
+	GATE_PEXTP0(CLK_PEXTP0_PHY0_MCU_BUS, "pextp0_phy0_mcu_bus", "cksys_vlp_f26m_ck", 6),
+	GATE_PEXTP0(CLK_PEXTP0_PHY0_PEXTP_REF, "pextp0_phy0_pextp_ref", "cksys_vlp_f26m_ck", 7),
+	GATE_PEXTP0(CLK_PEXTP0_MAC0_AXI_250, "pextp0_mac0_axi_250", "cksys_peri_m_pextp0_ck", 12),
+	GATE_PEXTP0(CLK_PEXTP0_MAC0_AHB_APB, "pextp0_mac0_ahb_apb", "cksys_peri_axi_pextp0_ck", 13),
+	GATE_PEXTP0(CLK_PEXTP0_MAC0_PL_P, "pextp0_mac0_pl_p", "cksys_vlp_f26m_ck", 14),
+};
+
+static const struct mtk_clk_desc pextp0_desc = {
+	.clks = pextp0_clks,
+	.num_clks = ARRAY_SIZE(pextp0_clks),
+	.factor_clks = pextp0_factors,
+	.num_factor_clks = ARRAY_SIZE(pextp0_factors),
+};
+
 static const struct of_device_id of_match_clk_mt6993_peri[] = {
 	{ .compatible = "mediatek,mt6993-pericfg_ao", .data = &perao_desc },
 	{ .compatible = "mediatek,mt6993-usb0cfg_ao", .data = &usb_ao_desc },
 	{ .compatible = "mediatek,mt6993-ufs0cfg_ao", .data = &ufs0ao_desc },
+	{ .compatible = "mediatek,mt6993-pextp0cfg_ao", .data = &pextp0_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, of_match_clk_mt6993_peri);
