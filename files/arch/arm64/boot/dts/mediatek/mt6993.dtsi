@@ -467,6 +467,12 @@
 						mediatek,host-intr-ofs = "12";
 						mediatek,host-term-ofs = "3";
 					};
+
+					mt6379_charger: charger {
+						compatible = "mediatek,mt6379-charger";
+						input-current-limit-microamp = <1500000>;
+						constant-charge-current-max-microamp = <2000000>;
+					};
 				};
 
 				mt6661_3: pmic@3 {
