@@ -1,0 +1,40 @@
+name: Build Generic MT6993 Mainline Kernel
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout MT6993 SoC repo
+        uses: actions/checkout@v4
+        with:
+          path: mt6993
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev dwarves \
+            gcc-aarch64-linux-gnu python3 git make
+
+      - name: Clone mainline Linux
+        run: |
+          git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
+
+      - name: Apply generic MT6993 overlay and patches
+        run: |
+          chmod +x mt6993/scripts/apply_tree.sh
+          ./mt6993/scripts/apply_tree.sh linux
+
+      - name: Configure and build kernel Image
+        run: |
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          linux/scripts/kconfig/merge_config.sh -m -O linux linux/.config linux/arch/arm64/configs/mt6993.config
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image

@@ -1,0 +1,483 @@
+diff --git a/drivers/phy/mediatek/Kconfig b/drivers/phy/mediatek/Kconfig
+index ba6461350..18666787e 100644
+--- a/drivers/phy/mediatek/Kconfig
++++ b/drivers/phy/mediatek/Kconfig
+@@ -60,6 +60,15 @@ config PHY_MTK_XSPHY
+ 	  USB3.1 GEN2 controllers on MediaTek chips. The driver supports
+ 	  multiple USB2.0, USB3.1 GEN2 ports.
+ 
++config PHY_MTK_MT6379_EUSB2_REPEATER
++	tristate "MediaTek MT6379 eUSB2 Repeater PHY Driver"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF && REGMAP
++	select GENERIC_PHY
++	help
++	  Enable this to support the MediaTek MT6379 eUSB2 repeater PHY
++	  used on SoCs such as MT6993 to bridge eUSB2 and USB2.0 signaling.
++
+ config PHY_MTK_HDMI
+ 	tristate "MediaTek HDMI-PHY Driver"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+diff --git a/drivers/phy/mediatek/Makefile b/drivers/phy/mediatek/Makefile
+index ed0da7087..a985b427f 100644
+--- a/drivers/phy/mediatek/Makefile
++++ b/drivers/phy/mediatek/Makefile
+@@ -8,6 +8,7 @@ obj-$(CONFIG_PHY_MTK_PCIE)		+= phy-mtk-pcie.o
+ obj-$(CONFIG_PHY_MTK_TPHY)		+= phy-mtk-tphy.o
+ obj-$(CONFIG_PHY_MTK_UFS)		+= phy-mtk-ufs.o
+ obj-$(CONFIG_PHY_MTK_XSPHY)		+= phy-mtk-xsphy.o
++obj-$(CONFIG_PHY_MTK_MT6379_EUSB2_REPEATER) += phy-mtk-mt6379-eusb2-repeater.o
+ obj-$(CONFIG_PHY_MTK_XFI_TPHY)		+= phy-mtk-xfi-tphy.o
+ 
+ phy-mtk-hdmi-drv-y			:= phy-mtk-hdmi.o
+diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
+index cc1d66954..35e6b4551 100644
+--- a/drivers/phy/mediatek/phy-mtk-xsphy.c
++++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
+@@ -13,6 +13,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+@@ -46,21 +47,49 @@
+ #define P2F_RG_FRCK_EN		BIT(8)
+ #define P2F_USB_FM_VALID	BIT(0)
+ 
++#define XSP_U2PHY_LPM0		((SSUSB_SIFSLV_MISC) + 0x000)
++#define XSP_U2PHY_LPM1		((SSUSB_SIFSLV_MISC) + 0x004)
++#define P2M_RG_LPM_EN		BIT(16)
++
+ #define XSP_USBPHYACR0	((SSUSB_SIFSLV_U2PHY_COM) + 0x00)
+ #define P2A0_RG_INTR_EN	BIT(5)
++#define P2A0_RG_TOP_MASK	GENMASK(26, 24)
++#define P2A0_RG_BC11_BIT1	BIT(1)
+ 
+ #define XSP_USBPHYACR1		((SSUSB_SIFSLV_U2PHY_COM) + 0x04)
+ #define P2A1_RG_INTR_CAL		GENMASK(23, 19)
+ #define P2A1_RG_VRT_SEL			GENMASK(14, 12)
+ #define P2A1_RG_TERM_SEL		GENMASK(10, 8)
+ 
++#define XSP_USBPHYACR2		((SSUSB_SIFSLV_U2PHY_COM) + 0x08)
++#define P2A2_LPM_PLL_MASK	GENMASK(10, 9)
++
+ #define XSP_USBPHYACR5		((SSUSB_SIFSLV_U2PHY_COM) + 0x014)
++#define P2A5_RG_RX_SQD		GENMASK(23, 22)
+ #define P2A5_RG_HSTX_SRCAL_EN	BIT(15)
+ #define P2A5_RG_HSTX_SRCTRL		GENMASK(14, 12)
+ 
+ #define XSP_USBPHYACR6		((SSUSB_SIFSLV_U2PHY_COM) + 0x018)
++#define P2A6_RG_FORCE_SUSPENDM	BIT(30)
++#define P2A6_RG_SUSPENDM	BIT(25)
+ #define P2A6_RG_BC11_SW_EN	BIT(23)
+ #define P2A6_RG_OTG_VBUSCMP_EN	BIT(20)
++#define P2A6_RG_DISCTH		GENMASK(7, 4)
++#define P2A6_RG_SQTH		GENMASK(3, 0)
++
++#define XSP_USBPHYACR8		((SSUSB_SIFSLV_U2PHY_COM) + 0x020)
++#define XSP_USBPHYCOM_40	((SSUSB_SIFSLV_U2PHY_COM) + 0x040)
++#define P2C40_HSRX_VREF_SEL	GENMASK(6, 4)
++#define XSP_USBPHYCOM_44	((SSUSB_SIFSLV_U2PHY_COM) + 0x044)
++#define P2C44_REFCLK_SEL	BIT(5)
++#define P2C44_LPM_SEL		BIT(2)
++#define P2C44_FS_CR		GENMASK(2, 0)
++#define XSP_U2PHY_64		((SSUSB_SIFSLV_U2PHY_COM) + 0x064)
++#define P2C64_LPM_PLL_MASK	GENMASK(19, 18)
++#define XSP_U2PHYDTM0		((SSUSB_SIFSLV_U2PHY_COM) + 0x068)
++#define P2D0_FORCE_UART_EN	BIT(26)
++#define P2D0_FORCE_SUSPENDM	BIT(18)
++#define P2D0_RG_SUSPENDM	BIT(3)
+ 
+ #define XSP_U2PHYDTM1		((SSUSB_SIFSLV_U2PHY_COM) + 0x06C)
+ #define P2D_FORCE_IDDIG		BIT(9)
+@@ -103,10 +132,18 @@ struct xsphy_instance {
+ 	int efuse_intr;
+ 	int efuse_tx_imp;
+ 	int efuse_rx_imp;
+-	/* u2 eye diagram */
++	/* u2 eye diagram & eUSB2 tuning */
+ 	int eye_src;
+ 	int eye_vrt;
+ 	int eye_term;
++	int discth;
++	int rx_sqth;
++	int rx_sqd;
++	int hsrx_vref_sel;
++	int fs_cr;
++	bool refclk_sel;
++	bool lpm_para_set;
++	u32 lpm_para[3];
+ };
+ 
+ struct mtk_xsphy {
+@@ -114,6 +151,9 @@ struct mtk_xsphy {
+ 	void __iomem *glb_base;	/* only shared u3 sif */
+ 	int src_ref_clk; /* MHZ, reference clock for slew rate calibrate */
+ 	int src_coef;    /* coefficient for slew rate calibrate */
++	bool is_eusb2;
++	int num_repeaters;
++	struct phy **repeaters;
+ 	int nphys;
+ 	struct xsphy_instance *phys[] __counted_by(nphys);
+ };
+@@ -187,19 +227,75 @@ static void u2_phy_instance_init(struct mtk_xsphy *xsphy,
+ 	mtk_phy_set_bits(pbase + XSP_USBPHYACR0, P2A0_RG_INTR_EN);
+ }
+ 
++static void u2_phy_lpm_pll_set(struct mtk_xsphy *xsphy,
++			       struct xsphy_instance *inst)
++{
++	void __iomem *pbase = inst->port_base;
++	u32 tmp;
++
++	mtk_phy_clear_bits(pbase + XSP_USBPHYCOM_44, P2C44_LPM_SEL);
++	mtk_phy_update_bits(pbase + XSP_USBPHYACR2, P2A2_LPM_PLL_MASK, 0x400);
++	mtk_phy_update_bits(pbase + XSP_U2PHY_64, P2C64_LPM_PLL_MASK, 0x40000);
++	mtk_phy_set_bits(pbase + XSP_U2PHY_LPM1, P2M_RG_LPM_EN);
++
++	tmp = readl(pbase + XSP_U2PHY_LPM0);
++	tmp = (tmp & 0xff) | (inst->lpm_para[0] << 8) |
++	      (inst->lpm_para[1] << 16) | (inst->lpm_para[2] << 24);
++	writel(tmp, pbase + XSP_U2PHY_LPM0);
++}
++
+ static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
+ 				     struct xsphy_instance *inst)
+ {
+ 	void __iomem *pbase = inst->port_base;
+ 	u32 index = inst->index;
++	u32 tmp;
+ 
+-	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
++	if (!xsphy->is_eusb2) {
++		mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
++		mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
++				    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
++				    P2D_RG_VBUSVALID | P2D_RG_AVALID);
++		dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
++		return;
++	}
++
++	if (inst->refclk_sel) {
++		mtk_phy_set_bits(pbase + XSP_USBPHYCOM_44, P2C44_REFCLK_SEL);
++		udelay(250);
++	}
++
++	mtk_phy_set_bits(pbase + XSP_U2PHYDTM0, P2D0_FORCE_SUSPENDM);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D0_RG_SUSPENDM);
++	mtk_phy_set_bits(pbase + XSP_U2PHYDTM0, P2D0_RG_SUSPENDM);
++	udelay(30);
+ 
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0,
++			   P2D0_FORCE_SUSPENDM | P2D0_RG_SUSPENDM |
++			   P2D0_FORCE_UART_EN);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM1, BIT(16));
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR8, GENMASK(9, 8));
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D0_FORCE_SUSPENDM);
++
++	/* Clear forced suspend/tx/opmode/term/databus control bits */
++	tmp = readl(pbase + XSP_U2PHYDTM0);
++	writel(tmp & 0xff41c30bU, pbase + XSP_U2PHYDTM0);
++
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_BC11_SW_EN);
++	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
+ 	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
+-			    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
++			    P2D_RG_VBUSVALID | P2D_RG_SESSEND,
+ 			    P2D_RG_VBUSVALID | P2D_RG_AVALID);
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR0, P2A0_RG_TOP_MASK);
++	mtk_phy_update_bits(pbase + XSP_USBPHYACR6,
++			    BIT(31) | P2A6_RG_FORCE_SUSPENDM | P2A6_RG_SUSPENDM,
++			    P2A6_RG_FORCE_SUSPENDM);
++	udelay(800);
+ 
+-	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
++	if (inst->lpm_para_set)
++		u2_phy_lpm_pll_set(xsphy, inst);
++
++	dev_dbg(xsphy->dev, "%s eUSB2(%d)\n", __func__, index);
+ }
+ 
+ static void u2_phy_instance_power_off(struct mtk_xsphy *xsphy,
+@@ -208,13 +304,37 @@ static void u2_phy_instance_power_off(struct mtk_xsphy *xsphy,
+ 	void __iomem *pbase = inst->port_base;
+ 	u32 index = inst->index;
+ 
+-	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
++	if (!xsphy->is_eusb2) {
++		mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
++		mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
++				    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
++				    P2D_RG_SESSEND);
++		dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
++		return;
++	}
+ 
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D0_FORCE_UART_EN);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM1, BIT(16));
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR8, GENMASK(9, 8));
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6,
++			   P2A6_RG_BC11_SW_EN | P2A6_RG_OTG_VBUSCMP_EN);
+ 	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
+-			    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
++			    P2D_RG_VBUSVALID | P2D_RG_SESSEND | P2D_RG_AVALID,
+ 			    P2D_RG_SESSEND);
+-
+-	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
++	mtk_phy_set_bits(pbase + XSP_U2PHYDTM0,
++			 P2D0_FORCE_SUSPENDM | P2D0_RG_SUSPENDM);
++	udelay(2000);
++
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, GENMASK(13, 10));
++	mtk_phy_set_bits(pbase + XSP_U2PHYDTM0,
++			 xsphy->num_repeaters ? 0x00b600c4U : 0x00be00d4U);
++	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_FORCE_SUSPENDM);
++	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_SUSPENDM);
++	udelay(800);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D0_RG_SUSPENDM);
++	udelay(1);
++
++	dev_dbg(xsphy->dev, "%s eUSB2(%d)\n", __func__, index);
+ }
+ 
+ static void u2_phy_instance_set_mode(struct mtk_xsphy *xsphy,
+@@ -248,6 +368,12 @@ static void phy_parse_property(struct mtk_xsphy *xsphy,
+ 
+ 	switch (inst->type) {
+ 	case PHY_TYPE_USB2:
++		inst->discth = -EINVAL;
++		inst->rx_sqth = -EINVAL;
++		inst->rx_sqd = -EINVAL;
++		inst->hsrx_vref_sel = -EINVAL;
++		inst->fs_cr = -EINVAL;
++
+ 		device_property_read_u32(dev, "mediatek,efuse-intr",
+ 					 &inst->efuse_intr);
+ 		device_property_read_u32(dev, "mediatek,eye-src",
+@@ -256,6 +382,21 @@ static void phy_parse_property(struct mtk_xsphy *xsphy,
+ 					 &inst->eye_vrt);
+ 		device_property_read_u32(dev, "mediatek,eye-term",
+ 					 &inst->eye_term);
++		device_property_read_u32(dev, "mediatek,discth",
++					 &inst->discth);
++		device_property_read_u32(dev, "mediatek,rx-sqth",
++					 &inst->rx_sqth);
++		device_property_read_u32(dev, "mediatek,rx-sqd",
++					 &inst->rx_sqd);
++		device_property_read_u32(dev, "mediatek,hsrx-vref-sel",
++					 &inst->hsrx_vref_sel);
++		device_property_read_u32(dev, "mediatek,fs-cr",
++					 &inst->fs_cr);
++		inst->refclk_sel =
++			device_property_read_bool(dev, "mediatek,refclk-sel");
++		inst->lpm_para_set =
++			!device_property_read_u32_array(dev, "mediatek,lpm-parameter",
++							inst->lpm_para, 3);
+ 		dev_dbg(dev, "intr:%d, src:%d, vrt:%d, term:%d\n",
+ 			inst->efuse_intr, inst->eye_src,
+ 			inst->eye_vrt, inst->eye_term);
+@@ -301,6 +442,26 @@ static void u2_phy_props_set(struct mtk_xsphy *xsphy,
+ 	if (inst->eye_term)
+ 		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_TERM_SEL,
+ 				     inst->eye_term);
++
++	if (inst->discth != -EINVAL)
++		mtk_phy_update_field(pbase + XSP_USBPHYACR6, P2A6_RG_DISCTH,
++				     inst->discth);
++
++	if (inst->rx_sqth != -EINVAL)
++		mtk_phy_update_field(pbase + XSP_USBPHYACR6, P2A6_RG_SQTH,
++				     inst->rx_sqth);
++
++	if (inst->rx_sqd != -EINVAL)
++		mtk_phy_update_field(pbase + XSP_USBPHYACR5, P2A5_RG_RX_SQD,
++				     inst->rx_sqd);
++
++	if (inst->hsrx_vref_sel != -EINVAL && inst->index == 0)
++		mtk_phy_update_field(pbase + XSP_USBPHYCOM_40, P2C40_HSRX_VREF_SEL,
++				     inst->hsrx_vref_sel);
++
++	if (inst->fs_cr != -EINVAL)
++		mtk_phy_update_field(pbase + XSP_USBPHYCOM_44, P2C44_FS_CR,
++				     inst->fs_cr);
+ }
+ 
+ static void u3_phy_props_set(struct mtk_xsphy *xsphy,
+@@ -377,6 +538,22 @@ static int phy_type_set(struct xsphy_instance *instance)
+ 	return 0;
+ }
+ 
++static int mtk_xsphy_repeaters_op(struct mtk_xsphy *xsphy,
++				  int (*op)(struct phy *))
++{
++	int i, ret;
++
++	for (i = 0; i < xsphy->num_repeaters; i++) {
++		if (IS_ERR_OR_NULL(xsphy->repeaters[i]))
++			continue;
++		ret = op(xsphy->repeaters[i]);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int mtk_phy_init(struct phy *phy)
+ {
+ 	struct xsphy_instance *inst = phy_get_drvdata(phy);
+@@ -389,6 +566,14 @@ static int mtk_phy_init(struct phy *phy)
+ 		return ret;
+ 	}
+ 
++	if (inst->type == PHY_TYPE_USB2) {
++		ret = mtk_xsphy_repeaters_op(xsphy, phy_init);
++		if (ret) {
++			clk_disable_unprepare(inst->ref_clk);
++			return ret;
++		}
++	}
++
+ 	switch (inst->type) {
+ 	case PHY_TYPE_USB2:
+ 		u2_phy_instance_init(xsphy, inst);
+@@ -414,10 +599,16 @@ static int mtk_phy_power_on(struct phy *phy)
+ {
+ 	struct xsphy_instance *inst = phy_get_drvdata(phy);
+ 	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
++	int ret;
+ 
+ 	if (inst->type == PHY_TYPE_USB2) {
++		ret = mtk_xsphy_repeaters_op(xsphy, phy_power_on);
++		if (ret)
++			return ret;
+ 		u2_phy_instance_power_on(xsphy, inst);
+ 		u2_phy_slew_rate_calibrate(xsphy, inst);
++		if (xsphy->is_eusb2)
++			u2_phy_props_set(xsphy, inst);
+ 	}
+ 
+ 	return 0;
+@@ -428,8 +619,10 @@ static int mtk_phy_power_off(struct phy *phy)
+ 	struct xsphy_instance *inst = phy_get_drvdata(phy);
+ 	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
+ 
+-	if (inst->type == PHY_TYPE_USB2)
++	if (inst->type == PHY_TYPE_USB2) {
++		mtk_xsphy_repeaters_op(xsphy, phy_power_off);
+ 		u2_phy_instance_power_off(xsphy, inst);
++	}
+ 
+ 	return 0;
+ }
+@@ -437,6 +630,10 @@ static int mtk_phy_power_off(struct phy *phy)
+ static int mtk_phy_exit(struct phy *phy)
+ {
+ 	struct xsphy_instance *inst = phy_get_drvdata(phy);
++	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
++
++	if (inst->type == PHY_TYPE_USB2)
++		mtk_xsphy_repeaters_op(xsphy, phy_exit);
+ 
+ 	clk_disable_unprepare(inst->ref_clk);
+ 	return 0;
+@@ -446,10 +643,53 @@ static int mtk_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
+ {
+ 	struct xsphy_instance *inst = phy_get_drvdata(phy);
+ 	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
++	int i, ret;
++
++	if (inst->type == PHY_TYPE_USB2) {
++		for (i = 0; i < xsphy->num_repeaters; i++) {
++			if (IS_ERR_OR_NULL(xsphy->repeaters[i]))
++				continue;
++			ret = phy_set_mode_ext(xsphy->repeaters[i], mode, submode);
++			if (ret)
++				return ret;
++		}
++
++		if (submode == 5) {
++			if (xsphy->is_eusb2)
++				mtk_phy_set_bits(inst->port_base + SSUSB_SIFSLV_U2PHY_COM + 0x1c,
++						 0x1200);
++			return 0;
++		}
++		if (submode == 6) {
++			if (xsphy->is_eusb2)
++				mtk_phy_clear_bits(inst->port_base + SSUSB_SIFSLV_U2PHY_COM + 0x1c,
++						   0x1200);
++			return 0;
++		}
++		if (submode == 11) {
++			if (xsphy->is_eusb2)
++				mtk_phy_clear_bits(inst->port_base + XSP_USBPHYACR6,
++						   BIT(31) | P2A6_RG_FORCE_SUSPENDM);
++			return 0;
++		}
++		if (submode)
++			return 0;
++
++		if (xsphy->is_eusb2 && mode == PHY_MODE_USB_DEVICE)
++			u2_phy_props_set(xsphy, inst);
+ 
+-	if (inst->type == PHY_TYPE_USB2)
+ 		u2_phy_instance_set_mode(xsphy, inst, mode);
+ 
++		if (xsphy->is_eusb2)
++			dev_info(xsphy->dev,
++				 "set_mode port=%u mode=%d dtm1=%#x acr6=%#x com40=%#x com44=%#x\n",
++				 inst->index, mode,
++				 readl(inst->port_base + XSP_U2PHYDTM1),
++				 readl(inst->port_base + XSP_USBPHYACR6),
++				 readl(inst->port_base + XSP_USBPHYCOM_40),
++				 readl(inst->port_base + XSP_USBPHYCOM_44));
++	}
++
+ 	return 0;
+ }
+ 
+@@ -503,6 +743,7 @@ static const struct phy_ops mtk_xsphy_ops = {
+ 
+ static const struct of_device_id mtk_xsphy_id_table[] = {
+ 	{ .compatible = "mediatek,xsphy", },
++	{ .compatible = "mediatek,mt6993-xsphy", },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, mtk_xsphy_id_table);
+@@ -516,6 +757,7 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
+ 	struct mtk_xsphy *xsphy;
+ 	struct resource res;
+ 	size_t nphys;
++	int count, i;
+ 	int port;
+ 
+ 	nphys = of_get_child_count(np);
+@@ -525,8 +767,26 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
+ 
+ 	xsphy->nphys = nphys;
+ 	xsphy->dev = dev;
++	xsphy->is_eusb2 = of_device_is_compatible(np, "mediatek,mt6993-xsphy");
+ 	platform_set_drvdata(pdev, xsphy);
+ 
++	count = of_count_phandle_with_args(np, "phys", "#phy-cells");
++	if (count > 0) {
++		xsphy->repeaters = devm_kcalloc(dev, count,
++						sizeof(*xsphy->repeaters),
++						GFP_KERNEL);
++		if (!xsphy->repeaters)
++			return -ENOMEM;
++
++		for (i = 0; i < count; i++) {
++			xsphy->repeaters[i] = devm_of_phy_get_by_index(dev, np, i);
++			if (IS_ERR(xsphy->repeaters[i]))
++				return dev_err_probe(dev, PTR_ERR(xsphy->repeaters[i]),
++						     "failed to get repeater phy %d\n", i);
++		}
++		xsphy->num_repeaters = count;
++	}
++
+ 	glb_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	/* optional, may not exist if no u3 phys */
+ 	if (glb_res) {

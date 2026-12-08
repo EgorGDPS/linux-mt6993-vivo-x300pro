@@ -1,0 +1,18 @@
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -569,6 +569,7 @@
+ 	ldr	w12, [x10, #8]
+ 	cmp	w12, #4000
+ 	b.lo	3f
++	b	.Lmt_idmap_puts_done
+ 2:
+ 	str	w13, [x10]
+ 	str	wzr, [x10, #4]
+@@ -592,6 +593,7 @@
+ 	cmp	x13, x14
+ 	b.lo	5b
+ 	dsb	sy
++.Lmt_idmap_puts_done:
+ 	tbz	x11, #0, 6f
+ 	msr	sctlr_el1, x11
+ 	isb
