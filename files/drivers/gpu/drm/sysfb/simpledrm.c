@@ -913,9 +913,29 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 
 DEFINE_DRM_GEM_FOPS(simpledrm_fops);
 
+static struct drm_gem_object *simpledrm_gem_create_object(struct drm_device *dev,
+							  size_t size)
+{
+	struct drm_gem_shmem_object *shmem;
+
+	shmem = kzalloc(sizeof(*shmem), GFP_KERNEL);
+	if (!shmem)
+		return ERR_PTR(-ENOMEM);
+
+	/*
+	 * Use write-combine mappings so CPU blit reads in simpledrm do not
+	 * observe stale CPU cachelines when a non-coherent render GPU
+	 * (such as Panthor/Mali) renders into exported simpledrm dumb buffers.
+	 */
+	shmem->map_wc = true;
+
+	return &shmem->base;
+}
+
 static struct drm_driver simpledrm_driver = {
 	DRM_GEM_SHMEM_DRIVER_OPS,
 	DRM_FBDEV_SHMEM_DRIVER_OPS,
+	.gem_create_object	= simpledrm_gem_create_object,
 	.name			= DRIVER_NAME,
 	.desc			= DRIVER_DESC,
 	.major			= DRIVER_MAJOR,
