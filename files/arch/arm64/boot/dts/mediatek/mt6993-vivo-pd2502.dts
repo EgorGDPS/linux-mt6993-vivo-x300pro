@@ -189,3 +189,13 @@
 &gpu {
 	status = "okay";
 };
+
+&pciephy0 {
+	status = "okay";
+};
+
+&pcie0 {
+	pmic-en-gpios = <&pio 251 GPIO_ACTIVE_HIGH>;
+	por-reset-gpios = <&pio 248 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
