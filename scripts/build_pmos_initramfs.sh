@@ -395,25 +395,36 @@ log() {
     echo ">>> $*" >> /tmp_pmos_init.log
 }
 
-log "Waiting for UFS userdata partition (PARTNAME=userdata)..."
+log "Waiting for UFS rootfs partition (PARTNAME=pmos_root, fallback userdata)..."
 [ -s /sys/fs/pstore/console-ramoops-0 ] && $BB cp /sys/fs/pstore/console-ramoops-0 /pmos_last_ramoops.txt 2>/dev/null || true
 
+PMOSDEV=""
 UDDEV=""
 i=0
 while [ $i -lt 50 ]; do
     for ue in /sys/class/block/sd*/uevent; do
         [ -f "$ue" ] || continue
-        if $BB grep -q '^PARTNAME=userdata$' "$ue" 2>/dev/null; then
+        if $BB grep -q '^PARTNAME=pmos_root$' "$ue" 2>/dev/null; then
+            dn=$($BB sed -n 's/^DEVNAME=//p' "$ue" | $BB head -n 1)
+            if [ -n "$dn" ] && [ -b "/dev/$dn" ]; then
+                PMOSDEV="/dev/$dn"
+                break 2
+            fi
+        elif [ -z "$UDDEV" ] && $BB grep -q '^PARTNAME=userdata$' "$ue" 2>/dev/null; then
             dn=$($BB sed -n 's/^DEVNAME=//p' "$ue" | $BB head -n 1)
             if [ -n "$dn" ] && [ -b "/dev/$dn" ]; then
                 UDDEV="/dev/$dn"
-                break 2
             fi
         fi
     done
+    if [ -n "$UDDEV" ] && [ $i -ge 2 ]; then
+        break
+    fi
     i=$((i + 1))
     $BB usleep 200000
 done
+
+UDDEV="${PMOSDEV:-$UDDEV}"
 
 if [ -n "$UDDEV" ] && $BB mount -t ext4 -o rw,noatime "$UDDEV" /newroot 2>>/tmp_pmos_init.log; then
     $BB mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/root

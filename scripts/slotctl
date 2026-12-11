@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+import os, struct, sys, zlib
+
+MISC = '/dev/disk/by-partlabel/misc'
+OFF = 0x800
+MAGIC = b'BCAB'
+
+def decode_slot(val):
+    prio = val & 0x0f
+    tries = (val >> 4) & 0x07
+    succ = (val >> 7) & 0x01
+    return prio, tries, succ
+
+def encode_slot(prio, tries, succ):
+    return (prio & 0x0f) | ((tries & 0x07) << 4) | ((succ & 0x01) << 7)
+
+def read_bcb():
+    with open(MISC, 'rb') as f:
+        f.seek(OFF)
+        b = bytearray(f.read(32))
+    if b[4:8] != MAGIC:
+        sys.exit(f'ERROR: bad BCB magic {b[4:8]!r} at {MISC}@{OFF:#x}')
+    crc_stored = struct.unpack_from('<I', b, 28)[0]
+    crc_calc = zlib.crc32(b[:28]) & 0xffffffff
+    return b, crc_stored, crc_calc
+
+def write_bcb(b):
+    crc = zlib.crc32(b[:28]) & 0xffffffff
+    struct.pack_into('<I', b, 28, crc)
+    with open(MISC, 'r+b') as f:
+        f.seek(OFF)
+        f.write(b)
+        f.flush()
+        os.fsync(f.fileno())
+
+def show():
+    b, cs, cc = read_bcb()
+    suf = b[0:4].split(b'\x00', 1)[0].decode('ascii', errors='replace')
+    pa, ta, sa = decode_slot(b[0x0c])
+    pb, tb, sb = decode_slot(b[0x0e])
+    print(f'Active suffix : {suf} (CRC {"OK" if cs == cc else "MISMATCH"})')
+    print(f'Slot A (Android): prio={pa:2d} tries={ta} successful={sa} (raw=0x{b[0x0c]:02x})')
+    print(f'Slot B (pmOS)   : prio={pb:2d} tries={tb} successful={sb} (raw=0x{b[0x0e]:02x})')
+
+def set_slot(target, do_reboot=False):
+    b, _, _ = read_bcb()
+    if target in ('a', 'android'):
+        b[0:4] = b'_a\x00\x00'
+        b[0x0c] = encode_slot(15, 7, 1)
+        b[0x0e] = encode_slot(7, 7, 1)
+        label = 'Slot A (Android)'
+    elif target in ('b', 'pmos'):
+        b[0:4] = b'_b\x00\x00'
+        b[0x0c] = encode_slot(7, 7, 1)
+        b[0x0e] = encode_slot(15, 7, 1)
+        label = 'Slot B (postmarketOS)'
+    else:
+        sys.exit('Usage: slotctl [status | android|a | pmos|b] [--reboot]')
+    write_bcb(b)
+    print(f'Switched active slot to {label}.')
+    show()
+    if do_reboot:
+        os.sync()
+        os.system('reboot')
+
+if __name__ == '__main__':
+    args = sys.argv[1:]
+    if not args or args[0] == 'status':
+        show()
+    else:
+        set_slot(args[0].lower(), '--reboot' in args[1:])

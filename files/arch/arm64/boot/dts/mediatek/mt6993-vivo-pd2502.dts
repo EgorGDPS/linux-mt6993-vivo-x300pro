@@ -42,6 +42,7 @@
 		      <0x0 0x8d800000 0x0 0x123e0000>, /* 0x08d800000..0x09fbe0000: BL33 reused, before sspm_ap-shared */
 		      <0x0 0xa0000000 0x0 0x0ec00000>, /* 0x0a0000000..0x0aec00000: after SPM/SSPM, before pstore/ramoops */
 		      <0x0 0xaef10000 0x0 0x0f0f0000>, /* 0x0aef10000..0x0be000000: after pstore, before aee_lk/vcp/tee/fb */
+		      <0x0 0xeb800000 0x0 0x01000000>, /* 0x0eb800000..0x0ec800000: Wi-Fi SMPU-allowed DMA pool (16 MiB) */
 		      <0x1 0x00000000 0x0 0x3bc00000>, /* 0x100000000..0x13bc00000: above 4 GiB, before platform_mtksmmu_mpool */
 		      <0x1 0x40000000 0x0 0x2c000000>, /* 0x140000000..0x16c000000: after smmu_mpool, before adsp_shared */
 		      <0x1 0x6d000000 0x1 0x12ff0000>, /* 0x16d000000..0x27fff0000: after adsp_shared, before dramc-rk0 */
@@ -62,6 +63,11 @@
 		ramoops: ramoops@aec00000 {
 			reg = <0x0 0xaec00000 0x0 0x310000>;
 			no-map;
+		};
+
+		wifi_restricted_dma_region: wifi@eb800000 {
+			compatible = "restricted-dma-pool";
+			reg = <0x0 0xeb800000 0x0 0x01000000>;
 		};
 	};
 
@@ -197,5 +203,6 @@
 &pcie0 {
 	pmic-en-gpios = <&pio 251 GPIO_ACTIVE_HIGH>;
 	por-reset-gpios = <&pio 248 GPIO_ACTIVE_HIGH>;
+	memory-region = <&wifi_restricted_dma_region>;
 	status = "okay";
 };
