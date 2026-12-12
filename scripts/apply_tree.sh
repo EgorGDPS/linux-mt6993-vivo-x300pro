@@ -9,6 +9,8 @@ TMP_SOC=""
 if [ -z "$SOC_DIR" ]; then
     if [ -x "$REPO_DIR/../linux-mt6993/scripts/apply_tree.sh" ]; then
         SOC_DIR="$(cd "$REPO_DIR/../linux-mt6993" && pwd)"
+    elif [ -x "$REPO_DIR/linux-mt6993/scripts/apply_tree.sh" ]; then
+        SOC_DIR="$REPO_DIR/linux-mt6993"
     else
         TMP_SOC="$(mktemp -d)"
         trap 'rm -rf "$TMP_SOC"' EXIT

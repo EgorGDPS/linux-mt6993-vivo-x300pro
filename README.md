@@ -11,7 +11,13 @@ Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of th
 
 All generic MT6993 SoC drivers (`mt6993.dtsi`, clocks, pinctrl, Panthor Mali-G1-Ultra GPU + CSF firmware, `mtk-mfg-pmdomain` GHPM/DVFS, `mt6993_simplefb_flush`, SPMI/PMIF, USB MTU3/eUSB2, earlycon, and kernel patches) live in [EgorGDPS/linux-mt6993](https://github.com/EgorGDPS/linux-mt6993).
 
+## Syncing the generic kernel
+
+Land shared changes in the generic repository first. From the root of this Vivo checkout, import its commits with their original IDs using `git subtree pull --prefix=linux-mt6993 https://github.com/EgorGDPS/linux-mt6993.git main`. Keep PD2502 changes in the top-level board layer.
+
 ## Usage
+
+`apply_tree.sh` accepts an explicit SoC checkout as its second argument. Without one, it checks for a sibling `linux-mt6993` checkout first, then uses the bundled subtree.
 
 ```bash
 git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
