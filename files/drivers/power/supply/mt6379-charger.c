@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
+#include <linux/i2c.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
@@ -20,6 +21,7 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/thermal.h>
 #include <linux/workqueue.h>
 
 /* Status & Charger Control Registers (MT6379 SPMI USID 0x0e) */
@@ -89,7 +91,16 @@
 #define MT6379_REG_BC12_STAT		0x0601
 #define MT6379_PORT_STAT_MASK		GENMASK(3, 0)
 
-#define MT6379_POLL_INTERVAL_MS		5000
+#define MT6379_POLL_INTERVAL_MS		1000
+#define MT6379_VBAT_LIMIT_MV		4460
+#define MT6379_TJC_LIMIT_C		65
+
+/* PD2502 SH366101 external thermistor, in tenths of a kelvin. */
+#define SH366101_ADDR			0x55
+#define SH366101_TEMP_EX		0x02
+#define PD2502_TJC_LIMIT_C		80
+#define PD2502_CELL_COLD_DECIC		50
+#define PD2502_CELL_HOT_DECIC		450
 
 struct mt6379_ocv_point {
 	int ocv_mv;
@@ -128,11 +139,13 @@ struct mt6379_charger {
 	struct device *dev;
 	struct regmap *regmap;
 	struct mutex adc_lock;
+	struct i2c_client *cell_therm;
 	struct power_supply *usb_psy;
 	struct power_supply *bat_psy;
 	struct delayed_work poll_work;
 
-	int boot_cv_mv;		/* Safe max CV preserved from bootloader */
+	int boot_cv_mv;
+	int health;		/* First fault is latched for this driver lifetime. */
 	int smoothed_soc;	/* Filtered SOC (0..100), -1 if uninitialized */
 	int last_online;
 	int last_status;
@@ -323,7 +336,7 @@ static int mt6379_get_cv_uv(struct mt6379_charger *chg, int *uv)
 
 static int mt6379_set_cv_uv(struct mt6379_charger *chg, int uv)
 {
-	int max_mv = chg->boot_cv_mv > 0 ? chg->boot_cv_mv : 4460;
+	int max_mv = chg->boot_cv_mv;
 	int mv = clamp(uv / 1000, MT6379_CV_MIN_MV, max_mv);
 	unsigned int sel = (mv - MT6379_CV_MIN_MV) / MT6379_CV_STEP_MV;
 
@@ -565,6 +578,58 @@ static enum power_supply_property mt6379_bat_props[] = {
 	POWER_SUPPLY_PROP_TEMP,
 };
 
+static int mt6379_init_cell_therm(struct mt6379_charger *chg)
+{
+#if IS_REACHABLE(CONFIG_I2C)
+	struct device_node *bus;
+	struct i2c_adapter *adapter;
+	struct i2c_client *client;
+#endif
+
+	if (!device_property_present(chg->dev, "vivo,sh366101-temp-bus"))
+		return 0;
+
+#if IS_REACHABLE(CONFIG_I2C)
+	bus = of_parse_phandle(chg->dev->of_node, "vivo,sh366101-temp-bus", 0);
+	if (!bus)
+		return -EINVAL;
+
+	adapter = of_get_i2c_adapter_by_node(bus);
+	of_node_put(bus);
+	if (!adapter)
+		return -EPROBE_DEFER;
+
+	client = devm_i2c_new_dummy_device(chg->dev, adapter, SH366101_ADDR);
+	i2c_put_adapter(adapter);
+	if (IS_ERR(client))
+		return PTR_ERR(client);
+
+	chg->cell_therm = client;
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+static int mt6379_cell_temp(struct mt6379_charger *chg, int *decic)
+{
+#if IS_REACHABLE(CONFIG_I2C)
+	int raw;
+
+	/* Only the external temperature word. No gauge setup or writes. */
+	raw = i2c_smbus_read_word_data(chg->cell_therm, SH366101_TEMP_EX);
+	if (raw < 0)
+		return raw;
+	if (!raw || raw == 0xffff)
+		return -ENODATA;
+
+	*decic = raw - 2731;
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
 static int mt6379_bat_get_prop(struct power_supply *psy,
 			       enum power_supply_property psp,
 			       union power_supply_propval *val)
@@ -582,11 +647,7 @@ static int mt6379_bat_get_prop(struct power_supply *psy,
 		return 0;
 
 	case POWER_SUPPLY_PROP_HEALTH:
-		ret = mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &adc_val);
-		if (!ret && (adc_val - 64) > 65)
-			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
-		else
-			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		val->intval = READ_ONCE(chg->health);
 		return 0;
 
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
@@ -601,7 +662,7 @@ static int mt6379_bat_get_prop(struct power_supply *psy,
 		return 0;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
-		val->intval = (chg->boot_cv_mv > 0 ? chg->boot_cv_mv : 4460) * 1000;
+		val->intval = chg->boot_cv_mv * 1000;
 		return 0;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
@@ -639,6 +700,8 @@ static int mt6379_bat_get_prop(struct power_supply *psy,
 		return 0;
 
 	case POWER_SUPPLY_PROP_TEMP:
+		if (chg->cell_therm)
+			return mt6379_cell_temp(chg, &val->intval);
 		ret = mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &adc_val);
 		if (ret)
 			return ret;
@@ -662,6 +725,101 @@ static char *mt6379_usb_supplied_to[] = {
 	"mt6379-battery",
 };
 
+/* Leave the input power path alone when inhibiting battery charging. */
+static int mt6379_charge_enable(struct mt6379_charger *chg, bool enable)
+{
+	unsigned int top1;
+	int ret;
+
+	ret = regmap_update_bits(chg->regmap, MT6379_REG_CHG_TOP1,
+				 MT6379_F_CHG_EN_MASK, enable ? MT6379_F_CHG_EN_MASK : 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(chg->regmap, MT6379_REG_CHG_TOP1, &top1);
+	if (ret)
+		return ret;
+
+	return !!(top1 & MT6379_F_CHG_EN_MASK) == enable ? 0 : -EIO;
+}
+
+static int mt6379_check_limits(struct mt6379_charger *chg)
+{
+	unsigned int state;
+	int vbat, raw, cv_uv;
+	int tjc_limit = chg->cell_therm ? PD2502_TJC_LIMIT_C : MT6379_TJC_LIMIT_C;
+
+	if (mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat) || vbat <= 0)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	if (vbat >= chg->boot_cv_mv)
+		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+
+	if (mt6379_get_cv_uv(chg, &cv_uv) || cv_uv > chg->boot_cv_mv * 1000)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+
+	/* Keep the charger die limit independent of the pack sensor. */
+	if (mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &raw) || raw <= 0)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	if (raw - 64 >= tjc_limit)
+		return POWER_SUPPLY_HEALTH_OVERHEAT;
+
+	if (chg->cell_therm) {
+		int cell_decic;
+
+		if (mt6379_cell_temp(chg, &cell_decic))
+			return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+		if (cell_decic <= PD2502_CELL_COLD_DECIC)
+			return POWER_SUPPLY_HEALTH_COLD;
+		if (cell_decic >= PD2502_CELL_HOT_DECIC)
+			return POWER_SUPPLY_HEALTH_OVERHEAT;
+	}
+
+#ifdef CONFIG_THERMAL_EMULATION
+	/* A simulated high reading may trip the guard, never mask real heat. */
+	if (chg->bat_psy->tzd) {
+		int temp_mc;
+
+		if (thermal_zone_get_temp(chg->bat_psy->tzd, &temp_mc))
+			return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+		if (chg->cell_therm && temp_mc <= PD2502_CELL_COLD_DECIC * 100)
+			return POWER_SUPPLY_HEALTH_COLD;
+		if (temp_mc >= (chg->cell_therm ? PD2502_CELL_HOT_DECIC * 100 :
+						MT6379_TJC_LIMIT_C * 1000))
+			return POWER_SUPPLY_HEALTH_OVERHEAT;
+	}
+#endif
+
+	if (regmap_read(chg->regmap, MT6379_REG_CHG_STAT, &state) ||
+	    (state & MT6379_IC_STAT_MASK) == MT6379_IC_STAT_FAULT)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+
+	return POWER_SUPPLY_HEALTH_GOOD;
+}
+
+/* Only probe and resume may start charging. Retry failed stops every poll. */
+static int mt6379_guard_charge(struct mt6379_charger *chg, bool start)
+{
+	int health = chg->health;
+	int ret;
+
+	if (health == POWER_SUPPLY_HEALTH_UNKNOWN || health == POWER_SUPPLY_HEALTH_GOOD) {
+		health = mt6379_check_limits(chg);
+		if (health == POWER_SUPPLY_HEALTH_GOOD && start &&
+		    mt6379_charge_enable(chg, true))
+			health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+		WRITE_ONCE(chg->health, health);
+		if (health == POWER_SUPPLY_HEALTH_GOOD)
+			return 0;
+
+		dev_err(chg->dev, "Charging inhibited, latched health=%d\n", health);
+	}
+
+	ret = mt6379_charge_enable(chg, false);
+	if (ret)
+		dev_err_ratelimited(chg->dev, "Cannot verify charging stopped: %d\n", ret);
+	return ret;
+}
+
 static void mt6379_charger_poll_work(struct work_struct *work)
 {
 	struct mt6379_charger *chg = container_of(work, struct mt6379_charger,
@@ -669,12 +827,15 @@ static void mt6379_charger_poll_work(struct work_struct *work)
 	int online = chg->last_online;
 	int status = chg->last_status;
 	int soc = chg->last_soc;
+	int health = chg->health;
 
+	mt6379_guard_charge(chg, false);
 	mt6379_get_online(chg, &online);
 	mt6379_get_status(chg, &status);
 	mt6379_estimate_soc(chg, &soc);
 
-	if (online != chg->last_online || status != chg->last_status ||
+	if (health != chg->health || online != chg->last_online ||
+	    status != chg->last_status ||
 	    soc != chg->last_soc) {
 		chg->last_online = online;
 		chg->last_status = status;
@@ -713,29 +874,42 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 	chg->last_status = -1;
 	chg->last_soc = -1;
 
-	/* Preserve bootloader CV as safe upper limit */
+	/* Keep charging off through configuration and sensor validation. */
+	ret = mt6379_charge_enable(chg, false);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot inhibit charging during probe\n");
+
+	ret = mt6379_init_cell_therm(chg);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot attach cell thermistor\n");
+
 	ret = mt6379_get_cv_uv(chg, &cv_uv);
-	if (!ret && cv_uv >= 3900000 && cv_uv <= 4600000)
-		chg->boot_cv_mv = cv_uv / 1000;
-	else
-		chg->boot_cv_mv = 4460;
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot read charger CV\n");
+
+	chg->boot_cv_mv = min(cv_uv / 1000, MT6379_VBAT_LIMIT_MV);
+	if (cv_uv > chg->boot_cv_mv * 1000) {
+		ret = mt6379_set_cv_uv(chg, chg->boot_cv_mv * 1000);
+		if (ret)
+			return dev_err_probe(dev, ret, "Cannot cap charger CV\n");
+	}
 
 	of_property_read_u32(dev->of_node, "input-current-limit-microamp", &aicr_ua);
 	of_property_read_u32(dev->of_node, "constant-charge-current-max-microamp", &ichg_ua);
 
-	/*
-	 * Disable charger WDT, ensure buck & charging are enabled, and raise
-	 * AICR / ICHG from bootloader's 500 mA default so the device charges
-	 * reliably under active display + GPU load. MIVR (4.4V) protects weak
-	 * USB ports automatically.
-	 */
-	regmap_update_bits(chg->regmap, MT6379_REG_CHG_TOP1,
-			   MT6379_F_HZ_MASK | MT6379_F_BUCK_EN_MASK |
-			   MT6379_F_CHG_EN_MASK | MT6379_F_WDT_EN_MASK,
-			   MT6379_F_BUCK_EN_MASK | MT6379_F_CHG_EN_MASK);
+	ret = regmap_update_bits(chg->regmap, MT6379_REG_CHG_TOP1,
+				 MT6379_F_HZ_MASK | MT6379_F_BUCK_EN_MASK,
+				 MT6379_F_BUCK_EN_MASK);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot configure input path\n");
 
-	mt6379_set_aicr_ua(chg, aicr_ua);
-	mt6379_set_cc_ua(chg, ichg_ua);
+	ret = mt6379_set_aicr_ua(chg, aicr_ua);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot set input current limit\n");
+
+	ret = mt6379_set_cc_ua(chg, ichg_ua);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot set charging current\n");
 
 	usb_cfg.drv_data = chg;
 	usb_cfg.fwnode = dev_fwnode(dev);
@@ -754,6 +928,7 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 				     "Failed to register battery power supply\n");
 
 	platform_set_drvdata(pdev, chg);
+	mt6379_guard_charge(chg, true);
 
 	mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat);
 	mt6379_adc_read(chg, MT6379_ADC_IBAT, &ibat);
@@ -776,11 +951,40 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int mt6379_charger_suspend(struct device *dev)
+{
+	struct mt6379_charger *chg = dev_get_drvdata(dev);
+	int ret;
+
+	cancel_delayed_work_sync(&chg->poll_work);
+	ret = mt6379_charge_enable(chg, false);
+	if (ret) {
+		WRITE_ONCE(chg->health, POWER_SUPPLY_HEALTH_UNSPEC_FAILURE);
+		schedule_delayed_work(&chg->poll_work, 0);
+	}
+	return ret;
+}
+
+static int mt6379_charger_resume(struct device *dev)
+{
+	struct mt6379_charger *chg = dev_get_drvdata(dev);
+
+	mt6379_guard_charge(chg, true);
+	schedule_delayed_work(&chg->poll_work, 0);
+	power_supply_changed(chg->bat_psy);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6379_charger_pm, mt6379_charger_suspend,
+				mt6379_charger_resume);
+
 static void mt6379_charger_remove(struct platform_device *pdev)
 {
 	struct mt6379_charger *chg = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&chg->poll_work);
+	if (mt6379_charge_enable(chg, false))
+		dev_err(chg->dev, "Cannot verify charging stopped at shutdown\n");
 }
 
 static const struct of_device_id mt6379_charger_of_match[] = {
@@ -793,9 +997,11 @@ static struct platform_driver mt6379_charger_driver = {
 	.driver = {
 		.name = "mt6379-charger",
 		.of_match_table = mt6379_charger_of_match,
+		.pm = pm_sleep_ptr(&mt6379_charger_pm),
 	},
 	.probe = mt6379_charger_probe,
 	.remove = mt6379_charger_remove,
+	.shutdown = mt6379_charger_remove,
 };
 module_platform_driver(mt6379_charger_driver);
 
