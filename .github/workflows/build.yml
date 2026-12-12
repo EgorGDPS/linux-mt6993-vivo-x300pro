@@ -40,7 +40,7 @@ jobs:
 
       - name: Configure and build kernel Image + DTB
         run: |
-          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- allnoconfig
           linux/scripts/kconfig/merge_config.sh -m -O linux linux/.config linux/arch/arm64/configs/mt6993.config
           make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           make -C linux ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image mediatek/mt6993-vivo-pd2502.dtb
