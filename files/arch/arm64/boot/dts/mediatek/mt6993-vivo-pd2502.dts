@@ -19,6 +19,17 @@
 		spmi1 = &spmi_p;
 	};
 
+	/* Dedicated I2C11 pins from the PD2502 board overlay. */
+	cell_temp_bus: i2c-cell-temp {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 185 GPIO_OPEN_DRAIN>;
+		scl-gpios = <&pio 184 GPIO_OPEN_DRAIN>;
+		i2c-gpio,delay-us = <5>;
+		i2c-gpio,timeout-ms = <100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -106,6 +117,10 @@
 			wakeup-source;
 		};
 	};
+};
+
+&mt6379_charger {
+	vivo,sh366101-temp-bus = <&cell_temp_bus>;
 };
 
 /*
