@@ -21,7 +21,7 @@ Board-specific device trees, panel/touchscreen drivers, and boot-image packing l
 git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
 ./scripts/apply_tree.sh linux-mainline
 
-make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- allnoconfig
 linux-mainline/scripts/kconfig/merge_config.sh -m -O linux-mainline \
   linux-mainline/.config linux-mainline/arch/arm64/configs/mt6993.config
 make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
