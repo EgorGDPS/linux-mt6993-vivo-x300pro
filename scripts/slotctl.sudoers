@@ -1,0 +1,2 @@
+# Install as /etc/sudoers.d/z-slotctl (root:root, 0440) after the wheel rule.
+%wheel ALL=(root) NOPASSWD: /usr/local/sbin/slotctl
