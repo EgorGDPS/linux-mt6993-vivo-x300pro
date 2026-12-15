@@ -1,0 +1,74 @@
+From: Egor <egorf@local>
+Date: Tue, 15 Dec 2026 23:00:00 +0300
+Subject: [PATCH 16/16] PCI: mediatek-gen3: add PD2502 MT6653 WF_RST, PMIC_EN and DFD sequence
+
+Match Android connv3 / wlan_pre_pwr_on power-on sequencing on Vivo X300 Pro
+(PD2502) before PCIe link training:
+- Keep POR_RST (GPIO 248) low
+- Drive WF_RST (GPIO 250) high before PMIC_EN
+- Toggle PMIC_EN (GPIO 251) low for 30 ms, high for 20 ms
+- Drive DFD (GPIO 246) low after PMIC_EN and settle 10 ms
+
+This resolves the MT6653 ROM PATCH_FINISH stall at PC 0x0080c254 and allows
+full firmware boot and wlan0 bring-up.
+---
+ drivers/pci/controller/pcie-mediatek-gen3.c | 35 +++++++++++++++++++--
+ 1 file changed, 33 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pci/controller/pcie-mediatek-gen3.c b/drivers/pci/controller/pcie-mediatek-gen3.c
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -1419,17 +1419,48 @@ static int mtk_pcie_mt6993_power_up(struct mtk_gen3_pcie *pcie)
+ static int mtk_pcie_mt6993_power_up(struct mtk_gen3_pcie *pcie)
+ {
+ 	struct device *dev = pcie->dev;
+-	struct gpio_desc *pmic_en, *por_rst;
++	struct gpio_desc *pmic_en, *por_rst, *wf_rst, *dfd;
+ 	struct regmap *pextpcfg;
++	bool pd2502 = of_machine_is_compatible("vivo,pd2502");
++	int initial;
+ 	u32 val;
+ 	int err;
+ 
+ 	/* Optional companion chip power-on (e.g. MT6653 via MT6376 PMIC_EN) */
+ 	por_rst = devm_gpiod_get_optional(dev, "por-reset", GPIOD_OUT_LOW);
+ 	if (IS_ERR(por_rst))
+ 		return dev_err_probe(dev, PTR_ERR(por_rst), "failed to get por-reset gpio\n");
+ 
+-	pmic_en = devm_gpiod_get_optional(dev, "pmic-en", GPIOD_OUT_HIGH);
++	/* Match wlan_pre_pwr_on(): drive WF_RST (GPIO 250) high before PMIC_EN */
++	wf_rst = devm_gpiod_get_optional(dev, "wf-rst", GPIOD_OUT_HIGH);
++	if (IS_ERR(wf_rst))
++		return dev_err_probe(dev, PTR_ERR(wf_rst), "failed to get wf-rst gpio\n");
++	if (wf_rst)
++		dev_info(dev, "PD2502 WF_RST driven high before PMIC_EN\n");
++
++	pmic_en = devm_gpiod_get_optional(dev, "pmic-en",
++					  pd2502 ? GPIOD_ASIS : GPIOD_OUT_HIGH);
+ 	if (IS_ERR(pmic_en))
+ 		return dev_err_probe(dev, PTR_ERR(pmic_en), "failed to get pmic-en gpio\n");
+-	if (pmic_en)
++	if (pmic_en && pd2502) {
++		/* Match connv3 before link training, while POR stays low. */
++		initial = gpiod_get_value_cansleep(pmic_en);
++		err = gpiod_direction_output(pmic_en, 0);
++		if (err)
++			return dev_err_probe(dev, err, "cannot disable PMIC_EN\n");
++		usleep_range(30000, 31000);
++		gpiod_set_value_cansleep(pmic_en, 1);
++		usleep_range(20000, 21000);
++		/* Match connv3_plt_pinctrl_dfd_trigger_mt6993(0): DFD low after PMIC_EN */
++		dfd = devm_gpiod_get_optional(dev, "dfd", GPIOD_OUT_LOW);
++		if (IS_ERR(dfd))
++			return dev_err_probe(dev, PTR_ERR(dfd), "failed to get dfd gpio\n");
++		usleep_range(10000, 11000);
++		dev_info(dev, "PD2502 PMIC_EN initial=%d low=30ms high=20ms final=%d wf_rst=%d dfd=%d\n",
++			 initial, gpiod_get_value_cansleep(pmic_en),
++			 wf_rst ? gpiod_get_value_cansleep(wf_rst) : -1,
++			 dfd ? gpiod_get_value_cansleep(dfd) : -1);
++	} else if (pmic_en) {
+ 		msleep(50);
++	}
+ 
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_get_sync(dev);
