@@ -1,0 +1,451 @@
+diff --git a/drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.c b/drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.c
+index f077756..6cb5f9f 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.c
+@@ -2,6 +2,7 @@
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
+ #include <linux/firmware.h>
++#include <linux/pci.h>
+ #include "mt76_connac2_mac.h"
+ #include "mt76_connac_mcu.h"
+ #include "mt792x_regs.h"
+@@ -3050,12 +3051,19 @@ s8 mt76_connac_get_rate_power_limit(struct mt76_phy *phy,
+ }
+ EXPORT_SYMBOL_GPL(mt76_connac_get_rate_power_limit);
+ 
++static bool mt76_connac_mt6653(struct mt76_dev *dev)
++{
++	return is_mt7928(dev) && dev_is_pci(dev->dev) &&
++	       to_pci_dev(dev->dev)->device == 0x6653;
++}
++
+ static int
+ mt76_connac_mcu_send_ram_firmware(struct mt76_dev *dev,
+ 				  const struct mt76_connac2_fw_trailer *hdr,
+ 				  const u8 *data, bool is_wa)
+ {
+-	int i, offset = 0, max_len = mt76_is_sdio(dev) ? 2048 : 4096;
++	int max_len = (mt76_is_sdio(dev) || mt76_connac_mt6653(dev)) ? 2048 : 4096;
++	int i, offset = 0;
+ 	u32 override = 0, option = 0;
+ 
+ 	for (i = 0; i < hdr->n_region; i++) {
+@@ -3106,7 +3114,8 @@ mt76_connac_mcu_send_phy_ram_firmware(struct mt76_dev *dev,
+ 				      const struct mt76_connac2_fw_trailer *hdr,
+ 				      const u8 *data)
+ {
+-	int i, offset = 0, max_len = mt76_is_sdio(dev) ? 2048 : 4096;
++	int max_len = (mt76_is_sdio(dev) || mt76_connac_mt6653(dev)) ? 2048 : 4096;
++	int i, offset = 0;
+ 	u32 override = 0, option = 0;
+ 
+ 	for (i = 0; i < hdr->n_region; i++) {
+@@ -3313,6 +3322,31 @@ int mt76_connac2_load_patch(struct mt76_dev *dev, const char *fw_name)
+ 	dev_info(dev->dev, "HW/SW Version: 0x%x, Build Time: %.16s",
+ 		 be32_to_cpu(hdr->hw_sw_ver), hdr->build_date);
+ 
++	/* Validate both DX5 regions before submitting any download command. */
++	if (mt76_connac_mt6653(dev)) {
++		static const u32 dst[] = { 0x900000, 0xe0010000 };
++		const struct mt76_connac2_patch_sec *sec = (const void *)(hdr + 1);
++		size_t end = sizeof(*hdr) + ARRAY_SIZE(dst) * sizeof(*sec);
++
++		ret = -EINVAL;
++		if (be32_to_cpu(hdr->desc.n_region) != ARRAY_SIZE(dst) ||
++		    fw->size < end)
++			goto out;
++
++		for (i = 0; i < ARRAY_SIZE(dst); i++, sec++) {
++			u32 off = be32_to_cpu(sec->offs);
++			u32 len = be32_to_cpu(sec->info.len);
++
++			if ((be32_to_cpu(sec->type) & PATCH_SEC_TYPE_MASK) !=
++			    PATCH_SEC_TYPE_INFO ||
++			    be32_to_cpu(sec->info.addr) != dst[i] ||
++			    off < end || off > fw->size || !len ||
++			    len > fw->size - off)
++				goto out;
++			end = (size_t)off + len;
++		}
++	}
++
+ 	for (i = 0; i < be32_to_cpu(hdr->desc.n_region); i++) {
+ 		struct mt76_connac2_patch_sec *sec;
+ 		u32 len, addr, mode;
+@@ -3344,46 +3378,6 @@ int mt76_connac2_load_patch(struct mt76_dev *dev, const char *fw_name)
+ 			dev_err(dev->dev, "Failed to send patch\n");
+ 			goto out;
+ 		}
+-
+-		if (is_mt7928(dev)) {
+-			u32 off, bad = 0, first_bad_off = 0, got = 0, exp = 0;
+-
+-			msleep(20);
+-			if (dev->queue_ops->tx_cleanup)
+-				dev->queue_ops->tx_cleanup(dev,
+-							   dev->q_mcu[MT_MCUQ_FWDL],
+-							   false);
+-			for (off = 0; off < len; off += 2048) {
+-				u32 g = __mt76_rr(dev, addr + off);
+-				u32 e = get_unaligned_le32(dl + off);
+-				if (g != e) {
+-					if (!bad) {
+-						first_bad_off = off;
+-						got = g;
+-						exp = e;
+-					}
+-					bad++;
+-				}
+-			}
+-			__mt76_wr(dev, 0x0d360c, 0x3f);
+-			dev_info(dev->dev,
+-				 "patch sec %d done (addr=%08x len=%u): bad_chunks=%u (first@%x got=%08x exp=%08x) pc=%08x tx16=%u/%u\n",
+-				 i, addr, len, bad, first_bad_off, got, exp,
+-				 __mt76_rr(dev, 0x0d3610),
+-				 __mt76_rr(dev, 0xd4408), __mt76_rr(dev, 0xd440c));
+-		}
+-	}
+-
+-	if (is_mt7928(dev)) {
+-		u32 c2, g2a, g4a, g2b, g4b;
+-		c2 = __mt76_rr(dev, 0x122030);
+-		g2a = __mt76_rr(dev, 0x122034);
+-		g4a = __mt76_rr(dev, 0x122068);
+-		msleep(20);
+-		g2b = __mt76_rr(dev, 0x122034);
+-		g4b = __mt76_rr(dev, 0x122068);
+-		dev_info(dev->dev, "PRE-PATCH_FINISH GPT2(ctl=%08x): %08x->%08x (d=%u) GPT4: %08x->%08x (d=%u)\n",
+-			 c2, g2a, g2b, g2b - g2a, g4a, g4b, g4b - g4a);
+ 	}
+ 
+ 	ret = mt76_connac_mcu_start_patch(dev);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/pci.c b/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
+index 5dff489..9a2a658 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
+@@ -5,6 +5,8 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/swiotlb.h>
+ 
+ #include "mt7925.h"
+ #include "mac.h"
+@@ -28,7 +30,7 @@ static const struct pci_device_id mt7925_pci_device_table[] = {
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, 0x7935),
+ 		.driver_data = (kernel_ulong_t)MT7928_FIRMWARE_WM },
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_MEDIATEK, 0x6653),
+-		.driver_data = (kernel_ulong_t)MT7928_FIRMWARE_WM },
++		.driver_data = (kernel_ulong_t)MT6653_FIRMWARE_WM },
+ 	{ },
+ };
+ 
+@@ -558,6 +560,75 @@ static const struct mt792x_irq_map mt7928_irq_map = {
+ 	},
+ };
+ 
++/*
++ * The PD2502 bootloader selects one of two layouts on each boot.
++ * Require an explicit selection from the board's LK reservation check.
++ * Neither layout may use the Linux DMA pool as firmware working space.
++ */
++static unsigned int mt6653_emi;
++module_param(mt6653_emi, uint, 0400);
++MODULE_PARM_DESC(mt6653_emi, "Verified MT6653 firmware reservation base for this boot");
++
++static int mt6653_check_layout(struct pci_dev *pdev)
++{
++	struct pci_host_bridge *host = pci_find_host_bridge(pdev->bus);
++	struct device_node *np;
++	struct resource pool = {};
++	int err;
++
++	if (!host || !host->dev.parent || !of_machine_is_compatible("vivo,pd2502"))
++		return -ENODEV;
++	np = host->dev.parent->of_node;
++	if (!of_device_is_compatible(np, "mediatek,mt6993-pcie"))
++		return dev_err_probe(&pdev->dev, -ENODEV, "Unexpected bridge %pOF\n", np);
++	err = of_reserved_mem_region_to_resource(np, 0, &pool);
++	if (err)
++		return dev_err_probe(&pdev->dev, err, "Missing DMA pool on %pOF\n", np);
++	if (pool.start != 0xeb800000 || resource_size(&pool) != SZ_8M)
++		return dev_err_probe(&pdev->dev, -EINVAL, "Unexpected pool %pR\n", &pool);
++	if (!is_swiotlb_for_alloc(&pdev->dev))
++		return dev_err_probe(&pdev->dev, -EINVAL, "DMA pool is not restricted\n");
++
++	if (mt6653_emi != 0xe9000000 && mt6653_emi != 0xea000000)
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "Missing verified MT6653 EMI layout\n");
++	return 0;
++}
++
++static int mt6653_init_emi(struct mt792x_dev *dev)
++{
++	struct device *d = dev->mt76.dev;
++	u32 emi2 = mt6653_emi + 0x01600000;
++	struct resource misc = DEFINE_RES_MEM(emi2, 0x9a100);
++	void __iomem *map;
++
++	/* Claim only the two Wi-Fi blocks. The space between them is shared. */
++	if (!devm_request_mem_region(d, mt6653_emi, SZ_8M + SZ_4M, "mt6653-emi"))
++		return -EBUSY;
++	map = devm_ioremap_resource(d, &misc);
++	if (IS_ERR(map))
++		return PTR_ERR(map);
++
++	/* Clear the MT6653 miscellaneous data blocks before publishing them. */
++	memset_io(map, 0, resource_size(&misc));
++	if (readl(map) || readl(map + resource_size(&misc) - 4))
++		return -EIO;
++
++	mt76_set(dev, 0x1d01a8, BIT(1) | BIT(2));
++	mt76_wr(dev, 0xe0d1c, mt6653_emi >> 16);
++	mt76_wr(dev, 0x1ab2e0, SZ_8M + SZ_4M);
++	mt76_wr(dev, 0x1ab2ec, emi2 >> 16);
++	mt76_wr(dev, 0x1ab2e4, resource_size(&misc));
++	if (!(mt76_rr(dev, 0x1d01a8) & BIT(1)) ||
++	    mt76_rr(dev, 0x1ab2e0) != SZ_8M + SZ_4M ||
++	    mt76_rr(dev, 0x1ab2e4) != resource_size(&misc) ||
++	    mt76_rr(dev, 0xe0d1c) != mt6653_emi >> 16 ||
++	    mt76_rr(dev, 0x1ab2ec) != emi2 >> 16)
++		return -EIO;
++
++	return 0;
++}
++
+ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *id)
+ {
+@@ -596,6 +667,12 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 	int ret;
+ 	u16 cmd;
+ 
++	if (pdev->device == 0x6653) {
++		ret = mt6653_check_layout(pdev);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = pcim_enable_device(pdev);
+ 	if (ret)
+ 		return ret;
+@@ -625,19 +702,6 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 	else
+ 		ret = dma_set_mask(&pdev->dev, DMA_BIT_MASK(32));
+ 
+-	if (pdev->device == 0x6653) {
+-		/* Temp test: reserve any >= 0xec000000 slabs in swiotlb so all DMA stays in 0xeb800000..0xec000000 */
+-		int i;
+-		for (i = 0; i < 64; i++) {
+-			dma_addr_t d;
+-			void *v = dmam_alloc_coherent(&pdev->dev, 256 * 1024, &d, GFP_KERNEL);
+-			if (!v)
+-				break;
+-			if (d < 0xec000000)
+-				dmam_free_coherent(&pdev->dev, 256 * 1024, v, d);
+-		}
+-	}
+-
+ 	if (ret)
+ 		goto err_free_pci_vec;
+ 
+@@ -702,9 +766,19 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 	if (pdev->device == 0x6653)
+ 		dev->skip_cb_patch = true;
+ 
+-	ret = __mt792x_mcu_fw_pmctrl(dev);
+-	if (ret)
+-		goto err_free_dev;
++	if (!dev->skip_cb_patch) {
++		ret = __mt792x_mcu_fw_pmctrl(dev);
++		if (ret)
++			goto err_free_dev;
++	} else {
++		mt76_wr(dev, 0x1f5214, 0);
++		mt76_wr(dev, 0x0e0128, 0);
++		if (!mt76_poll_msec(dev, 0x1ab160, U32_MAX, 0x1d1e, 1000)) {
++			dev_err(mdev->dev, "MT6653 boot ROM is not ready\n");
++			ret = -ETIMEDOUT;
++			goto err_free_dev;
++		}
++	}
+ 
+ 	ret = __mt792xe_mcu_drv_pmctrl(dev);
+ 	if (ret)
+@@ -738,21 +812,10 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 
+ 	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+ 	mt76_wr(dev, dev->pcie_reg->imask, 0xff);
+-	if (pdev->device == 0x6653) {
+-		mt76_wr(dev, 0x1f5214, 0);
+-		mt76_wr(dev, 0x0e0128, 0);
+-		/* Test Android Tag ID (1d01a8=02040006 + RC 169101a8|=BIT(1)) + Android EMI + custom option */
+-		mt76_wr(dev, 0x1d01a8, 0x02040006);
+-		mt76_wr(dev, 0x0e0d1c, 0x0000ea00);
+-		mt76_wr(dev, 0x1ab2c8, 0x00158000);
+-		mt76_wr(dev, 0x1ab2e0, 0x00c00000);
+-		mt76_wr(dev, 0x1ab2e4, 0x0009a100);
+-		mt76_wr(dev, 0x1ab2ec, 0x0000eb60);
+-		dev_info(mdev->dev, "MT6653 EMI init: 1d01a8=%08x 0e0d1c=%08x 1ab2c8=%08x 1ab2e0=%08x 1ab2e4=%08x 1ab2ec=%08x\n",
+-			 mt76_rr(dev, 0x1d01a8),
+-			 mt76_rr(dev, 0x0e0d1c), mt76_rr(dev, 0x1ab2c8),
+-			 mt76_rr(dev, 0x1ab2e0), mt76_rr(dev, 0x1ab2e4),
+-			 mt76_rr(dev, 0x1ab2ec));
++	if (dev->skip_cb_patch) {
++		ret = mt6653_init_emi(dev);
++		if (ret)
++			goto err_free_dev;
+ 	}
+ 
+ 	ret = devm_request_irq(mdev->dev, pdev->irq, mt792x_irq_handler,
+@@ -995,6 +1058,9 @@ MODULE_FIRMWARE(MT7925_FIRMWARE_WM);
+ MODULE_FIRMWARE(MT7925_ROM_PATCH);
+ MODULE_FIRMWARE(MT7927_FIRMWARE_WM);
+ MODULE_FIRMWARE(MT7927_ROM_PATCH);
++MODULE_FIRMWARE(MT6653_FIRMWARE_WM);
++MODULE_FIRMWARE(MT6653_ROM_PATCH);
++MODULE_FIRMWARE(MT6653_PHY_RAM);
+ MODULE_FIRMWARE(MT7928_FIRMWARE_WM);
+ MODULE_FIRMWARE(MT7928_ROM_PATCH);
+ MODULE_FIRMWARE(MT7928_CB_ROM_PATCH);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/pci_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7925/pci_mcu.c
+index 52b6159..89bf989 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7925/pci_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7925/pci_mcu.c
+@@ -35,28 +35,18 @@ int mt7925e_mcu_init(struct mt792x_dev *dev)
+ 
+ 	dev->mt76.mcu_ops = &mt7925_mcu_ops;
+ 
+-	err = mt792xe_mcu_fw_pmctrl(dev);
+-	if (err)
+-		return err;
+-
+-	err = __mt792xe_mcu_drv_pmctrl(dev);
+-	if (err)
+-		return err;
++	if (!dev->skip_cb_patch) {
++		err = mt792xe_mcu_fw_pmctrl(dev);
++		if (err)
++			return err;
++
++		err = __mt792xe_mcu_drv_pmctrl(dev);
++		if (err)
++			return err;
++	}
+ 
+ 	mt76_rmw_field(dev, dev->pcie_reg->pm, MT_PCIE_MAC_PM_L0S_DIS, 1);
+ 
+-	if (dev->skip_cb_patch) {
+-		mt76_wr(dev, 0x1d01a8, 0x02040006);
+-		mt76_wr(dev, 0x0e0d1c, 0x0000ea00);
+-		mt76_wr(dev, 0x1ab2c8, 0x00158000);
+-		mt76_wr(dev, 0x1ab2e0, 0x00c00000);
+-		mt76_wr(dev, 0x1ab2e4, 0x0009a100);
+-		mt76_wr(dev, 0x1ab2ec, 0x0000eb60);
+-		dev_info(dev->mt76.dev, "MT6653 post-pmctrl 1d01a8=%08x 0e0d1c=%08x 1ab2c8=%08x\n",
+-			 mt76_rr(dev, 0x1d01a8), mt76_rr(dev, 0x0e0d1c),
+-			 mt76_rr(dev, 0x1ab2c8));
+-	}
+-
+ 	err = mt7925_run_firmware(dev);
+ 
+ 	if (!atomic_read(&dev->mt76.bus_hung))
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x.h b/drivers/net/wireless/mediatek/mt76/mt792x.h
+index 36e3363..6c7c00c 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt792x.h
++++ b/drivers/net/wireless/mediatek/mt76/mt792x.h
+@@ -49,6 +49,9 @@
+ #define MT7922_FIRMWARE_WM	"mediatek/WIFI_RAM_CODE_MT7922_1.bin"
+ #define MT7925_FIRMWARE_WM	"mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
+ #define MT7927_FIRMWARE_WM	"mediatek/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin"
++#define MT6653_FIRMWARE_WM	"mediatek/mt6653/WIFI_RAM_CODE_MT6653_dx5_2g2a_1.bin"
++#define MT6653_ROM_PATCH	"mediatek/mt6653/WIFI_MT6653_PATCH_MCU_dx5_2g2a_1_hdr.bin"
++#define MT6653_PHY_RAM		"mediatek/mt6653/WIFI_MT6653_PHY_RAM_CODE_dx5_2g2a_1.bin"
+ #define MT7928_FIRMWARE_WM	"mediatek/mt7928/WIFI_RAM_CODE_MT7935_1_1.bin"
+ 
+ #define MT7902_ROM_PATCH	"mediatek/WIFI_MT7902_patch_mcu_1_1_hdr.bin"
+@@ -535,6 +538,9 @@ void mt792x_config_mac_addr_list(struct mt792x_dev *dev);
+ 
+ static inline char *mt792x_ram_name(struct mt792x_dev *dev)
+ {
++	if (dev->skip_cb_patch)
++		return MT6653_FIRMWARE_WM;
++
+ 	switch (mt76_chip(&dev->mt76)) {
+ 	case 0x7902:
+ 		return MT7902_FIRMWARE_WM;
+@@ -555,6 +561,9 @@ static inline char *mt792x_ram_name(struct mt792x_dev *dev)
+ 
+ static inline char *mt792x_patch_name(struct mt792x_dev *dev)
+ {
++	if (dev->skip_cb_patch)
++		return MT6653_ROM_PATCH;
++
+ 	switch (mt76_chip(&dev->mt76)) {
+ 	case 0x7902:
+ 		return MT7902_ROM_PATCH;
+@@ -585,6 +594,9 @@ static inline char *mt792x_cb_patch_name(struct mt792x_dev *dev)
+ 
+ static inline char *mt792x_phy_ram_name(struct mt792x_dev *dev)
+ {
++	if (dev->skip_cb_patch)
++		return MT6653_PHY_RAM;
++
+ 	switch (mt76_chip(&dev->mt76)) {
+ 	case 0x7928:
+ 		return MT7928_PHY_RAM;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
+index 66b3ce0..3e723f0 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
++++ b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
+@@ -318,18 +318,8 @@ int mt792x_dma_enable(struct mt792x_dev *dev)
+ 		if (dev->skip_cb_patch) {
+ 			mt76_wr(dev, 0x1f5214, 0);
+ 			mt76_wr(dev, 0x0e0128, 0);
+-			mt76_wr(dev, 0x1e3304, 0x06030138);
+-			mt76_wr(dev, 0x1e0244, 0x000f0000);
+-			mt76_wr(dev, 0x1e0244, 0x001f0000);
+-			mt76_wr(dev, 0x1e0244, 0x011f0000);
+-			udelay(100);
+-			mt76_wr(dev, 0x1d01a8, 0x02040006);
+ 			mt76_wr(dev, 0x1d0d14, 1);
+ 			mt76_wr(dev, 0x1d10f0, 0);
+-			mt76_wr(dev, 0x0e0d1c, 0xebc0);
+-			mt76_wr(dev, 0x1ab2e0, 0x00400000);
+-			mt76_wr(dev, 0x1ab2e4, 0x00400000);
+-			mt76_wr(dev, 0x1ab2ec, 0xebc0);
+ 			dev_info(dev->mt76.dev, "MT6653 WFDMA reset defaults: glo=%08x ext0=%08x ext1=%08x ext2=%08x 7030=%08x\n",
+ 				 mt76_rr(dev, MT_WFDMA0_GLO_CFG),
+ 				 mt76_rr(dev, MT_WFDMA0_GLO_CFG_EXT0),
+diff --git a/drivers/pci/controller/pcie-mediatek-gen3.c b/drivers/pci/controller/pcie-mediatek-gen3.c
+index 43fbd00..1ea375b 100644
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -111,6 +111,9 @@
+ #define PCIE_MSI_SET_ADDR_HI_BASE	0xc80
+ #define PCIE_MSI_SET_ADDR_HI_OFFSET	0x04
+ 
++#define PCIE_ULTRA_SETTING_REG		0x3d0
++#define PCIE_AXI_TAG_EN			BIT(3)
++
+ #define PCIE_RESOURCE_CTRL_REG		0xd2c
+ #define PCIE_RSRC_SYS_CLK_RDY_TIME_MASK	GENMASK(7, 0)
+ 
+@@ -591,6 +594,15 @@ static int mtk_pcie_startup_port(struct mtk_gen3_pcie *pcie)
+ 		goto err_power_down_device;
+ 	}
+ 
++	/* MT6653 uses the upper bits of the transaction tag to identify
++	 * the requesting master. Restore the root port setting on resume.
++	 */
++	if (of_device_is_compatible(pcie->dev->of_node, "mediatek,mt6993-pcie") &&
++	    of_property_read_bool(pcie->dev->of_node, "mediatek,axi-tag")) {
++		val = readl(pcie->base + PCIE_ULTRA_SETTING_REG);
++		writel(val | PCIE_AXI_TAG_EN, pcie->base + PCIE_ULTRA_SETTING_REG);
++	}
++
+ 	pci_host_common_link_train_delay(pcie->max_link_speed);
+ 
+ 	return 0;

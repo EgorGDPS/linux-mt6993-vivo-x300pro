@@ -1,0 +1,54 @@
+--- a/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
+@@ -2614,8 +2614,13 @@
+ 		halOffloadAllocMem(prAdapter->prGlueInfo, TRUE);
+ #endif /* CFG_SUPPORT_HOST_OFFLOAD == 1 */
+ 
+-		if (!halWpdmaAllocRing(prAdapter->prGlueInfo, true))
++		if (!halWpdmaAllocRing(prAdapter->prGlueInfo, true)) {
++			/* No new descriptors have been published. The caller's
++			 * INIT_HIFINFO_FAIL path skips halHifSwInfoUnInit.
++			 */
++			halWpdmaFreeRing(prAdapter->prGlueInfo);
+ 			return false;
++		}
+ 
+ 		halWpdmaInitRing(prAdapter->prGlueInfo, true);
+ 		if (!halInitMsduTokenInfo(prAdapter))
+@@ -3937,6 +3942,8 @@
+ 		halWpdmaGetRxBuf(prGlueInfo, prRxCell, pDmaBuf,
+ 				 u4Num, u4Idx, fgAllocMem);
+ 		if (pDmaBuf->AllocVa == NULL) {
++			if (fgAllocMem)
++				pRxRing->u4RingSize = u4Idx;
+ 			log_dbg(HAL, ERROR, "\nFailed to allocate RxRing buffer idx[%u]\n",
+ 				u4Idx);
+ 			return false;
+--- a/wlan/core/gen4m/os/linux/hif/common/hif_mem.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hif_mem.c
+@@ -1706,6 +1706,9 @@
+ 				  &rAddr)) {
+ 		DBGLOG(HAL, ERROR, "KAL_DMA_MAP_SINGLE() error!\n");
+ 		dev_kfree_skb(pkt);
++		/* halWpdmaAllocRxRing checks AllocVa, not the packet. */
++		prDmaBuf->AllocVa = NULL;
++		prDmaBuf->AllocPa = 0;
+ 		return NULL;
+ 	}
+ 
+--- a/wlan/core/gen4m/common/wlan_lib.c
++++ b/wlan/core/gen4m/common/wlan_lib.c
+@@ -1732,8 +1732,11 @@
+ 	} while (FALSE);
+ 
+ 	if (u4Status != WLAN_STATUS_SUCCESS) {
+-		prAdapter->u4HifDbgFlag |= DEG_HIF_DEFAULT_DUMP;
+-		halPrintHifDbgInfo(prAdapter);
++		/* A partial HIF allocation may already have been released. */
++		if (eFailReason != INIT_HIFINFO_FAIL) {
++			prAdapter->u4HifDbgFlag |= DEG_HIF_DEFAULT_DUMP;
++			halPrintHifDbgInfo(prAdapter);
++		}
+ 		DBGLOG(INIT, WARN, "Fail reason: %d\n", eFailReason);
+ 
+ 		/* Don't do error handling in chip reset flow, leave it to

@@ -1,0 +1,13 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.log
+Module.symvers
+modules.order
+test-policy
+test-frames
+test.pp
+test.dtb
+test-9v

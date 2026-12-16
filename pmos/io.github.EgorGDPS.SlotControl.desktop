@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Slot Control
+Comment=Choose Android or postmarketOS for the next boot
+Exec=/usr/local/bin/slot-control
+Icon=drive-harddisk-system-symbolic
+Type=Application
+Categories=System;Utility;
+X-Purism-FormFactor=Workstation;Mobile;

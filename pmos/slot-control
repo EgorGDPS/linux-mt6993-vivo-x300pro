@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+"""Unprivileged Phosh front end for PD2502 slotctl."""
+import re
+import subprocess
+
+import gi
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk
+
+SLOTCTL = "/usr/local/sbin/slotctl"
+SYSTEMS = {"a": "Android", "b": "postmarketOS"}
+
+
+def run_slotctl(*args):
+    result = subprocess.run([SLOTCTL, *args], capture_output=True, text=True,
+                            timeout=15, check=False)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Slot Control could not complete the request.")
+    return result.stdout
+
+
+def next_slot():
+    status = run_slotctl("status")
+    match = re.search(r"^Active suffix\s*:\s*_([ab]) \(CRC OK\)$", status, re.M)
+    if not match:
+        raise RuntimeError("The boot metadata could not be verified. Changes are disabled.")
+    return match[1]
+
+
+class SlotControl(Adw.Application):
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.window = Adw.ApplicationWindow(application=self, title="Slot Control")
+        self.window.set_default_size(360, 440)
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh boot selection")
+        refresh.connect("clicked", self.refresh)
+        header.pack_end(refresh)
+        view.add_top_bar(header)
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(title="Choose a boot slot")
+        self.rows = {}
+        for slot, system in SYSTEMS.items():
+            row = Adw.ActionRow(title=system, subtitle=f"Slot {slot.upper()}", activatable=True)
+            row.add_prefix(Gtk.Image(icon_name="phone-symbolic" if slot == "a" else "computer-symbolic"))
+            badge = Gtk.Label(label="Next boot")
+            badge.add_css_class("accent")
+            row.add_suffix(badge)
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", self.confirm, slot)
+            group.add(row)
+            self.rows[slot] = (row, badge)
+        page.add(group)
+        info = Adw.PreferencesGroup()
+        self.message = Gtk.Label(wrap=True, xalign=0)
+        self.message.add_css_class("dim-label")
+        info.add(self.message)
+        page.add(info)
+        view.set_content(page)
+        self.window.set_content(view)
+        self.refresh()
+        self.window.present()
+
+    def refresh(self, *_):
+        try:
+            self.selected = next_slot()
+            self.message.set_text("Select a system to use on the next boot or to restart now.")
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            self.selected = None
+            self.message.set_text(str(error))
+        for slot, (row, badge) in self.rows.items():
+            row.set_sensitive(self.selected is not None)
+            badge.set_visible(slot == self.selected)
+
+    def confirm(self, row, slot):
+        self.refresh()
+        if not self.selected:
+            return
+        current = self.selected
+        system = SYSTEMS[slot]
+        same = current == slot
+        dialog = Adw.AlertDialog(
+            heading=f"Restart into {system}?" if same else f"Switch to {system}?",
+            body=(f"Slot {slot.upper()} is already selected." if same else
+                  f"Slot {slot.upper()} will stay selected until you switch back.") +
+                 " Save your work first. If fastboot opens, select Start.")
+        dialog.add_response("cancel", "Cancel")
+        if not same:
+            dialog.add_response("later", "Switch without restarting")
+        dialog.add_response("restart", f"Restart into {system}")
+        dialog.set_response_appearance("restart", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self.apply_choice, slot, current)
+        dialog.present(self.window)
+
+    def apply_choice(self, dialog, response, slot, previous):
+        if response not in ("restart", "later"):
+            return
+        try:
+            if next_slot() != previous:
+                raise RuntimeError("The boot selection changed. Review it and try again.")
+            if response == "restart":
+                run_slotctl(slot, "--reboot")
+            else:
+                run_slotctl(slot)
+            self.refresh()
+            if self.selected != slot:
+                raise RuntimeError("Could not confirm the boot selection. Check it before restarting.")
+            self.message.set_text("Restart requested." if response == "restart" else
+                                  f"{SYSTEMS[slot]} is selected for the next boot.")
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            self.refresh()
+            self.message.set_text(str(error))
+
+
+if __name__ == "__main__":
+    SlotControl(application_id="io.github.EgorGDPS.SlotControl").run()

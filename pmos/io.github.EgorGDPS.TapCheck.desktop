@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Tap Check
+Exec=/usr/local/bin/tap-check
+Icon=input-touchpad-symbolic
+Type=Application
+Categories=Utility;
+X-Purism-FormFactor=Workstation;Mobile;

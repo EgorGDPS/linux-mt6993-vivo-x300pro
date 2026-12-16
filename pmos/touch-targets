@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""Record only explicit target taps in this window, in normalized coordinates."""
+from pathlib import Path
+from statistics import median
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+
+def start(app):
+    if app.get_active_window():
+        app.get_active_window().present()
+        return
+    win = Gtk.ApplicationWindow(application=app, title="Touch Targets")
+    field = Gtk.Fixed()
+    win.set_child(field)
+    win.fullscreen()
+    target = Gtk.Label(width_request=42, height_request=42)
+    target.set_markup('<span foreground="#2ccdb4" size="26000">⊕</span>')
+    field.put(target, 0, 0)
+    label = Gtk.Label()
+    field.put(label, 0, 0)
+    points = [(x,y) for y in (.11,.5,.89) for x in (.10,.5,.90)]
+    points += points[4:] + points[:4]
+    results = []
+    size = None
+    def place(*_):
+        nonlocal size
+        w,h = field.get_width(),field.get_height()
+        if w < 150 or h < 150 or size == (w,h,len(results)):
+            return True
+        if size and size[:2] != (w,h):
+            results.clear()
+        size = w,h,len(results)
+        x,y = points[len(results)]
+        field.move(target, round(x*w)-21, round(y*h)-21)
+        label.set_text(f"Tap the center   {len(results)+1} / 18")
+        field.move(label, (w-label.get_preferred_size()[1].width)/2, .30*h)
+        return True
+    def tap(_,n,x,y):
+        if not size or size[2]!=len(results):
+            return
+        w,h,i=size
+        tx,ty=points[i]
+        if abs(x/w-tx)>.18 or abs(y/h-ty)>.13:
+            return
+        results.append((tx,ty,x/w,y/h))
+        if len(results)==len(points):
+            field.remove_tick_callback(tick)
+            path=Path(GLib.get_user_runtime_dir())/'touch-targets.tsv'
+            path.write_text(''.join('%f %f %f %f\n'%r for r in results))
+            err=median(((70*(x-a))**2+(156*(y-b))**2)**.5 for a,b,x,y in results)
+            done=Gtk.Button(label=f"Median error {err:.1f} mm  ·  Close")
+            done.connect("clicked",lambda *_:win.close())
+            win.set_child(done)
+    gesture=Gtk.GestureClick()
+    gesture.connect("pressed",tap)
+    field.add_controller(gesture)
+    tick=field.add_tick_callback(place)
+    win.present()
+
+app=Gtk.Application(application_id="io.github.EgorGDPS.TouchTargets")
+app.connect("activate",start)
+app.run()

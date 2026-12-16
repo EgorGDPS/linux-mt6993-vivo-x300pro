@@ -1,0 +1,16 @@
+#!/bin/sh
+# Read-only, 30 minutes in RAM. Record source changes while USB SSH is offline.
+cd /sys/class/power_supply || exit 1
+echo uptime,usb_state,usb_type,vbus_uv,ibus_ua,limit_ua,battery_uv,battery_ua,temp_decic,health,status
+i=0
+while [ "$i" -lt 900 ]; do
+    read -r t rest </proc/uptime
+    printf '%s' "$t"
+    for f in /sys/class/udc/*/state mt6379-usb/usb_type mt6379-usb/voltage_now mt6379-usb/current_now mt6379-usb/input_current_limit mt6379-battery/voltage_now mt6379-battery/current_now mt6379-battery/temp mt6379-battery/health mt6379-battery/status; do
+        read -r val < "$f" || val=NA
+        printf ',%s' "$val"
+    done
+    echo
+    i=$((i + 1))
+    sleep 2
+done

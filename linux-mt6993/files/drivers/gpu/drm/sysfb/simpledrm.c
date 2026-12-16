@@ -632,6 +632,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	struct drm_crtc *crtc;
 	struct drm_encoder *encoder;
 	struct drm_connector *connector;
+	int connector_type = DRM_MODE_CONNECTOR_Unknown;
 	unsigned long max_width, max_height;
 	size_t nformats;
 	int ret;
@@ -717,11 +718,17 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 			if (!of_property_read_u32(of_node, "height-mm", &val) &&
 			    val > 0 && val <= U16_MAX)
 				height_mm = val;
-			if ((!width_mm || !height_mm) &&
-			    IS_ENABLED(CONFIG_DRM_MT6993_SIMPLEFB_FLUSH)) {
+			if (IS_ENABLED(CONFIG_DRM_MT6993_SIMPLEFB_FLUSH)) {
 				struct device_node *flush_node = of_find_compatible_node(
 					NULL, NULL, "mediatek,mt6993-simplefb-flush");
-				if (flush_node) {
+				if (of_device_is_available(flush_node)) {
+					u32 w, h;
+
+					/* Match the built-in DSI pipeline for rotated touch. */
+					if (!of_property_read_u32(flush_node, "width", &w) &&
+					    !of_property_read_u32(flush_node, "height", &h) &&
+					    w == width && h == height)
+						connector_type = DRM_MODE_CONNECTOR_DSI;
 					if (!width_mm &&
 					    !of_property_read_u32(flush_node, "width-mm", &val) &&
 					    val > 0 && val <= U16_MAX)
@@ -730,8 +737,8 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 					    !of_property_read_u32(flush_node, "height-mm", &val) &&
 					    val > 0 && val <= U16_MAX)
 						height_mm = val;
-					of_node_put(flush_node);
 				}
+				of_node_put(flush_node);
 			}
 		}
 	} else {
@@ -891,7 +898,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 
 	connector = &sdev->connector;
 	ret = drm_connector_init(dev, connector, &simpledrm_connector_funcs,
-				 DRM_MODE_CONNECTOR_Unknown);
+				 connector_type);
 	if (ret)
 		return ERR_PTR(ret);
 	drm_connector_helper_add(connector, &simpledrm_connector_helper_funcs);

@@ -23,9 +23,10 @@ static const struct regmap_config mtk_spmi_pmic_regmap_config = {
 	.fast_io = true,
 };
 
+/* TOPSTATUS contains active-low PWRKEY and HOMEKEY2. Bit 2 is CHRDET. */
 #define MT6661_4_PMIC_DEB_REG		0x0023
-#define MT6661_4_PWRKEY_BIT		BIT(0)
-#define MT6661_4_VOLUMEDOWN_BIT		BIT(2)
+#define MT6661_4_PWRKEY_BIT		BIT(1)
+#define MT6661_4_VOLUMEDOWN_BIT		BIT(4)
 
 struct mtk_mt6661_keys_state {
 	struct regmap *regmap;

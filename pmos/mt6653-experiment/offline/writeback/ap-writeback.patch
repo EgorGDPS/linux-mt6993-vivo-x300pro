@@ -1,0 +1,358 @@
+--- a/wlan/core/gen4m/chips/mt6653/mt6653.c
++++ b/wlan/core/gen4m/chips/mt6653/mt6653.c
+@@ -191,6 +191,12 @@
+ 		u_int8_t enable, bool fgResetHif);
+ 
+ #if CFG_MTK_WIFI_WFDMA_WB
++#if CFG_MTK_ANDROID_WMT || CFG_MTK_MDDP_SUPPORT || CFG_MTK_CCCI_SUPPORT || \
++    CFG_ENABLE_MAWD_MD_RING || CFG_SUPPORT_HOST_OFFLOAD || CFG_CHIP_RESET_SUPPORT || \
++    !CFG_MTK_WIFI_PCIE_MSI_SUPPORT || WFDMA_AP_MSI_NUM != 1 || \
++    CFG_MTK_WIFI_PCIE_MSI_MASK_BY_MMIO_WRITE || CFG_WIFI_PCIE_L2_SUPPORT
++#error "PD2502 writeback requires the standalone AP-only MSI configuration"
++#endif
+ static u_int8_t mt6653IsWfdmaRxReady(struct ADAPTER *prAdapter);
+ static void mt6653ProcessTxInterruptByEmi(struct ADAPTER *prAdapter);
+ static void mt6653ProcessRxInterruptByEmi(struct ADAPTER *prAdapter);
+@@ -1289,13 +1295,9 @@
+ #endif /* _HIF_PCIE */
+ #if CFG_MTK_WIFI_WFDMA_WB
+ 	.is_support_wfdma_write_back = TRUE,
+-	.wb_dmy_dbg_size = sizeof(struct WFDMA_EMI_RING_IDX_0) * 2,
++	/* AP buffers share one PCI-managed page in pd2502_wb_init(). */
+ 	.wb_int_sta_size = sizeof(uint32_t),
+ 	.wb_didx_size = sizeof(struct WFDMA_EMI_RING_IDX_0),
+-	.wb_md_int_sta_size = sizeof(uint32_t),
+-	.wb_md_didx_size = sizeof(struct WFDMA_EMI_RING_IDX_1),
+-	.allocWfdmaWbBuffer = asicConnac3xAllocWfdmaWbBuffer,
+-	.freeWfdmaWbBuffer = asicConnac3xFreeWfdmaWbBuffer,
+ #if defined(_HIF_PCIE)
+ 	.isWfdmaRxReady = mt6653IsWfdmaRxReady,
+ #endif /* _HIF_PCIE */
+@@ -2304,7 +2306,7 @@
+ 	prRingIntSta = &prHifInfo->rRingIntSta;
+ 
+ 	if (prRingIntSta->AllocVa)
+-		u4IntSta = *((uint32_t *)prRingIntSta->AllocVa);
++		u4IntSta = READ_ONCE(*(u32 *)prRingIntSta->AllocVa);
+ 
+ 	/* rx int & sw int */
+ 	if (u4IntSta & (BITS(11, 15) | BIT(27)))
+@@ -2353,7 +2355,8 @@
+ 
+ 	*pu4IntStatus = 0;
+ 	if (prRingIntSta->AllocVa)
+-		u4RegValue = *((uint32_t *)prRingIntSta->AllocVa);
++		u4RegValue = READ_ONCE(*(u32 *)prRingIntSta->AllocVa);
++	dma_rmb();
+ 	prHifInfo->u4IntStatus = u4RegValue & 0xFFFF;
+ 
+ #if (CFG_SUPPORT_DISABLE_DATA_DDONE_INTR == 0)
+@@ -2561,7 +2564,6 @@
+ 	struct mt66xx_chip_info *prChipInfo;
+ 	struct GL_HIF_INFO *prHifInfo;
+ 	struct RTMP_DMABUF *prRingDidx, *prRingIntSta;
+-	struct RTMP_DMABUF *prRingMdDidx, *prRingMdIntSta;
+ 	struct RTMP_DMABUF *prRingDmyRd;
+ 	uint32_t u4Addr = 0, u4WrVal = 0;
+ 	uint32_t u4DmyRdExt = 0;
+@@ -2572,10 +2574,10 @@
+ 
+ 	prRingDidx = &prHifInfo->rRingDidx;
+ 	prRingIntSta = &prHifInfo->rRingIntSta;
+-	prRingMdDidx = &prHifInfo->rRingMdDidx;
+-	prRingMdIntSta = &prHifInfo->rRingMdIntSta;
+ 	prRingDmyRd = &prHifInfo->rRingDmyRd;
+ 
++	/* Publish all zeroed slots before enabling device writeback. */
++	dma_wmb();
+ 	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_DMY_CTRL2_ADDR;
+ 	u4WrVal = ((uint64_t)prRingDmyRd->AllocPa) & DMA_LOWER_32BITS_MASK;
+ 	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+@@ -2584,12 +2586,10 @@
+ 	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_DMY_CTRL3_DMY_RD_BASE_PTR_EXT_SHFT) &
+ 	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_DMY_CTRL3_DMY_RD_BASE_PTR_EXT_MASK;
+ 	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_DMY_CTRL3_ADDR;
+-	u4WrVal = u4DmyRdExt |
+-		WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_MSI_DBG_MASK;
+-#if CFG_MTK_MDDP_SUPPORT
+-	/* enable md write back */
+-	u4WrVal |= BIT(10);
+-#endif
++	/* CTRL2's MSI_DBG bit alias is MD_ERR_WB_ENA in DMY_CTRL3.
++	 * Leave both error routes off for the AP ring experiment.
++	 */
++	u4WrVal = u4DmyRdExt;
+ 	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+ 
+ 	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL0_ADDR;
+@@ -2619,75 +2619,7 @@
+ 	u4WrVal = enable ? 0xF800 : 0;
+ 	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+ 
+-#if (CFG_MTK_MDDP_SUPPORT == 1) && (CFG_MTK_CCCI_SUPPORT == 1) && \
+-	(CFG_ENABLE_MAWD_MD_RING == 0)
+-	if (!prAdapter->u8MdRingIdxBase)
+-		prAdapter->u8MdRingIdxBase = (uint64_t)prRingMdDidx->AllocPa;
+-	if (!prAdapter->u8MdRingStaBase)
+-		prAdapter->u8MdRingStaBase = (uint64_t)prRingMdIntSta->AllocPa;
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL0_ADDR;
+-	u4WrVal = (prAdapter->u8MdRingIdxBase) & DMA_LOWER_32BITS_MASK;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL1_ADDR;
+-	u4WrVal = (prAdapter->u8MdRingStaBase) & DMA_LOWER_32BITS_MASK;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL2_ADDR;
+-	u4WrVal = ((prAdapter->u8MdRingIdxBase >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL2_DIDX_MD_WB_BASE_PTR_EXT_SHFT;
+-	u4WrVal |= ((prAdapter->u8MdRingStaBase >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL2_INT_MD_WB_BASE_PTR_EXT_SHFT;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_ADDR;
+-	u4WrVal = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_TRINFO_WB_EN_MASK |
+-		WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_NOC_BUS_SEL_MASK;
+-	u4WrVal |= ((prAdapter->u8MdRingIdxBase >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_DIDX_WB_BASE_PTR_EXT_SHFT;
+-	u4WrVal |= ((prAdapter->u8MdRingStaBase >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_INT_WB_BASE_PTR_EXT_SHFT;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-#else
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL0_ADDR;
+-	u4WrVal = ((uint64_t)prRingMdDidx->AllocPa) & DMA_LOWER_32BITS_MASK;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL1_ADDR;
+-	u4WrVal = ((uint64_t)prRingMdIntSta->AllocPa) & DMA_LOWER_32BITS_MASK;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL2_ADDR;
+-	u4WrVal = (((uint64_t)prRingMdDidx->AllocPa >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL2_DIDX_MD_WB_BASE_PTR_EXT_SHFT;
+-	u4WrVal |= (((uint64_t)prRingMdIntSta->AllocPa >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_MD_CTRL2_INT_MD_WB_BASE_PTR_EXT_SHFT;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_ADDR;
+-	u4WrVal = WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_TRINFO_WB_EN_MASK |
+-		WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_NOC_BUS_SEL_MASK;
+-	u4WrVal |= (((uint64_t)prRingMdDidx->AllocPa >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_DIDX_WB_BASE_PTR_EXT_SHFT;
+-	u4WrVal |= (((uint64_t)prRingMdIntSta->AllocPa >> DMA_BITS_OFFSET) &
+-		 DMA_HIGHER_4BITS_MASK) <<
+-	WF_WFDMA_HOST_DMA0_WPDMA_TRINFO_WB_CTRL2_INT_WB_BASE_PTR_EXT_SHFT;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-
+-#if CFG_ENABLE_MAWD_MD_RING
+-	u4Addr = WF_WFDMA_HOST_DMA0_HOST_RX_INT_WB_EN_ADDR;
+-	u4WrVal = 0x3E00;
+-	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+-#endif /* CFG_ENABLE_MAWD_MD_RING */
+-#endif /* CFG_MTK_MDDP_SUPPORT */
++	/* No modem owner. Keep the AP pointer extensions set above. */
+ }
+ 
+ static void mt6653ConfigEmiIntMask(struct GLUE_INFO *prGlueInfo,
+@@ -3204,7 +3136,7 @@
+ 		prTxRing->pu2EmiDidx = &prRingDidx->u2TxRing[i4EmiRingIdx];
+ 
+ 	prTxRing->fgEnEmiDidx = TRUE;
+-	*prTxRing->pu2EmiDidx = 0;
++	WRITE_ONCE(*prTxRing->pu2EmiDidx, 0);
+ }
+ 
+ static void mt6653WfdmaRxRingWbExtCtrl(
+@@ -3281,7 +3213,7 @@
+ 		prRxRing->pu2EmiDidx = &prRingDidx->u2RxRing[i4EmiRingIdx];
+ 
+ 	prRxRing->fgEnEmiDidx = TRUE;
+-	*prRxRing->pu2EmiDidx = 0;
++	WRITE_ONCE(*prRxRing->pu2EmiDidx, 0);
+ }
+ #endif /* CFG_MTK_WIFI_WFDMA_WB */
+ 
+@@ -3479,7 +3411,7 @@
+ 
+ #if CFG_MTK_WIFI_WFDMA_WB
+ 	if (prRingIntSta->AllocVa)
+-		u4IntSta = *((uint32_t *)prRingIntSta->AllocVa);
++		u4IntSta = READ_ONCE(*(u32 *)prRingIntSta->AllocVa);
+ 	/* enable wfdma writeback interrupt */
+ 	u4Addr[0] = WF_WFDMA_HOST_DMA0_HOST_TX_INT_WB_EN_ADDR;
+ 	HAL_MCR_EMI_RD(prAdapter, u4Addr[0], &u4Val, &fgRet);
+--- a/wlan/core/gen4m/os/linux/hif/common/include/hif_pdma.h
++++ b/wlan/core/gen4m/os/linux/hif/common/include/hif_pdma.h
+@@ -413,7 +413,8 @@
+ #define HAL_GET_RING_DIDX(_RSN, _A, _R, _V)	\
+ do { \
+ 	if (_R->fgEnEmiDidx) { \
+-		*_V = (*_R->pu2EmiDidx & _R->hw_didx_mask); \
++		*_V = READ_ONCE(*_R->pu2EmiDidx) & _R->hw_didx_mask; \
++		dma_rmb(); \
+ 	} else { \
+ 		HAL_RMCR_RD(_RSN, _A, _R->hw_didx_addr, _V); \
+ 		*_V = (*_V & _R->hw_didx_mask) >> _R->hw_didx_shift; \
+--- a/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
+@@ -470,6 +470,19 @@
+ 	unsigned int i;
+ 	if (!trace_finish || !bar || !(mtk_pcie_dump_link_info(0) & BIT(5)))
+ 		return;
++#if CFG_MTK_WIFI_WFDMA_WB
++	{
++		struct GL_HIF_INFO *hif = &ad->prGlueInfo->rHifInfo;
++		struct WFDMA_EMI_RING_IDX_0 *idx = hif->rRingDidx.AllocVa;
++		u32 *sta = hif->rRingIntSta.AllocVa;
++
++		if (idx && sta)
++			pr_info("gen4m: wb %s tx15=%u tx16=%u rx7=%u sta=%08x\n",
++				stage, READ_ONCE(idx->u2TxRing[7]),
++				READ_ONCE(idx->u2TxRing[8]),
++				READ_ONCE(idx->u2RxRing[3]), READ_ONCE(*sta));
++	}
++#endif
+ 	for (i = 0; i < 8; i++) {
+ 		void __iomem *r = bar + (i == 7 ? 0x2500 : 0x2300 + 16*i);
+ 		u32 count = readl(r + 4);
+@@ -2872,6 +2885,14 @@
+ #endif /* CFG_PCIE_GEN_SWITCH */
+ #endif /* CFG_MTK_MDDP_SUPPORT */
+ 
++#if CFG_MTK_WIFI_WFDMA_WB
++	/* Failed FW download also reaches this path. Stop the PCI function
++	 * before unmapping rings. WB itself lives until PCI devres release.
++	 */
++	pci_clear_master(prHifInfo->pdev);
++	if (!pci_wait_for_pending_transaction(prHifInfo->pdev))
++		dev_warn(&prHifInfo->pdev->dev, "pending PCIe transaction at teardown\n");
++#endif
+ 	halUninitMsduTokenInfo(prGlueInfo->prAdapter);
+ 	halWpdmaFreeRing(prGlueInfo);
+ 
+@@ -3985,6 +4006,60 @@
+ 		halDefaultHifRst(prGlueInfo);
+ }
+ 
++#if CFG_MTK_WIFI_WFDMA_WB
++/* MT6653 AP only. Keep the vendor's 256-byte spacing for dummy read,
++ * unused dummy write/debug, interrupt status and 16 little-endian indices.
++ * The PCI probe has already checked the host, pool and coherent DMA mask.
++ */
++static bool pd2502_wb_init(struct GLUE_INFO *glue, bool alloc)
++{
++	extern unsigned int mt6653_emi;
++	struct GL_HIF_INFO *hif = &glue->rHifInfo;
++	struct BUS_INFO *bus = glue->prAdapter->chip_info->bus_info;
++	struct RTMP_DMABUF *dummy = &hif->rRingDmyRd;
++	struct RTMP_DMABUF *sta = &hif->rRingIntSta;
++	struct RTMP_DMABUF *idx = &hif->rRingDidx;
++	dma_addr_t base = dummy->AllocPa;
++	void *va = dummy->AllocVa;
++	const unsigned int slot = WFDMA_WB_MEMORY_ALIGNMENT;
++
++	BUILD_BUG_ON(WFDMA_WB_MEMORY_ALIGNMENT != 256);
++	BUILD_BUG_ON(5 * WFDMA_WB_MEMORY_ALIGNMENT > PAGE_SIZE);
++	BUILD_BUG_ON(sizeof(struct WFDMA_EMI_RING_IDX_0) != 32);
++	if (!hif->pdev || hif->pdev != hif->prDmaDev ||
++	    !hif->pdev->msi_enabled || !bus->pcie_msi_info.fgMsiEnabled ||
++	    bus->pcie_msi_info.u4MsiNum != 32 || bus->u4DmaMask != 32 ||
++	    hif->pdev->dev.coherent_dma_mask != DMA_BIT_MASK(32) ||
++	    (mt6653_emi != 0xe9000000 && mt6653_emi != 0xea000000))
++		return false;
++
++	if (alloc) {
++		if (va)
++			return false;
++		va = dmam_alloc_coherent(&hif->pdev->dev, PAGE_SIZE,
++					  &base, GFP_KERNEL);
++	}
++	if (!va || !IS_ALIGNED(base, slot) ||
++	    base < mt6653_emi + 0x1700000 ||
++	    base > mt6653_emi + 0x3000000 - PAGE_SIZE)
++		return false;
++
++	/* Reuse the same page on SER reset, only after RESET_DONE. */
++	memset(va, 0, PAGE_SIZE);
++	dummy->AllocVa = va;
++	dummy->AllocPa = base;
++	dummy->AllocSize = sizeof(u32);
++	sta->AllocVa = va + 3 * slot;
++	sta->AllocPa = base + 3 * slot;
++	sta->AllocSize = sizeof(u32);
++	idx->AllocVa = va + 4 * slot;
++	idx->AllocPa = base + 4 * slot;
++	idx->AllocSize = sizeof(struct WFDMA_EMI_RING_IDX_0);
++	hif->u4WbIntSta = 0;
++	return true;
++}
++#endif
++
+ bool halWpdmaAllocRing(struct GLUE_INFO *prGlueInfo, bool fgAllocMem)
+ {
+ 	struct GL_HIF_INFO *prHifInfo;
+@@ -3998,8 +4073,10 @@
+ 	prBusInfo = prChipInfo->bus_info;
+ 
+ #if CFG_MTK_WIFI_WFDMA_WB
+-	if (prChipInfo->allocWfdmaWbBuffer)
+-		prChipInfo->allocWfdmaWbBuffer(prGlueInfo, fgAllocMem);
++	if (!pd2502_wb_init(prGlueInfo, fgAllocMem)) {
++		pr_err("gen4m: refused PD2502 AP writeback allocation or layout\n");
++		return false;
++	}
+ #endif /* CFG_MTK_WIFI_WFDMA_WB */
+ 
+ 	/*
+@@ -5892,7 +5969,14 @@
+ #endif /* CFG_SUPPORT_HOST_OFFLOAD == 1 */
+ 
+ 			/* only reset TXD & RXD */
++#if CFG_MTK_WIFI_WFDMA_WB
++			if (!halWpdmaAllocRing(prAdapter->prGlueInfo, false)) {
++				pr_err("gen4m: aborting SER ring reinit\n");
++				break;
++			}
++#else
+ 			halWpdmaAllocRing(prAdapter->prGlueInfo, false);
++#endif
+ 			nicFreePendingTxMsduInfo(prAdapter, 0xFF,
+ 					MSDU_REMOVE_BY_ALL);
+ 			wlanClearPendingCommandQueue(prAdapter);
+--- a/wlan/core/gen4m/os/linux/hif/pcie/pcie.c
++++ b/wlan/core/gen4m/os/linux/hif/pcie/pcie.c
+@@ -2139,6 +2139,9 @@
+ 		g_fgDriverProbed = FALSE;
+ 		DBGLOG(INIT, INFO, "pfWlanRemove done\n");
+ 	}
++#if CFG_MTK_WIFI_WFDMA_WB
++	pci_clear_master(pdev);
++#endif
+ #if (CFG_MTK_ANDROID_WMT == 0)
+ 	emi_mem_uninit(prChipInfo, pdev);
+ #endif
+--- a/wlan/core/gen4m/pd2502.c
++++ b/wlan/core/gen4m/pd2502.c
+@@ -227,6 +227,14 @@
+ 	if (!host || !host->dev.parent)
+ 		goto fail;
+ 	np = host->dev.parent->of_node;
++#if CFG_MTK_WIFI_WFDMA_WB
++	/* The legacy 8 MiB fallback can overlap a valid WB DMA range.
++	 * Check the actual reservation separately before accepting the host.
++	 */
++	if (of_reserved_mem_region_to_resource(np, 0, &res) ||
++	    resource_size(&res) != 0x1900000)
++		goto fail;
++#endif
+ 	if (!of_device_is_compatible(np, "mediatek,mt6993-pcie") ||
+ 	    !of_property_read_bool(np, "mediatek,axi-tag") ||
+ 	    of_reserved_mem_region_to_resource(np, 0, &res) ||

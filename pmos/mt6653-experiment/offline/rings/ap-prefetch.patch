@@ -1,0 +1,47 @@
+--- a/wlan/core/gen4m/chips/mt6653/mt6653.c
++++ b/wlan/core/gen4m/chips/mt6653/mt6653.c
+@@ -1980,6 +1980,10 @@
+ 		WF_WFDMA_HOST_DMA0_WPDMA_INT_TX_PRI_SEL_ADDR, u4Val);
+ }
+ 
++static bool vivo_ap_prefetch;
++module_param(vivo_ap_prefetch, bool, 0400);
++MODULE_PARM_DESC(vivo_ap_prefetch, "Leave modem prefetch SRAM gaps before AP TX rings");
++
+ static void mt6653WfdmaManualPrefetch(
+ 	struct GLUE_INFO *prGlueInfo)
+ {
+@@ -1991,8 +1995,8 @@
+ 	uint32_t u4RxDataPrefetchBase = 0x00800000;
+ #if CFG_MTK_MDDP_SUPPORT || CFG_ENABLE_MAWD_MD_RING
+ 	uint32_t u4MdTxDataPrefetchCnt = 0x8;
++#endif
+ 	uint32_t u4MdTxDataPrefetchBase = 0x00800000;
+-#endif
+ 
+ 	/* Rx ring */
+ 	for (u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_RX_RING4_EXT_CTRL_ADDR;
+@@ -2028,6 +2032,10 @@
+ 		HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+ 		u4WrVal += u4PrefetchBase;
+ 	}
++#else
++	/* Match AP TX16/0..5 offsets without writing RX9..13. */
++	if (vivo_ap_prefetch)
++		u4WrVal += 3 * u4RxDataPrefetchBase + 2 * u4PrefetchBase;
+ #endif
+ 
+ 	/* Tx ring */
+@@ -2070,6 +2078,12 @@
+ 	u4WrVal = (u4WrVal & 0xFFFF0000) | u4PrefetchCnt;
+ 	HAL_MCR_WR(prAdapter, u4Addr, u4WrVal);
+ 	u4WrVal += u4PrefetchBase;
++#else
++	/* Leave TX8..12 and TX14 unconfigured. Only advance the local
++	 * offset by four MD data windows and two smaller windows.
++	 */
++	if (vivo_ap_prefetch)
++		u4WrVal += 4 * u4MdTxDataPrefetchBase + 2 * u4PrefetchBase;
+ #endif
+ 
+ 	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_TX_RING15_EXT_CTRL_ADDR;

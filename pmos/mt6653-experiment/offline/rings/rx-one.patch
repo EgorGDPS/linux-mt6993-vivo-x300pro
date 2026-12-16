@@ -1,0 +1,79 @@
+--- a/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
+@@ -3875,6 +3875,8 @@
+ 	void *RingBaseVa;
+ 	uint32_t u4Idx;
+ 
++	extern unsigned int vivo_rx_ring;
++
+ 	/* Port idx sanity */
+ 	if (u4Num >= NUM_OF_RX_RING) {
+ 		DBGLOG(RX, ERROR, "Invalid P[%u]\n", u4Num);
+@@ -3885,6 +3887,22 @@
+ 	prHifInfo = &prGlueInfo->rHifInfo;
+ 	prMemOps = &prHifInfo->rMemOps;
+ 	prRxDesc = &prHifInfo->RxDescRing[u4Num];
++
++	/* MT6653 maps data queues 0/2/5 to RX4/5/6. The 25 MiB pool
++	 * fits one 3072-entry streaming ring and two 128-entry rings.
++	 * Use the same geometry on reinit. Leave event and ICS alone.
++	 */
++	if ((vivo_rx_ring == 4 && u4Num == RX_RING_DATA0) ||
++	    (vivo_rx_ring == 5 && u4Num == RX_RING_DATA1) ||
++	    (vivo_rx_ring == 6 && u4Num == RX_RING_DATA2)) {
++		if (u4Size != 128 || u4DescSize != 16 || u4BufSize != 2352 ||
++		    prMemOps->allocRxDataBuf != halZeroCopyPathAllocRxBuf ||
++		    prMemOps->allocRxDesc != halZeroCopyPathAllocDesc)
++			return false;
++		u4Size = 3072;
++	}
++	if (!u4Size || u4Size > ARRAY_SIZE(prHifInfo->RxRing[u4Num].Cell))
++		return false;
+ 
+ 	/* Don't re-alloc memory when second time call alloc ring */
+ 	prRxDesc->AllocSize = u4Size * u4DescSize;
+@@ -3916,12 +3934,6 @@
+ 	pRxRing->u4SegPktIdxMax = 0;
+ #endif
+ 	pRxRing->u4MagicCnt = 0;
+-
+-	/* Cell idx sanity */
+-	if (u4Size > ARRAY_SIZE(pRxRing->Cell)) {
+-		DBGLOG(RX, ERROR, "Invalid idx:%u\n", u4Size);
+-		return false;
+-	}
+ 
+ 	for (u4Idx = 0; u4Idx < u4Size; u4Idx++) {
+ 		/* Init RX Ring Size, Va, Pa variables */
+--- a/wlan/core/gen4m/pd2502.c
++++ b/wlan/core/gen4m/pd2502.c
+@@ -207,6 +207,10 @@
+ 	wifi = NULL;
+ }
+ 
++unsigned int vivo_rx_ring;
++module_param(vivo_rx_ring, uint, 0400);
++MODULE_PARM_DESC(vivo_rx_ring, "One AP RX data ring at depth 3072 (4, 5 or 6, default 0 disables)");
++
+ unsigned int mt6653_emi;
+ int pd2502_claim_host(void)
+ {
+@@ -215,6 +219,8 @@
+ 	struct resource res = {};
+ 	int ret = -ENODEV;
+ 
++	if (vivo_rx_ring && (vivo_rx_ring < 4 || vivo_rx_ring > 6))
++		return -EINVAL;
+ 	if (!of_machine_is_compatible("vivo,pd2502"))
+ 		return -ENODEV;
+ 	wifi = pci_get_domain_bus_and_slot(0, 1, PCI_DEVFN(0, 0));
+@@ -230,7 +236,8 @@
+ 	if (!of_device_is_compatible(np, "mediatek,mt6993-pcie") ||
+ 	    !of_property_read_bool(np, "mediatek,axi-tag") ||
+ 	    of_reserved_mem_region_to_resource(np, 0, &res) ||
+-	    !((res.start == 0xeb800000 && resource_size(&res) == SZ_8M) ||
++	    !((!vivo_rx_ring && res.start == 0xeb800000 &&
++	       resource_size(&res) == SZ_8M) ||
+ 	      ((mt6653_emi == 0xe9000000 || mt6653_emi == 0xea000000) &&
+ 	       res.start == mt6653_emi + 0x1700000 && resource_size(&res) == 0x1900000)) ||
+ 	    of_address_to_resource(np, 0, &res) ||

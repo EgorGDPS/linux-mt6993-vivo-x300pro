@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Slot B test DT. The standalone CC worker runs until module probe. */
+#include "mt6993-vivo-pd2502.dts"
+
+&mt6379 {
+	tcpc {
+		compatible = "vivo,pd2502-mt6379-tcpc";
+		status = "okay";
+
+		connector {
+			compatible = "usb-c-connector";
+			power-role = "sink";
+			data-role = "device";
+			sink-pdos = <0x190c8>;
+			op-sink-microwatt = <2500000>;
+		};
+	};
+};

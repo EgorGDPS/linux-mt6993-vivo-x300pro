@@ -150,18 +150,29 @@ index 2f925d22b..f0777566e 100644
  	const u8 *dl;
  	u32 len;
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/init.c b/drivers/net/wireless/mediatek/mt76/mt7925/init.c
-index cd22fcc02..dbf58d519 100644
+index cd22fcc02..71902cb07 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7925/init.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7925/init.c
-@@ -146,7 +146,7 @@ static int mt7925_init_hardware(struct mt792x_dev *dev)
+@@ -146,5 +146,5 @@ static int mt7925_init_hardware(struct mt792x_dev *dev)
  		if (!ret)
  			break;
  
 -		if (atomic_read(&dev->mt76.bus_hung))
 +		if (atomic_read(&dev->mt76.bus_hung) || dev->skip_cb_patch)
  			break;
- 
- 		mt792x_init_reset(dev);
+@@ -154,8 +154,6 @@ static int mt7925_init_hardware(struct mt792x_dev *dev)
+
+-	if (i == MT792x_MCU_INIT_RETRY_COUNT) {
+-		dev_err(dev->mt76.dev, "hardware init failed\n");
+-		return ret;
+-	}
+-
+-	return 0;
++	if (ret)
++		dev_err(dev->mt76.dev, "hardware init failed: %d\n", ret);
++
++	return ret;
+ }
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7925/mcu.c
 index fa29c486a..b96bd864e 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7925/mcu.c

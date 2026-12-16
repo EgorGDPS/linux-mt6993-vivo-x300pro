@@ -82,6 +82,14 @@
 #define DEFAULT_PANEL_WIDTH		1260
 #define DEFAULT_PANEL_HEIGHT		2800
 
+static unsigned int start_guard_us = 10;
+module_param(start_guard_us, uint, 0644);
+MODULE_PARM_DESC(start_guard_us, "DSI idle recheck delay in us (0 disables, capped at 50)");
+
+static unsigned long late_busy;
+module_param(late_busy, ulong, 0444);
+MODULE_PARM_DESC(late_busy, "Starts observed idle then busy within the guard interval");
+
 static unsigned int poll_ms;
 module_param(poll_ms, uint, 0644);
 MODULE_PARM_DESC(poll_ms, "Optional periodic refresh interval in ms (0 = damage-driven)");
@@ -157,14 +165,29 @@ static int mt6993_dsi_wait_idle(struct mt6993_simplefb_flush *ctx, bool atomic)
 				  100, DSI_WAIT_IDLE_US);
 }
 
-static void mt6993_dsi_kick(void __iomem *dsi0)
+static int mt6993_dsi_kick(struct mt6993_simplefb_flush *ctx, bool atomic)
 {
+	void __iomem *dsi0 = ctx->dsi0;
+	unsigned int guard = min(READ_ONCE(start_guard_us), 50U);
 	u32 val;
 
 	writel(DSI_MEM_CONTI_VAL, dsi0 + DSI_MEM_CONTI);
 	val = readl(dsi0 + DSI_START);
 	writel(val & ~BIT(0), dsi0 + DSI_START);
 	writel(val | BIT(0), dsi0 + DSI_START);
+
+	/*
+	 * Drain the start write. An initial idle sample can precede the
+	 * hardware asserting BUSY. Keep the command queue and framebuffer
+	 * locked until a second sample in that case.
+	 */
+	if (!atomic && guard && !(readl(dsi0 + DSI_INTSTA) & DSI_INTSTA_BUSY)) {
+		udelay(guard);
+		if (readl(dsi0 + DSI_INTSTA) & DSI_INTSTA_BUSY)
+			WRITE_ONCE(late_busy, READ_ONCE(late_busy) + 1);
+	}
+
+	return mt6993_dsi_wait_idle(ctx, atomic);
 }
 
 static int mt6993_dsi_send_window_cmd(struct mt6993_simplefb_flush *ctx,
@@ -185,9 +208,7 @@ static int mt6993_dsi_send_window_cmd(struct mt6993_simplefb_flush *ctx,
 	writel(pkt1, ctx->dsi0 + DSI_CMDQ_BASE + 0x4);
 	writel(pkt2, ctx->dsi0 + DSI_CMDQ_BASE + 0x8);
 	writel(DSI_CMDQ_HS | 3U, ctx->dsi0 + DSI_CMDQ_SIZE);
-	mt6993_dsi_kick(ctx->dsi0);
-
-	return mt6993_dsi_wait_idle(ctx, atomic);
+	return mt6993_dsi_kick(ctx, atomic);
 }
 
 static void mt6993_ovl_arm_exdma(void __iomem *base)
@@ -239,9 +260,7 @@ static int mt6993_simplefb_flush_frame(struct mt6993_simplefb_flush *ctx, bool a
 	for (i = 0; i < ARRAY_SIZE(ctx->mutex); i++)
 		writel(1, ctx->mutex[i] + DISP_MUTEX0_EN);
 
-	mt6993_dsi_kick(ctx->dsi0);
-
-	return mt6993_dsi_wait_idle(ctx, atomic);
+	return mt6993_dsi_kick(ctx, atomic);
 }
 
 static void mt6993_simplefb_work(struct work_struct *work)
@@ -294,8 +313,12 @@ void mt6993_simplefb_flush_unlock(void)
 					lockdep_is_held(&mt6993_fb_lock));
 	if (ctx) {
 		atomic_set(&ctx->dirty, 0);
-		if (mt6993_simplefb_flush_frame(ctx, false) == -ETIMEDOUT)
+		if (mt6993_simplefb_flush_frame(ctx, false) == -ETIMEDOUT) {
+			/* Retry once after a frame. The worker never retries itself. */
 			dev_warn_ratelimited(ctx->dev, "DSI busy timeout during frame flush\n");
+			atomic_set(&ctx->dirty, 1);
+			queue_delayed_work(ctx->wq, &ctx->dwork, msecs_to_jiffies(17));
+		}
 	}
 	mutex_unlock(&mt6993_fb_lock);
 }

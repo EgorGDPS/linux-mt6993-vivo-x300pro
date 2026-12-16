@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Charge Monitor
+Comment=View battery and USB voltage, current and temperature
+Exec=/usr/local/bin/charge-monitor
+Icon=battery-level-70-charging-symbolic
+Type=Application
+Categories=System;Monitor;
+X-Purism-FormFactor=Workstation;Mobile;

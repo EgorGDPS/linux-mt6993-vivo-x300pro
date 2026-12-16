@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Read-only MT6379 power supply monitor for Phosh."""
+from pathlib import Path
+
+import gi
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+
+def read_supply(name):
+    try:
+        lines = (Path("/sys/class/power_supply") / name / "uevent").read_text().splitlines()
+    except OSError:
+        # A failed ADC property can invalidate the whole uevent.
+        try:
+            return {"HEALTH": (Path("/sys/class/power_supply") / name / "health").read_text().strip()}
+        except OSError:
+            return {}
+    return {k.removeprefix("POWER_SUPPLY_"): v for k, _, v in
+            (line.partition("=") for line in lines)}
+
+
+PROTOCOLS = ("USB", "PD", "PPS", "AVS", "FlashCharge", "UFCS")
+
+
+def active_protocol(usb, mode, contract):
+    """Only report the current sink mode, never infer PD from watts or PDOs."""
+    if usb.get("ONLINE") != "1":
+        return None
+    explicit = usb.get("ACTIVE_PROTOCOL")
+    if explicit:
+        return explicit if explicit in PROTOCOLS else None
+    if mode == "usb_power_delivery":
+        return {"1": "PD", "2": "PPS", "3": "AVS"}.get(contract)
+    if contract not in (None, "0", "1"):
+        return None
+    if mode in ("default", "1.5A", "3.0A"):
+        return "USB"
+    if mode is None and contract is None:
+        # Build 13 has only the MT6379 USB input and CC current policy.
+        kind = usb.get("USB_TYPE", "").split()
+        if any(t.strip("[]") in ("SDP", "DCP", "CDP", "C") and
+               (t.startswith("[") or len(kind) == 1) for t in kind):
+            return "USB"
+    return None
+
+
+def protocol_now(usb):
+    root = Path("/sys/class")
+    try:
+        ports = list((root / "typec").glob("port[0-9]*"))
+        ports = [p for p in ports if p.name[4:].isdigit()]
+        supplies = list((root / "power_supply").glob("tcpm-source-psy-*"))
+        if len(ports) > 1 or len(supplies) > 1:
+            return None
+        mode = (ports[0] / "power_operation_mode").read_text().strip() if ports else None
+        contract = (supplies[0] / "online").read_text().strip() if supplies else None
+    except OSError:
+        return None
+    return active_protocol(usb, mode, contract)
+
+
+def value(data, key, divisor, digits, unit):
+    try:
+        number = int(data[key]) / divisor
+    except (ValueError, KeyError):
+        return "—"
+    return f"{number:.{digits}f} {unit}"
+
+
+def protection(battery, usb):
+    """Keep the first fault distinct from current PD2502 sensor readings."""
+    health = battery.get("HEALTH", "Unknown")
+    recorded = health not in ("Good", "Unknown", "")
+    title = "Recorded fault · " + health if recorded else "Health · " + (health or "Unknown")
+    warnings = []
+    try:
+        cell = int(battery["TEMP"])
+        if cell >= 450:
+            warnings.append("Cell at or above 45 °C")
+        elif cell <= 50:
+            warnings.append("Cell at or below 5 °C")
+        if int(usb["TEMP"]) >= 800:
+            warnings.append("PMIC at or above 80 °C")
+        ceiling = int(battery["VOLTAGE_MAX_DESIGN"])
+        voltage = int(battery["VOLTAGE_NOW"])
+        if min(ceiling, voltage) <= 0:
+            raise ValueError
+        if voltage >= ceiling:
+            warnings.append("Battery at or above the voltage limit")
+        if int(usb["CONSTANT_CHARGE_VOLTAGE"]) > ceiling:
+            warnings.append("Configured voltage exceeds battery limit")
+        for supply, limit, label in ((battery, "CONSTANT_CHARGE_CURRENT", "Battery"),
+                                     (usb, "INPUT_CURRENT_LIMIT", "USB")):
+            if int(supply["CURRENT_NOW"]) > int(usb[limit]):
+                warnings.append(label + " current above setting")
+    except (KeyError, ValueError):
+        warnings.append("Incomplete sensor readings")
+    if warnings:
+        return title if recorded else "Check readings", " · ".join(warnings)
+    if recorded:
+        return title, "Unspecified charger or sensor failure" if health == "Unspecified failure" else "Charging inhibited by the driver"
+    if health != "Good":
+        return title, "Protection status unavailable"
+    if usb.get("ONLINE") == "0":
+        reason = "USB power disconnected"
+    elif usb.get("ONLINE") != "1":
+        reason = "USB power status unavailable"
+    elif battery.get("STATUS") == "Full":
+        reason = "Charge complete"
+    elif battery.get("STATUS") == "Charging":
+        reason = ("Charging enabled · no positive battery current" if int(battery["CURRENT_NOW"]) <= 0
+                  else "Charging from USB")
+    else:
+        reason = "USB connected · no specific stop reason reported"
+    return title, reason
+
+
+class Monitor(Adw.Application):
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        window = Adw.ApplicationWindow(application=self, title="Charge Monitor")
+        window.set_default_size(360, 590)
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        page = Adw.PreferencesPage()
+        self.status = Gtk.Label()
+        self.status.add_css_class("title-1")
+        self.level = Gtk.ProgressBar()
+        group = Adw.PreferencesGroup()
+        group.add(self.status)
+        group.add(self.level)
+        page.add(group)
+        self.health = Adw.ActionRow(use_markup=False)
+        group.add(self.health)
+        protocols = Adw.PreferencesGroup(title="Charging protocol")
+        page.add(protocols)
+        grid = Gtk.Grid(column_homogeneous=True, row_spacing=8, column_spacing=4)
+        self.lights = {}
+        for i, name in enumerate(PROTOCOLS):
+            light = Gtk.Label(xalign=0)
+            self.lights[name] = light
+            grid.attach(light, i % 2, i // 2, 1, 1)
+        protocols.add(grid)
+        self.rows = {}
+        for supply, label in (("battery", "Battery"), ("usb", "USB input")):
+            group = Adw.PreferencesGroup(title=label)
+            page.add(group)
+            for key, title in (("VOLTAGE_NOW", "Voltage"), ("CURRENT_NOW", "Current"),
+                               ("TEMP", "Cell temperature" if supply == "battery" else "PMIC temperature")):
+                row = Adw.ActionRow(title=title)
+                reading = Gtk.Label()
+                reading.add_css_class("heading")
+                row.add_suffix(reading)
+                self.rows[supply, key] = reading
+                group.add(row)
+        self.usb = group
+        view.set_content(page)
+        window.set_content(view)
+        self.refresh()
+        timer = GLib.timeout_add_seconds(2, self.refresh)
+        window.connect("close-request", lambda *_: GLib.source_remove(timer) and False)
+        window.present()
+
+    def refresh(self):
+        data = {key: read_supply("mt6379-" + key) for key in ("battery", "usb")}
+        active = protocol_now(data["usb"])
+        for name, light in self.lights.items():
+            on = active == name
+            dot = '<span foreground="#20bf65">●</span>' if on else '<span foreground="#888888">○</span>'
+            light.set_markup(f"{dot}  <b>{name}</b>" if on else f"{dot}  {name}")
+            light.set_tooltip_text(name + (" active" if on else " inactive or unconfirmed"))
+        battery = data["battery"]
+        title, reason = protection(battery, data["usb"])
+        self.health.set_title(title)
+        self.health.set_subtitle(reason)
+        try:
+            level = max(0, min(100, int(battery["CAPACITY"])))
+        except (KeyError, ValueError):
+            level = None
+        self.level.set_visible(level is not None)
+        self.level.set_fraction((level or 0) / 100)
+        status = battery.get("STATUS", "Unavailable")
+        self.status.set_text(f"{level}%  ·  {status}" if level is not None else status)
+        self.usb.set_title("USB input" + {"0": " · Offline", "1": " · Online"}.get(
+            data["usb"].get("ONLINE"), ""))
+        formats = {"VOLTAGE_NOW": (1000000, 3, "V"), "CURRENT_NOW": (1000, 0, "mA"),
+                   "TEMP": (10, 1, "°C")}
+        for (name, key), row in self.rows.items():
+            row.set_text(value(data[name], key, *formats[key]))
+        return GLib.SOURCE_CONTINUE
+
+
+if __name__ == "__main__":
+    Monitor(application_id="io.github.EgorGDPS.ChargeMonitor").run()

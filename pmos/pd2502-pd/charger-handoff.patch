@@ -1,0 +1,215 @@
+--- a/drivers/power/supply/mt6379-charger.c
++++ b/drivers/power/supply/mt6379-charger.c
+@@ -7,6 +7,7 @@
+  * one-shot ADC.
+  */
+ 
++#include "pd2502-tcpm.h"
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+@@ -145,6 +146,8 @@
+ 	struct delayed_work poll_work;
+ 
+ 	bool cc_control;
++	bool tcpm_owner;
++	struct mutex policy_lock;
+ 	struct delayed_work cc_work;
+ 	int input_ua;
+ 	int candidate_ua;
+@@ -621,14 +624,26 @@
+ static int mt6379_cell_temp(struct mt6379_charger *chg, int *decic)
+ {
+ #if IS_REACHABLE(CONFIG_I2C)
+-	int raw;
++	int raw, attempt;
+ 
+-	/* Only the external temperature word. No gauge setup or writes. */
+-	raw = i2c_smbus_read_word_data(chg->cell_therm, SH366101_TEMP_EX);
+-	if (raw < 0)
+-		return raw;
+-	if (!raw || raw == 0xffff)
+-		return -ENODATA;
++	/* GPIO I2C can NACK during startup. Never retry a returned temperature
++	 * or substitute a cached value. Stop on an invalid word or timeout.
++	 */
++	for (attempt = 0; attempt < 3; attempt++) {
++		raw = i2c_smbus_read_word_data(chg->cell_therm, SH366101_TEMP_EX);
++		if (raw != -ENXIO && raw != -EREMOTEIO && raw != -EAGAIN &&
++		    raw != -EIO)
++			break;
++		if (attempt < 2)
++			usleep_range(2000, 2500);
++	}
++	if (raw < 0 || !raw || raw == 0xffff) {
++		dev_err_ratelimited(chg->dev, "Invalid thermistor response %d\n", raw);
++		return raw < 0 ? raw : -ENODATA;
++	}
++	if (attempt)
++		dev_warn_ratelimited(chg->dev, "Thermistor read recovered after %d retries\n",
++				     attempt);
+ 
+ 	*decic = raw - 2731;
+ 	return 0;
+@@ -756,25 +771,33 @@
+ 	int vbat, raw, cv_uv;
+ 	int tjc_limit = chg->cell_therm ? PD2502_TJC_LIMIT_C : MT6379_TJC_LIMIT_C;
+ 
+-	if (mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat) || vbat <= 0)
++	if (mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat) || vbat <= 0) {
++		dev_err(chg->dev, "Guard failed at battery ADC\n");
+ 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++	}
+ 	if (vbat >= chg->boot_cv_mv)
+ 		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+ 
+-	if (mt6379_get_cv_uv(chg, &cv_uv) || cv_uv > chg->boot_cv_mv * 1000)
++	if (mt6379_get_cv_uv(chg, &cv_uv) || cv_uv > chg->boot_cv_mv * 1000) {
++		dev_err(chg->dev, "Guard failed at CV readback\n");
+ 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++	}
+ 
+ 	/* Keep the charger die limit independent of the pack sensor. */
+-	if (mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &raw) || raw <= 0)
++	if (mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &raw) || raw <= 0) {
++		dev_err(chg->dev, "Guard failed at PMIC ADC\n");
+ 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++	}
+ 	if (raw - 64 >= tjc_limit)
+ 		return POWER_SUPPLY_HEALTH_OVERHEAT;
+ 
+ 	if (chg->cell_therm) {
+ 		int cell_decic;
+ 
+-		if (mt6379_cell_temp(chg, &cell_decic))
++		if (mt6379_cell_temp(chg, &cell_decic)) {
++			dev_err(chg->dev, "Guard failed at battery thermistor\n");
+ 			return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++		}
+ 		if (cell_decic <= PD2502_CELL_COLD_DECIC)
+ 			return POWER_SUPPLY_HEALTH_COLD;
+ 		if (cell_decic >= PD2502_CELL_HOT_DECIC)
+@@ -786,8 +809,10 @@
+ 	if (chg->bat_psy->tzd) {
+ 		int temp_mc;
+ 
+-		if (thermal_zone_get_temp(chg->bat_psy->tzd, &temp_mc))
++		if (thermal_zone_get_temp(chg->bat_psy->tzd, &temp_mc)) {
++			dev_err(chg->dev, "Guard failed at thermal zone\n");
+ 			return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++		}
+ 		if (chg->cell_therm && temp_mc <= PD2502_CELL_COLD_DECIC * 100)
+ 			return POWER_SUPPLY_HEALTH_COLD;
+ 		if (temp_mc >= (chg->cell_therm ? PD2502_CELL_HOT_DECIC * 100 :
+@@ -797,8 +822,10 @@
+ #endif
+ 
+ 	if (regmap_read(chg->regmap, MT6379_REG_CHG_STAT, &state) ||
+-	    (state & MT6379_IC_STAT_MASK) == MT6379_IC_STAT_FAULT)
++	    (state & MT6379_IC_STAT_MASK) == MT6379_IC_STAT_FAULT) {
++		dev_err(chg->dev, "Guard failed at charger state\n");
+ 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++	}
+ 
+ 	return POWER_SUPPLY_HEALTH_GOOD;
+ }
+@@ -910,6 +937,73 @@
+ 	pd2502_set_limit(chg, 500000);
+ }
+ 
++/* Single PD2502 sink. The legacy CC worker remains the fallback. */
++int pd2502_tcpm_claim(struct power_supply *usb)
++{
++	struct mt6379_charger *chg;
++	int ret;
++
++	if (usb->desc != &mt6379_usb_desc)
++		return -ENODEV;
++	chg = power_supply_get_drvdata(usb);
++	if (!chg->cc_control || !platform_get_drvdata(to_platform_device(chg->dev)))
++		return -EPROBE_DEFER;
++	mutex_lock(&chg->policy_lock);
++	if (chg->tcpm_owner || READ_ONCE(chg->health) != POWER_SUPPLY_HEALTH_GOOD) {
++		ret = -EBUSY;
++		goto out;
++	}
++	cancel_delayed_work_sync(&chg->cc_work);
++	ret = pd2502_set_limit(chg, 100000);
++	if (!ret)
++		chg->tcpm_owner = true;
++	else
++		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
++out:
++	mutex_unlock(&chg->policy_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(pd2502_tcpm_claim);
++
++int pd2502_tcpm_limit(struct power_supply *usb, int ua)
++{
++	struct mt6379_charger *chg;
++	int ret;
++
++	if (usb->desc != &mt6379_usb_desc || ua < 100000 || ua > 2000000 ||
++	    ua % 25000)
++		return -EINVAL;
++	chg = power_supply_get_drvdata(usb);
++	mutex_lock(&chg->policy_lock);
++	if (!chg->tcpm_owner)
++		ret = -EBUSY;
++	else if (ua > 100000 && READ_ONCE(chg->health) != POWER_SUPPLY_HEALTH_GOOD)
++		ret = -EPERM;
++	else
++		ret = pd2502_set_limit(chg, ua);
++	mutex_unlock(&chg->policy_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(pd2502_tcpm_limit);
++
++void pd2502_tcpm_release(struct power_supply *usb)
++{
++	struct mt6379_charger *chg;
++
++	if (usb->desc != &mt6379_usb_desc)
++		return;
++	chg = power_supply_get_drvdata(usb);
++	mutex_lock(&chg->policy_lock);
++	if (chg->tcpm_owner) {
++		chg->tcpm_owner = false;
++		chg->candidate_ua = 0;
++		pd2502_set_limit(chg, 500000);
++		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
++	}
++	mutex_unlock(&chg->policy_lock);
++}
++EXPORT_SYMBOL_GPL(pd2502_tcpm_release);
++
+ static void mt6379_charger_poll_work(struct work_struct *work)
+ {
+ 	struct mt6379_charger *chg = container_of(work, struct mt6379_charger,
+@@ -959,6 +1053,7 @@
+ 		return dev_err_probe(dev, -ENODEV, "Failed to get parent regmap\n");
+ 
+ 	mutex_init(&chg->adc_lock);
++	mutex_init(&chg->policy_lock);
+ 	chg->smoothed_soc = -1;
+ 	chg->last_online = -1;
+ 	chg->last_status = -1;
+@@ -1026,7 +1121,7 @@
+ 
+ 	platform_set_drvdata(pdev, chg);
+ 	mt6379_guard_charge(chg, true);
+-	if (chg->cc_control)
++	if (chg->cc_control && !chg->tcpm_owner)
+ 		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
+ 
+ 	mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat);
+@@ -1070,7 +1165,7 @@
+ 	struct mt6379_charger *chg = dev_get_drvdata(dev);
+ 
+ 	mt6379_guard_charge(chg, true);
+-	if (chg->cc_control)
++	if (chg->cc_control && !chg->tcpm_owner)
+ 		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
+ 	schedule_delayed_work(&chg->poll_work, 0);
+ 	power_supply_changed(chg->bat_psy);

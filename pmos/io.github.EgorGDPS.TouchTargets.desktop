@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Touch Targets
+Comment=Measure tap accuracy in portrait mode
+Exec=/usr/local/bin/touch-targets
+Icon=input-touchpad-symbolic
+Type=Application
+Categories=Utility;
+X-Purism-FormFactor=Workstation;Mobile;

@@ -1,0 +1,163 @@
+--- a/drivers/power/supply/mt6379-charger.c
++++ b/drivers/power/supply/mt6379-charger.c
+@@ -144,6 +144,11 @@
+ 	struct power_supply *bat_psy;
+ 	struct delayed_work poll_work;
+ 
++	bool cc_control;
++	struct delayed_work cc_work;
++	int input_ua;
++	int candidate_ua;
++	unsigned long stable_at;
+ 	int boot_cv_mv;
+ 	int health;		/* First fault is latched for this driver lifetime. */
+ 	int smoothed_soc;	/* Filtered SOC (0..100), -1 if uninitialized */
+@@ -521,6 +526,8 @@
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		if (chg->cc_control)
++			return -EBUSY;
+ 		return mt6379_set_aicr_ua(chg, val->intval);
+ 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
+ 		return mt6379_set_mivr_uv(chg, val->intval);
+@@ -820,6 +827,89 @@
+ 	return ret;
+ }
+ 
++/* Vivo's MT6379 maps TCPCI ROLE_CTRL..CC_STATUS to SPMI page 4. */
++static int pd2502_source_limit(u8 role, u8 cc)
++{
++	/* Fixed Rd on both pins, sink termination, exactly one active CC. */
++	if (role != 0x0a)
++		return 500000;
++	switch (cc) {
++	case 0x13:
++	case 0x1c:
++		return 3000000;
++	case 0x12:
++	case 0x18:
++		return 1500000;
++	default:
++		return 500000;
++	}
++}
++
++static int pd2502_set_limit(struct mt6379_charger *chg, int ua)
++{
++	int actual, ret;
++
++	ret = mt6379_set_aicr_ua(chg, ua);
++	if (!ret)
++		ret = mt6379_get_aicr_ua(chg, &actual);
++	if (ret || actual != ua) {
++		chg->input_ua = 0;
++		WRITE_ONCE(chg->health, POWER_SUPPLY_HEALTH_UNSPEC_FAILURE);
++		mt6379_charge_enable(chg, false);
++		return ret ?: -EIO;
++	}
++	chg->input_ua = ua;
++	return 0;
++}
++
++static void pd2502_cc_work(struct work_struct *work)
++{
++	struct mt6379_charger *chg = container_of(to_delayed_work(work),
++						 struct mt6379_charger, cc_work);
++	int ua = 500000, online, mv;
++	u8 regs[4];
++
++	if (READ_ONCE(chg->health) == POWER_SUPPLY_HEALTH_GOOD &&
++	    !mt6379_get_online(chg, &online) && online &&
++	    !regmap_bulk_read(chg->regmap, 0x41a, regs, sizeof(regs)))
++		ua = pd2502_source_limit(regs[0], regs[3]);
++
++	/* Require stable advertisement and 5 V before increasing the limit. */
++	if (ua != chg->candidate_ua) {
++		chg->candidate_ua = ua;
++		chg->stable_at = jiffies + msecs_to_jiffies(500);
++	}
++	if (ua > chg->input_ua && chg->input_ua) {
++		if (time_before(jiffies, chg->stable_at))
++			goto rearm;
++		if (mt6379_adc_read(chg, MT6379_ADC_CHGVIN, &mv) ||
++		    mv < 4750 || mv > 5250 ||
++		    regmap_bulk_read(chg->regmap, 0x41a, regs, sizeof(regs)) ||
++		    pd2502_source_limit(regs[0], regs[3]) != ua ||
++		    READ_ONCE(chg->health) != POWER_SUPPLY_HEALTH_GOOD) {
++			chg->candidate_ua = 0;
++			ua = 500000;
++		}
++	}
++	if (chg->input_ua != ua) {
++		if (pd2502_set_limit(chg, ua))
++			dev_err_ratelimited(chg->dev, "Input limit verification failed\n");
++		power_supply_changed(chg->usb_psy);
++	}
++rearm:
++	queue_delayed_work(system_highpri_wq, &chg->cc_work,
++			   msecs_to_jiffies(chg->input_ua == 500000 ? 250 : 12));
++}
++
++static void pd2502_stop_cc(struct mt6379_charger *chg)
++{
++	if (!chg->cc_control)
++		return;
++	cancel_delayed_work_sync(&chg->cc_work);
++	chg->candidate_ua = 0;
++	pd2502_set_limit(chg, 500000);
++}
++
+ static void mt6379_charger_poll_work(struct work_struct *work)
+ {
+ 	struct mt6379_charger *chg = container_of(work, struct mt6379_charger,
+@@ -903,7 +993,14 @@
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Cannot configure input path\n");
+ 
+-	ret = mt6379_set_aicr_ua(chg, aicr_ua);
++	chg->cc_control = of_machine_is_compatible("vivo,pd2502") &&
++			  chg->cell_therm && aicr_ua == 1500000;
++	if (chg->cc_control) {
++		INIT_DELAYED_WORK(&chg->cc_work, pd2502_cc_work);
++		ret = pd2502_set_limit(chg, 500000);
++	} else {
++		ret = mt6379_set_aicr_ua(chg, aicr_ua);
++	}
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Cannot set input current limit\n");
+ 
+@@ -929,6 +1026,8 @@
+ 
+ 	platform_set_drvdata(pdev, chg);
+ 	mt6379_guard_charge(chg, true);
++	if (chg->cc_control)
++		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
+ 
+ 	mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat);
+ 	mt6379_adc_read(chg, MT6379_ADC_IBAT, &ibat);
+@@ -957,6 +1056,7 @@
+ 	int ret;
+ 
+ 	cancel_delayed_work_sync(&chg->poll_work);
++	pd2502_stop_cc(chg);
+ 	ret = mt6379_charge_enable(chg, false);
+ 	if (ret) {
+ 		WRITE_ONCE(chg->health, POWER_SUPPLY_HEALTH_UNSPEC_FAILURE);
+@@ -970,6 +1070,8 @@
+ 	struct mt6379_charger *chg = dev_get_drvdata(dev);
+ 
+ 	mt6379_guard_charge(chg, true);
++	if (chg->cc_control)
++		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
+ 	schedule_delayed_work(&chg->poll_work, 0);
+ 	power_supply_changed(chg->bat_psy);
+ 	return 0;
+@@ -983,6 +1085,7 @@
+ 	struct mt6379_charger *chg = platform_get_drvdata(pdev);
+ 
+ 	cancel_delayed_work_sync(&chg->poll_work);
++	pd2502_stop_cc(chg);
+ 	if (mt6379_charge_enable(chg, false))
+ 		dev_err(chg->dev, "Cannot verify charging stopped at shutdown\n");
+ }

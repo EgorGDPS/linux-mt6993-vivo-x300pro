@@ -66,6 +66,9 @@
 #define GOODIX_THP_MUTUAL_SUBHDR_LEN		4
 #define GOODIX_THP_NOISE_FLOOR			10
 #define GOODIX_THP_PEAK_MIN			70
+#define GOODIX_THP_HOLD_MIN			50
+#define GOODIX_THP_HOLD_RADIUS			70 /* one PD2502 electrode pitch */
+#define GOODIX_THP_JITTER			9  /* half a millimetre */
 #define GOODIX_THP_POS4_MIN			45
 #define GOODIX_THP_NBR_GE20_MIN			2
 #define GOODIX_THP_EDGE_INSET_FP		77 /* ~0.30 channel * 256 */
@@ -567,19 +570,34 @@ static int goodix_berlin_scale_coord(s64 sum, s64 wsum, int ch_count, u32 max_co
 {
 	s64 pos_fp = div64_s64(sum * 256, wsum);
 	s64 lo = GOODIX_THP_EDGE_INSET_FP;
-	s64 span = (s64)(ch_count - 1) * 256 - 2 * lo;
-	s64 val;
+	s64 last = (s64)(ch_count - 1) * 256;
+	s64 span = (s64)ch_count * 256;
+	s64 dist;
 
-	if (span <= 0 || max_coord == 0)
+	if (ch_count < 2 || !max_coord)
 		return 0;
 
-	val = div64_s64((pos_fp - lo) * max_coord + span / 2, span);
-	return clamp_t(s64, val, 0, max_coord);
+	/*
+	 * The PD2502 has 18 x 40 electrodes at a uniform 70-pixel pitch.
+	 * Treat each electrode as the centre of a cell. Only the outer
+	 * interval needs compensation for a truncated centroid at the rim.
+	 */
+	dist = pos_fp < last - pos_fp ? pos_fp : last - pos_fp;
+	if (dist < 256) {
+		s64 edge = div64_s64((dist - lo) * 384, 256 - lo);
+
+		edge = clamp_t(s64, edge, 0, 384);
+		pos_fp = pos_fp <= last / 2 ? edge : span - edge;
+	} else {
+		pos_fp += 128;
+	}
+
+	return div64_s64(pos_fp * max_coord + span / 2, span);
 }
 
 static int goodix_berlin_thp_find_peaks(const s16 *cells, int drv, int sen,
 					const struct touchscreen_properties *props,
-					struct input_mt_pos *pos, u8 *major)
+					struct input_mt_pos *pos, u8 *major, bool *weak)
 {
 	struct thp_peak {
 		int r;
@@ -597,7 +615,7 @@ static int goodix_berlin_thp_find_peaks(const s16 *cells, int drv, int sen,
 			bool is_peak = true;
 			int dr, dc;
 
-			if (v < GOODIX_THP_PEAK_MIN)
+			if (v < GOODIX_THP_HOLD_MIN)
 				continue;
 
 			for (dr = -1; dr <= 1 && is_peak; dr++) {
@@ -644,6 +662,38 @@ static int goodix_berlin_thp_find_peaks(const s16 *cells, int drv, int sen,
 		}
 	}
 
+	/* Ignore a second maximum on the same broad finger pad only when
+	 * the valley between the two peaks is shallow. Keep split touches.
+	 */
+	for (i = 0; i < n_peaks; ) {
+		int j;
+
+		for (j = 0; j < n_peaks; j++) {
+			int mid_r, mid_c;
+
+			if (peaks[j].val < peaks[i].val ||
+			    (peaks[j].val == peaks[i].val && j >= i) ||
+			    abs(peaks[i].r - peaks[j].r) > 2 ||
+			    abs(peaks[i].c - peaks[j].c) > 2)
+				continue;
+			/*
+			 * Peaks are two cells apart on at least one axis.
+			 * If the other midpoint is half a cell, average both
+			 * neighbours so mirroring cannot change the decision.
+			 */
+			mid_r = peaks[i].r + peaks[j].r;
+			mid_c = peaks[i].c + peaks[j].c;
+			if (2 * (cells[(mid_r / 2) * sen + mid_c / 2] +
+				 cells[((mid_r + 1) / 2) * sen + (mid_c + 1) / 2]) >=
+			    3 * peaks[i].val)
+				break;
+		}
+		if (j < n_peaks)
+			peaks[i] = peaks[--n_peaks];
+		else
+			i++;
+	}
+
 	for (i = 0; i < n_peaks; i++) {
 		s64 wsum = 0, rsum = 0, csum = 0;
 		int dr, dc;
@@ -679,6 +729,7 @@ static int goodix_berlin_thp_find_peaks(const s16 *cells, int drv, int sen,
 			pos[i].y = goodix_berlin_scale_coord(peaks[i].c, 1, sen,
 							     props->max_y);
 		}
+		weak[i] = peaks[i].val < GOODIX_THP_PEAK_MIN;
 		major[i] = clamp_t(int, peaks[i].val / 8, 10, 255);
 	}
 
@@ -689,6 +740,7 @@ static void goodix_berlin_thp_handler(struct goodix_berlin_core *cd)
 {
 	struct input_mt_pos pos[GOODIX_BERLIN_MAX_TOUCH];
 	u8 major[GOODIX_BERLIN_MAX_TOUCH];
+	bool weak[GOODIX_BERLIN_MAX_TOUCH];
 	int slots[GOODIX_BERLIN_MAX_TOUCH];
 	int n_cells = cd->drv_num * cd->sen_num;
 	size_t head_off = cd->frame_data_head_len + GOODIX_THP_MUTUAL_SUBHDR_LEN;
@@ -711,7 +763,7 @@ static void goodix_berlin_thp_handler(struct goodix_berlin_core *cd)
 
 	n_pts = goodix_berlin_thp_find_peaks(cd->thp_cells, cd->drv_num,
 					     cd->sen_num, &cd->props,
-					     pos, major);
+					     pos, major, weak);
 
 	error = input_mt_assign_slots(cd->input_dev, slots, pos, n_pts,
 				      GOODIX_THP_SLOT_DMAX);
@@ -722,6 +774,28 @@ static void goodix_berlin_thp_handler(struct goodix_berlin_core *cd)
 	}
 
 	for (i = 0; i < n_pts; i++) {
+		struct input_mt_slot *slot;
+		int dx, dy, dist;
+
+		if (slots[i] < 0)
+			continue;
+		slot = &cd->input_dev->mt->slots[slots[i]];
+		if (input_mt_is_active(slot)) {
+			dx = pos[i].x - input_mt_get_value(slot, ABS_MT_POSITION_X);
+			dy = pos[i].y - input_mt_get_value(slot, ABS_MT_POSITION_Y);
+			dist = dx * dx + dy * dy;
+
+			/* Weak signals can sustain a nearby contact, never start one. */
+			if (weak[i] && dist > GOODIX_THP_HOLD_RADIUS * GOODIX_THP_HOLD_RADIUS)
+				continue;
+			if (dist < GOODIX_THP_JITTER * GOODIX_THP_JITTER) {
+				pos[i].x -= dx;
+				pos[i].y -= dy;
+			}
+		} else if (weak[i]) {
+			continue;
+		}
+
 		input_mt_slot(cd->input_dev, slots[i]);
 		input_mt_report_slot_state(cd->input_dev, MT_TOOL_FINGER, true);
 		touchscreen_report_pos(cd->input_dev, &cd->props,

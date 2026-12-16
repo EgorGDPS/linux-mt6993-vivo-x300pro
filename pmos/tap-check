@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+"""Compare simultaneous and rapid taps with a neutral moving test pattern."""
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+
+
+def activate(app):
+    if app.get_active_window():
+        app.get_active_window().present()
+        return
+    win = Gtk.ApplicationWindow(application=app, title="Tap Check")
+    win.set_default_size(360, 500)
+    css = Gtk.CssProvider()
+    css.load_from_data(b".field {background:#262626;} .stripe {background:#dadada;} .pad {background:#494949;color:white;font-size:32px;font-weight:bold;border-radius:16px;}")
+    Gtk.StyleContext.add_provider_for_display(win.get_display(), css, 600)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    for side in ("top", "bottom", "start", "end"):
+        getattr(box, "set_margin_" + side)(12)
+    win.set_child(box)
+    field = Gtk.Fixed(height_request=64, overflow=Gtk.Overflow.HIDDEN)
+    field.add_css_class("field")
+    bar = Gtk.Box(width_request=40, height_request=64)
+    bar.add_css_class("stripe")
+    field.put(bar, 0, 0)
+    box.append(field)
+    summary = Gtk.Label(wrap=True)
+    box.append(summary)
+    pads = Gtk.Box(spacing=10, homogeneous=True, vexpand=True)
+    box.append(pads)
+    labels = [Gtk.Label(), Gtk.Label()]
+    counts = [0, 0]
+    active = set()
+
+    def show():
+        summary.set_text(f"{sum(counts)} taps   ·   {len(active)} held")
+        for i, label in enumerate(labels):
+            label.set_text(f"{'AB'[i]}   {counts[i]}")
+
+    def pressed(gesture, n, x, y, index):
+        active.add(index)
+        counts[index] += 1
+        show()
+
+    def ended(gesture, sequence, index):
+        active.discard(index)
+        show()
+
+    for i, label in enumerate(labels):
+        label.add_css_class("pad")
+        label.set_hexpand(True)
+        controller = Gtk.GestureClick()
+        controller.connect("pressed", pressed, i)
+        controller.connect("end", ended, i)
+        controller.connect("cancel", ended, i)
+        label.add_controller(controller)
+        pads.append(label)
+
+    def reset(*_):
+        counts[:] = [0, 0]
+        active.clear()
+        show()
+
+    controls = Gtk.Box(spacing=10, homogeneous=True)
+    motion = Gtk.ToggleButton(label="Motion", active=True)
+    clear = Gtk.Button(label="Reset")
+    clear.connect("clicked", reset)
+    controls.append(motion)
+    controls.append(clear)
+    box.append(controls)
+
+    def animate(widget, clock):
+        if motion.get_active():
+            progress = abs((clock.get_frame_time() % 2000000) / 1000000 - 1)
+            field.move(bar, max(0, field.get_width() - 40) * progress, 0)
+        return True
+
+    def toggle(button):
+        nonlocal tick
+        if button.get_active():
+            tick = field.add_tick_callback(animate)
+        else:
+            field.remove_tick_callback(tick)
+
+    tick = field.add_tick_callback(animate)
+    motion.connect("toggled", toggle)
+    show()
+    win.present()
+
+
+app = Gtk.Application(application_id="io.github.EgorGDPS.TapCheck")
+app.connect("activate", activate)
+app.run()

@@ -1,0 +1,19 @@
+--- a/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
+@@ -2726,8 +2726,15 @@
+ 		prBusInfo->setupMcuEmiAddr(prAdapter);
+ 	{
+ 		extern int pd2502_verify_emi(void __iomem *);
+-		if (pd2502_verify_emi(prChipInfo->CSRBaseAddress))
++		if (pd2502_verify_emi(prChipInfo->CSRBaseAddress)) {
++			/* Timers and queues are live. Use the guarded PCI
++			 * teardown before returning INIT_HIFINFO_FAIL.
++			 */
++			BUILD_BUG_ON(!CFG_MTK_WIFI_WFDMA_WB);
++			BUILD_BUG_ON(CFG_SUPPORT_HIF_RX_NAPI || CFG_SUPPORT_HIF_TX_NAPI);
++			halHifSwInfoUnInit(prAdapter->prGlueInfo);
+ 			return false;
++		}
+ 	}
+ 
+ 	if (prSwWfdmaInfo->rOps.init)

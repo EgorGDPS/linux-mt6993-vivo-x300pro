@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Print the MT6653 module argument for the current PD2502 boot only."""
+import mmap
+import os
+import re
+import struct
+from pathlib import Path
+
+# The two known 16 GiB PD2502 layouts use the same LK log store.
+LOG_START = 0x47ff70000
+LOG_SIZE = 0x80000
+REGIONS = {
+    b"consys_wifi_emi": (0, 0xc00000),
+    b"consys_emi": (0xc00000, 0xa00000),
+    b"shared-dma-pool_wifi-misc-reserve-memory_dma": (0x1600000, 0x100000),
+    b"shared-dma-pool_wifi-reserve-memory_dma": (0x1700000, 0x1900000),
+}
+
+
+def layout(data):
+    if not data.startswith(b"PL_L"):
+        raise ValueError("unrecognized LK log")
+    found = {}
+    scp = set()
+    for a, n, name in re.findall(
+        rb"mblock-R\[\d+\]\.start: (0x[0-9a-f]+), size: (0x[0-9a-f]+) map:0 name:([\w-]+)",
+        data,
+    ):
+        if name == b"reserve-memory-scp_share":
+            scp.add((int(a, 16), int(n, 16)))
+        if name in REGIONS:
+            found.setdefault(name, set()).add((int(a, 16), int(n, 16)))
+    for base in (0xe9000000, 0xea000000):
+        expected = {name: {(base + offset, length)}
+                    for name, (offset, length) in REGIONS.items()}
+        if found == expected and len(scp) == 1 and next(iter(scp))[0] >= base + 0x3000000:
+            return base
+    raise ValueError("missing, mixed or unsupported Wi-Fi reservations")
+
+
+def check_ram(ram, pool, base=None):
+    # Accept the larger window only when it exactly matches this boot.
+    window = (0xeb800000, 0x800000)
+    if pool != struct.pack(">QQ", *window):
+        if base not in (0xe9000000, 0xea000000):
+            raise ValueError("unverified DMA pool")
+        window = (base + 0x1700000, 0x1900000)
+        if pool != struct.pack(">QQ", *window):
+            raise ValueError("unexpected DMA pool")
+    if len(ram) % 16 or not ram:
+        raise ValueError("invalid memory map")
+    windows = 0
+    for start, size in struct.iter_unpack(">QQ", ram):
+        end = start + size
+        if not size or end > 1 << 64:
+            raise ValueError("invalid memory range")
+        if start < LOG_START + LOG_SIZE and end > LOG_START:
+            raise ValueError("LK log overlaps Linux memory")
+        if start < 0xed000000 and end > 0xe9000000:
+            if (start, size) != window:
+                raise ValueError("Wi-Fi reservations overlap Linux memory")
+            windows += 1
+    if windows != 1:
+        raise ValueError("missing or duplicate DMA window")
+
+
+def current():
+    dt = Path("/proc/device-tree")
+    if b"vivo,pd2502" not in (dt / "compatible").read_bytes().split(b"\0"):
+        raise ValueError("unsupported board")
+    nodes = list(dt.glob("memory@*"))
+    if len(nodes) != 1 or nodes[0].name != "memory@80000000":
+        raise ValueError("unexpected memory nodes")
+    pool = dt / "reserved-memory/wifi@eb800000"
+    if (pool / "compatible").read_bytes() != b"restricted-dma-pool\0":
+        raise ValueError("unrestricted Wi-Fi pool")
+
+    fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+    try:
+        with mmap.mmap(fd, LOG_SIZE, flags=mmap.MAP_SHARED,
+                       prot=mmap.PROT_READ, offset=LOG_START) as log:
+            base = layout(log[:])
+    finally:
+        os.close(fd)
+    check_ram((nodes[0] / "reg").read_bytes(), (pool / "reg").read_bytes(), base)
+    return base
+
+
+if __name__ == "__main__":
+    try:
+        print(f"mt6653_emi={current():#x}")
+    except (ValueError, OSError) as exc:
+        raise SystemExit(f"Cannot confirm Wi-Fi memory reservations ({exc})")

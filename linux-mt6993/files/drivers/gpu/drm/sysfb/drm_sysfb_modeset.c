@@ -378,7 +378,8 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
 			uintptr_t start = (uintptr_t)shadow_plane_state->data[0].vaddr +
 					  (size_t)damage.y1 * fb->pitches[0];
 			uintptr_t end = (uintptr_t)shadow_plane_state->data[0].vaddr +
-					(size_t)damage.y2 * fb->pitches[0];
+					(size_t)(damage.y2 - 1) * fb->pitches[0] +
+					drm_format_info_min_pitch(fb->format, 0, damage.x2);
 			uintptr_t p;
 
 			start = round_down(start, line);
