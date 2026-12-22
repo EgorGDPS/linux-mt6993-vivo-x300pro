@@ -1,37 +1,5 @@
-diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
-index e4fd45724..6bccf5e7a 100644
---- a/drivers/mfd/Kconfig
-+++ b/drivers/mfd/Kconfig
-@@ -1484,6 +1484,15 @@ config MFD_SIMPLE_MFD_I2C
- 	  sub-devices represented by child nodes in Device Tree will be
- 	  subsequently registered.
- 
-+config MFD_MTK_SPMI_PMIC
-+	tristate "MediaTek SPMI PMIC generic core support"
-+	depends on SPMI && OF
-+	select REGMAP_SPMI
-+	help
-+	  Say yes here to support MediaTek SPMI PMICs such as MT6379 and
-+	  MT6661 via a shared 16-bit extended SPMI regmap and child OF device
-+	  population.
-+
- config MFD_SL28CPLD
- 	tristate "Kontron sl28cpld Board Management Controller"
- 	depends on I2C
-diff --git a/drivers/mfd/Makefile b/drivers/mfd/Makefile
-index 72d3944b0..1412dcd80 100644
---- a/drivers/mfd/Makefile
-+++ b/drivers/mfd/Makefile
-@@ -285,6 +285,7 @@ obj-$(CONFIG_MFD_QCOM_PM8008)	+= qcom-pm8008.o
- 
- obj-$(CONFIG_SGI_MFD_IOC3)	+= ioc3.o
- obj-$(CONFIG_MFD_SIMPLE_MFD_I2C)	+= simple-mfd-i2c.o
-+obj-$(CONFIG_MFD_MTK_SPMI_PMIC)	+= mtk-spmi-pmic.o
- obj-$(CONFIG_MFD_SMPRO)		+= smpro-core.o
- 
- obj-$(CONFIG_MFD_INTEL_M10_BMC_CORE)   += intel-m10-bmc-core.o
 diff --git a/drivers/spmi/spmi-mtk-pmif.c b/drivers/spmi/spmi-mtk-pmif.c
-index 1048420b5..22c8c889c 100644
+index 1048420b5afb608dec709b768143af9122824482..22c8c889c3c5f67d4b35d4d3a0eebfd5ea45b3f2 100644
 --- a/drivers/spmi/spmi-mtk-pmif.c
 +++ b/drivers/spmi/spmi-mtk-pmif.c
 @@ -644,6 +644,14 @@ static const struct pmif_data mt8196_pmif_arb = {

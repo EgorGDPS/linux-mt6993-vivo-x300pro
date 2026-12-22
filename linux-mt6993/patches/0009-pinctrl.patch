@@ -1,5 +1,5 @@
 diff --git a/drivers/pinctrl/mediatek/Kconfig b/drivers/pinctrl/mediatek/Kconfig
-index d05f8a220..5c0705e1a 100644
+index 30ef3dc5dfb144a7ba129e4540987d919e9b65e2..dfa74ca1713d197aa730a7b0a009fa8ce30fc52d 100644
 --- a/drivers/pinctrl/mediatek/Kconfig
 +++ b/drivers/pinctrl/mediatek/Kconfig
 @@ -302,6 +302,16 @@ config PINCTRL_MT8196
@@ -20,7 +20,7 @@ index d05f8a220..5c0705e1a 100644
  	tristate "MediaTek MT8365 pin control"
  	depends on OF
 diff --git a/drivers/pinctrl/mediatek/Makefile b/drivers/pinctrl/mediatek/Makefile
-index 13972c3a1..36619d2d8 100644
+index 6ee3833dc6e200fde56715d8c2129ab1e39be473..88919a4b10196086279c3374b0820e4c6b04967a 100644
 --- a/drivers/pinctrl/mediatek/Makefile
 +++ b/drivers/pinctrl/mediatek/Makefile
 @@ -40,6 +40,7 @@ obj-$(CONFIG_PINCTRL_MT8189)            += pinctrl-mt8189.o

@@ -1,0 +1,36 @@
+diff --git a/drivers/of/of_reserved_mem.c b/drivers/of/of_reserved_mem.c
+index 8c9d6395d6a390fcc5d8257d2b57f9af04dc9ab7..d20b576a2149990753afa47d8072b254c145b8c5 100644
+--- a/drivers/of/of_reserved_mem.c
++++ b/drivers/of/of_reserved_mem.c
+@@ -11,6 +11,9 @@
+ 
+ #define pr_fmt(fmt)	"OF: reserved mem: " fmt
+ 
++#ifdef CONFIG_ARM64
++#include <asm/virt.h>
++#endif
+ #include <linux/err.h>
+ #include <linux/ioport.h>
+ #include <linux/libfdt.h>
+@@ -164,6 +167,10 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
+ 		return err;
+ 
+ 	of_flat_dt_read_addr_size(prop, 0, &b, &s);
++#ifdef CONFIG_ARM64
++	if (is_hyp_mode_available() && b == 0xeb800000ULL && s == 0x00800000ULL)
++		b = 0xe7800000ULL;
++#endif
+ 	base = b;
+ 	size = s;
+ 
+@@ -303,6 +310,10 @@ void __init fdt_scan_reserved_mem_late(void)
+ 			continue;
+ 
+ 		of_flat_dt_read_addr_size(prop, 0, &b, &s);
++#ifdef CONFIG_ARM64
++		if (is_hyp_mode_available() && b == 0xeb800000ULL && s == 0x00800000ULL)
++			b = 0xe7800000ULL;
++#endif
+ 		base = b;
+ 		size = s;
+ 

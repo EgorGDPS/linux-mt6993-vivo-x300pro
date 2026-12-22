@@ -1,0 +1,471 @@
+diff --git a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
+index 1417ffc22b3e0e61bf06e9d1a00dd845849dbea0..d7db9db2855415c9eff457cb23d0ee178efc6be4 100644
+--- a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
++++ b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2025, Collabora Ltd.
+  */
+ 
++#include <asm/virt.h>
+ #include <linux/completion.h>
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+@@ -39,6 +40,17 @@
+ #define   GHPM_STATE_M		GENMASK(7, 0)
+ #define   GHPM_PWR_STATE_M	BIT(16)
+ 
++#define CKSYS_CLK_CFG_UPDATE		0x004
++#define   CKSYS_CLK_CFG_UPDATE_MFG_EB	BIT(25)
++#define CKSYS_CLK_CFG_6_SET		0x074
++#define CKSYS_CLK_CFG_6_CLR		0x078
++#define   CLK_CFG_6_MFG_REF_PDN		BIT(7)
++#define   CLK_CFG_6_MFG_EB_MUX_MASK	GENMASK(11, 8)
++#define   CLK_CFG_6_MFG_EB_MUX_ON	(0x3 << 8)
++#define   CLK_CFG_6_MFG_EB_PDN		BIT(15)
++#define CKSYS_CK_STA_REG		0x330
++#define   CKSYS_CK_STA_MFG_EB		BIT(6)
++
+ #define GF_REG_MAGIC			0x0000
+ #define GF_REG_GPU_OPP_IDX		0x0004
+ #define GF_REG_STK_OPP_IDX		0x0008
+@@ -262,11 +274,14 @@ struct mtk_mfg {
+ 	struct clk_hw clk_stack_hw;
+ 	struct regulator_bulk_data *gpu_regs;
+ 	void __iomem *rpc;
++	void __iomem *ghpm;
++	void __iomem *ghpm_en_addr;
+ 	void __iomem *gpr;
++	void __iomem *spm_mfg0;
++	void __iomem *cksys;
+ 	void __iomem *shared_mem;
+ 	phys_addr_t shared_mem_phys;
+ 	unsigned int shared_mem_size;
+-	u16 ghpm_en_reg;
+ 	u32 ipi_magic;
+ 	unsigned short num_gpu_opps;
+ 	unsigned short num_stack_opps;
+@@ -284,6 +299,8 @@ struct mtk_mfg_variant {
+ 	unsigned int num_regulators;
+ 	/** @turbo_below: opp indices below this value are considered turbo */
+ 	unsigned int turbo_below;
++	u32 opp_table_gpu_ofs;
++	u32 opp_table_stk_ofs;
+ 	int (*init)(struct mtk_mfg *mfg);
+ };
+ 
+@@ -299,7 +316,43 @@ static inline void mtk_mfg_update_reg_bits(void __iomem *addr, u32 mask, u32 val
+ 
+ static inline bool mtk_mfg_is_powered_on(struct mtk_mfg *mfg)
+ {
+-	return (readl(mfg->rpc + RPC_PWR_CON) & PWR_ACK_M) == PWR_ACK_M;
++	void __iomem *reg = mfg->spm_mfg0 ? mfg->spm_mfg0 : mfg->rpc + RPC_PWR_CON;
++
++	return (readl(reg) & PWR_ACK_M) == PWR_ACK_M;
++}
++
++static int mtk_mfg_mt6993_set_eb_clk(struct mtk_mfg *mfg, bool enable)
++{
++	struct device *dev = &mfg->pdev->dev;
++	u32 val;
++	int ret;
++
++	if (!mfg->cksys)
++		return 0;
++
++	if (enable) {
++		writel(CLK_CFG_6_MFG_REF_PDN, mfg->cksys + CKSYS_CLK_CFG_6_CLR);
++		writel(CLK_CFG_6_MFG_EB_PDN, mfg->cksys + CKSYS_CLK_CFG_6_CLR);
++		writel(CLK_CFG_6_MFG_EB_MUX_MASK, mfg->cksys + CKSYS_CLK_CFG_6_CLR);
++		writel(CLK_CFG_6_MFG_EB_MUX_ON, mfg->cksys + CKSYS_CLK_CFG_6_SET);
++	} else {
++		writel(CLK_CFG_6_MFG_EB_MUX_MASK, mfg->cksys + CKSYS_CLK_CFG_6_CLR);
++	}
++
++	writel(CKSYS_CLK_CFG_UPDATE_MFG_EB, mfg->cksys + CKSYS_CLK_CFG_UPDATE);
++	ret = readl_poll_timeout(mfg->cksys + CKSYS_CK_STA_REG, val,
++				 !(val & CKSYS_CK_STA_MFG_EB),
++				 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
++	if (ret) {
++		dev_err(dev, "Timed out waiting for MFG_EB clock %s, ck_sta=0x%08X\n",
++			enable ? "on" : "off", val);
++		return ret;
++	}
++
++	if (!enable)
++		writel(CLK_CFG_6_MFG_EB_PDN, mfg->cksys + CKSYS_CLK_CFG_6_SET);
++
++	return 0;
+ }
+ 
+ static unsigned long mtk_mfg_recalc_rate_gpu(struct clk_hw *hw,
+@@ -353,7 +406,11 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
+ 	if (mtk_mfg_is_powered_on(mfg))
+ 		return 0;
+ 
+-	ret = readl_poll_timeout(mfg->rpc + RPC_GHPM_RO0_CON, val,
++	ret = mtk_mfg_mt6993_set_eb_clk(mfg, true);
++	if (ret)
++		return ret;
++
++	ret = readl_poll_timeout(mfg->ghpm + RPC_GHPM_RO0_CON, val,
+ 				 !(val & (GHPM_PWR_STATE_M | GHPM_STATE_M)),
+ 				 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
+ 	if (ret) {
+@@ -361,19 +418,27 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
+ 		return ret;
+ 	}
+ 
+-	mtk_mfg_update_reg_bits(mfg->rpc + mfg->ghpm_en_reg, GHPM_ENABLE_M,
++	mtk_mfg_update_reg_bits(mfg->ghpm_en_addr, GHPM_ENABLE_M,
+ 				GHPM_ENABLE_M);
+ 
+-	mtk_mfg_update_reg_bits(mfg->rpc + RPC_GHPM_CFG0_CON, GHPM_ON_SEQ_M, 0);
+-	mtk_mfg_update_reg_bits(mfg->rpc + RPC_GHPM_CFG0_CON, GHPM_ON_SEQ_M,
++	mtk_mfg_update_reg_bits(mfg->ghpm + RPC_GHPM_CFG0_CON, GHPM_ON_SEQ_M, 0);
++	mtk_mfg_update_reg_bits(mfg->ghpm + RPC_GHPM_CFG0_CON, GHPM_ON_SEQ_M,
+ 				GHPM_ON_SEQ_M);
+ 
+-	mtk_mfg_update_reg_bits(mfg->rpc + mfg->ghpm_en_reg, GHPM_ENABLE_M, 0);
+-
++	/* MT6993 GHPM leaves GHPM_ENABLE_M latched high; only MT8196 clears it. */
++	if (!mfg->spm_mfg0)
++		mtk_mfg_update_reg_bits(mfg->ghpm_en_addr, GHPM_ENABLE_M, 0);
+ 
+-	ret = readl_poll_timeout(mfg->rpc + RPC_PWR_CON, val,
+-				 (val & PWR_ACK_M) == PWR_ACK_M,
+-				 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
++	if (mfg->spm_mfg0)
++		ret = readl_poll_timeout(mfg->ghpm + RPC_GHPM_RO0_CON, val,
++					 (val & (GHPM_PWR_STATE_M | GHPM_STATE_M)) ==
++					 GHPM_PWR_STATE_M &&
++					 mtk_mfg_is_powered_on(mfg),
++					 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
++	else
++		ret = readl_poll_timeout(mfg->rpc + RPC_PWR_CON, val,
++					 (val & PWR_ACK_M) == PWR_ACK_M,
++					 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
+ 	if (ret) {
+ 		dev_err(dev, "timed out waiting for EB power ack, val = 0x%X\n",
+ 			val);
+@@ -408,16 +473,23 @@ static int mtk_mfg_eb_off(struct mtk_mfg *mfg)
+ 		return ret;
+ 	}
+ 
+-	ret = readl_poll_timeout(mfg->rpc + RPC_PWR_CON, val,
+-				 !(val & PWR_ACK_M), GPUEB_POLL_US,
+-				 GPUEB_TIMEOUT_US);
++	if (mfg->spm_mfg0)
++		ret = readl_poll_timeout(mfg->ghpm + RPC_GHPM_RO0_CON, val,
++					 !(val & (GHPM_PWR_STATE_M | GHPM_STATE_M)) &&
++					 !mtk_mfg_is_powered_on(mfg),
++					 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
++	else
++		ret = readl_poll_timeout(mfg->rpc + RPC_PWR_CON, val,
++					 !(val & PWR_ACK_M), GPUEB_POLL_US,
++					 GPUEB_TIMEOUT_US);
+ 
+ 	if (ret) {
+-		dev_err(dev, "Timed out waiting for EB to power off, val=0x%08X\n", val);
++		dev_err(dev, "Timed out waiting for EB to power off, val=0x%08X spm=0x%08X\n",
++			val, mfg->spm_mfg0 ? readl(mfg->spm_mfg0) : 0);
+ 		return ret;
+ 	}
+ 
+-	return 0;
++	return mtk_mfg_mt6993_set_eb_clk(mfg, false);
+ }
+ 
+ /**
+@@ -459,31 +531,81 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
+ 	return 0;
+ }
+ 
+-static int mtk_mfg_init_shared_mem(struct mtk_mfg *mfg)
++static int mtk_mfg_try_shared_mem(struct mtk_mfg *mfg, phys_addr_t phys, void __iomem *virt)
+ {
+-	struct device *dev = &mfg->pdev->dev;
+ 	struct mtk_mfg_ipi_msg msg = {};
+ 	int ret;
+ 
+-	dev_dbg(dev, "clearing GPUEB shared memory, 0x%X bytes\n", mfg->shared_mem_size);
+-	memset_io(mfg->shared_mem, 0, mfg->shared_mem_size);
++	memset_io(virt, 0, mfg->shared_mem_size);
+ 
+ 	msg.cmd = CMD_INIT_SHARED_MEM;
+-	msg.u.shared_mem.base = mfg->shared_mem_phys;
++	msg.u.shared_mem.base = phys;
+ 	msg.u.shared_mem.size = mfg->shared_mem_size;
+ 
+ 	ret = mtk_mfg_send_ipi(mfg, &msg);
+ 	if (ret)
+ 		return ret;
+ 
+-	if (readl(mfg->shared_mem + GF_REG_MAGIC) != GPUEB_MEM_MAGIC) {
+-		dev_err(dev, "EB did not initialise shared memory correctly\n");
++	if (readl(virt + GF_REG_MAGIC) != GPUEB_MEM_MAGIC)
+ 		return -EIO;
+-	}
+ 
+ 	return 0;
+ }
+ 
++static int mtk_mfg_init_shared_mem(struct mtk_mfg *mfg)
++{
++	struct device *dev = &mfg->pdev->dev;
++	const bool is_el2 = is_hyp_mode_available();
++	const phys_addr_t el2_phys = 0xf6880000; /* me_GPUEB_SHARED in EL2 (GenieZone disabled) */
++	const phys_addr_t el1_phys = mfg->shared_mem_phys; /* DT address (0xf3680000 in EL1) */
++	phys_addr_t order[2];
++	unsigned int i;
++
++	/* Prefer EL2 shared memory when booted in EL2, with auto-fallback to EL1 (and vice versa). */
++	if (is_el2) {
++		order[0] = el2_phys;
++		order[1] = el1_phys;
++	} else {
++		order[0] = el1_phys;
++		order[1] = el2_phys;
++	}
++
++	dev_dbg(dev, "clearing GPUEB shared memory, 0x%X bytes (booted at %s)\n",
++		mfg->shared_mem_size, is_el2 ? "EL2" : "EL1");
++
++	for (i = 0; i < ARRAY_SIZE(order); i++) {
++		phys_addr_t phys = order[i];
++		void __iomem *virt;
++		bool is_alt = (phys != mfg->shared_mem_phys);
++
++		if (i > 0 && phys == order[0])
++			continue;
++
++		virt = is_alt ? devm_ioremap(dev, phys, mfg->shared_mem_size) : mfg->shared_mem;
++		if (!virt)
++			continue;
++
++		if (!mtk_mfg_try_shared_mem(mfg, phys, virt)) {
++			if (is_alt) {
++				mfg->shared_mem = virt;
++				mfg->shared_mem_phys = phys;
++			}
++			dev_info(dev, "GPUEB shared memory initialized at %pa (%s mode%s)\n",
++				 &mfg->shared_mem_phys,
++				 (phys == el2_phys) ? "EL2" : "EL1",
++				 (i > 0) ? ", auto-fallback" : "");
++			return 0;
++		}
++
++		if (is_alt)
++			devm_iounmap(dev, virt);
++	}
++
++	dev_err(dev, "EB did not initialise shared memory correctly (magic=0x%08x at %pa)\n",
++		readl(mfg->shared_mem + GF_REG_MAGIC), &mfg->shared_mem_phys);
++	return -EIO;
++}
++
+ static int mtk_mfg_power_control(struct mtk_mfg *mfg, bool enabled)
+ {
+ 	struct mtk_mfg_ipi_msg msg = {};
+@@ -550,7 +672,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+ 	}
+ 
+ 	for (i = 0; i < mfg->num_gpu_opps; i++) {
+-		memcpy_fromio(&e, mfg->shared_mem + GF_REG_OPP_TABLE_GPU + i * sizeof(e),
++		memcpy_fromio(&e, mfg->shared_mem + mfg->variant->opp_table_gpu_ofs + i * sizeof(e),
+ 			      sizeof(e));
+ 		if (mem_is_zero(&e, sizeof(e))) {
+ 			dev_err(dev, "ran into an empty GPU OPP at index %u\n",
+@@ -565,7 +687,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+ 	}
+ 
+ 	for (i = 0; i < mfg->num_stack_opps; i++) {
+-		memcpy_fromio(&e, mfg->shared_mem + GF_REG_OPP_TABLE_STK + i * sizeof(e),
++		memcpy_fromio(&e, mfg->shared_mem + mfg->variant->opp_table_stk_ofs + i * sizeof(e),
+ 			      sizeof(e));
+ 		if (mem_is_zero(&e, sizeof(e))) {
+ 			dev_err(dev, "ran into an empty Stack OPP at index %u\n",
+@@ -579,6 +701,13 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+ 			mfg->stack_opps[i].turbo = true;
+ 	}
+ 
++	dev_info(dev, "GPUEB OPPs: gpu=%u (%lu..%lu Hz) stack=%u shader=0x%08x\n",
++		 mfg->num_gpu_opps,
++		 mfg->gpu_opps[mfg->num_gpu_opps - 1].freq,
++		 mfg->gpu_opps[0].freq,
++		 mfg->num_stack_opps,
++		 readl(mfg->shared_mem + GF_REG_SHADER_PRESENT));
++
+ 	return 0;
+ }
+ 
+@@ -605,25 +734,84 @@ static int mtk_mfg_mt8196_init(struct mtk_mfg *mfg)
+ 
+ 	clk_prepare_enable(mfg->clk_eb);
+ 
++	mfg->ghpm = mfg->rpc;
++
+ 	if (readl(e2_base) == MFG_MT8196_E2_ID)
+-		mfg->ghpm_en_reg = RPC_DUMMY_REG_2;
++		mfg->ghpm_en_addr = mfg->rpc + RPC_DUMMY_REG_2;
+ 	else
+-		mfg->ghpm_en_reg = RPC_GHPM_CFG0_CON;
++		mfg->ghpm_en_addr = mfg->ghpm + RPC_GHPM_CFG0_CON;
+ 
+ 	clk_disable_unprepare(mfg->clk_eb);
+ 
+ 	return 0;
+ }
+ 
++static void mtk_mfg_iounmap(void *data)
++{
++	iounmap((void __iomem *)data);
++}
++
++static int mtk_mfg_mt6993_init(struct mtk_mfg *mfg)
++{
++	struct device *dev = &mfg->pdev->dev;
++	struct device_node *cksys_np;
++	int ret;
++
++	mfg->ghpm = devm_platform_ioremap_resource_byname(mfg->pdev, "rpc-grst");
++	if (IS_ERR(mfg->ghpm))
++		return dev_err_probe(dev, PTR_ERR(mfg->ghpm),
++				     "Couldn't get rpc-grst registers\n");
++
++	mfg->spm_mfg0 = devm_platform_ioremap_resource_byname(mfg->pdev, "spm-mfg0");
++	if (IS_ERR(mfg->spm_mfg0))
++		return dev_err_probe(dev, PTR_ERR(mfg->spm_mfg0),
++				     "Couldn't get spm-mfg0 register\n");
++
++	cksys_np = of_parse_phandle(dev->of_node, "mediatek,cksys", 0);
++	if (!cksys_np)
++		return dev_err_probe(dev, -ENODEV,
++				     "Couldn't find mediatek,cksys phandle\n");
++
++	mfg->cksys = of_iomap(cksys_np, 0);
++	of_node_put(cksys_np);
++	if (!mfg->cksys)
++		return -ENOMEM;
++
++	ret = devm_add_action_or_reset(dev, mtk_mfg_iounmap, (void __force *)mfg->cksys);
++	if (ret)
++		return ret;
++
++	mfg->ghpm_en_addr = mfg->ghpm + RPC_GHPM_CFG0_CON;
++
++	return 0;
++}
++
++static const char *const mtk_mfg_mt6993_clk_names[] = {
++	"core",
++	"stack0",
++};
++
+ static const struct mtk_mfg_variant mtk_mfg_mt8196_variant = {
+ 	.clk_names = mtk_mfg_mt8196_clk_names,
+ 	.num_clks = ARRAY_SIZE(mtk_mfg_mt8196_clk_names),
+ 	.regulator_names = mtk_mfg_mt8196_regulators,
+ 	.num_regulators = ARRAY_SIZE(mtk_mfg_mt8196_regulators),
+ 	.turbo_below = 7,
++	.opp_table_gpu_ofs = GF_REG_OPP_TABLE_GPU,
++	.opp_table_stk_ofs = GF_REG_OPP_TABLE_STK,
+ 	.init = mtk_mfg_mt8196_init,
+ };
+ 
++static const struct mtk_mfg_variant mtk_mfg_mt6993_variant = {
++	.clk_names = mtk_mfg_mt6993_clk_names,
++	.num_clks = ARRAY_SIZE(mtk_mfg_mt6993_clk_names),
++	.num_regulators = 0,
++	.turbo_below = 7,
++	.opp_table_gpu_ofs = 0x047C,
++	.opp_table_stk_ofs = 0x0B0C,
++	.init = mtk_mfg_mt6993_init,
++};
++
+ static void mtk_mfg_mbox_rx_callback(struct mbox_client *cl, void *mssg)
+ {
+ 	struct mtk_mfg_mbox *mb = container_of(cl, struct mtk_mfg_mbox, cl);
+@@ -702,10 +890,12 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
+ 	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
+ 	int ret;
+ 
+-	ret = regulator_bulk_enable(mfg->variant->num_regulators,
+-				    mfg->gpu_regs);
+-	if (ret)
+-		return ret;
++	if (mfg->variant->num_regulators) {
++		ret = regulator_bulk_enable(mfg->variant->num_regulators,
++					    mfg->gpu_regs);
++		if (ret)
++			return ret;
++	}
+ 
+ 	ret = clk_prepare_enable(mfg->clk_eb);
+ 	if (ret)
+@@ -742,7 +932,9 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
+ err_disable_eb_clk:
+ 	clk_disable_unprepare(mfg->clk_eb);
+ err_disable_regulators:
+-	regulator_bulk_disable(mfg->variant->num_regulators, mfg->gpu_regs);
++	if (mfg->variant->num_regulators)
++		regulator_bulk_disable(mfg->variant->num_regulators,
++				       mfg->gpu_regs);
+ 
+ 	return ret;
+ }
+@@ -767,10 +959,14 @@ static int mtk_mfg_power_off(struct generic_pm_domain *pd)
+ 
+ 	clk_bulk_disable_unprepare(mfg->variant->num_clks, mfg->gpu_clks);
+ 	clk_disable_unprepare(mfg->clk_eb);
+-	ret = regulator_bulk_disable(mfg->variant->num_regulators, mfg->gpu_regs);
+-	if (ret) {
+-		dev_err(dev, "Disabling regulators failed: %pe\n", ERR_PTR(ret));
+-		return ret;
++	if (mfg->variant->num_regulators) {
++		ret = regulator_bulk_disable(mfg->variant->num_regulators,
++					     mfg->gpu_regs);
++		if (ret) {
++			dev_err(dev, "Disabling regulators failed: %pe\n",
++				ERR_PTR(ret));
++			return ret;
++		}
+ 	}
+ 
+ 	return 0;
+@@ -952,17 +1148,19 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Couldn't get GPU clocks\n");
+ 
+-	mfg->gpu_regs = devm_kcalloc(dev, data->num_regulators,
+-				     sizeof(*mfg->gpu_regs), GFP_KERNEL);
+-	if (!mfg->gpu_regs)
+-		return -ENOMEM;
++	if (data->num_regulators) {
++		mfg->gpu_regs = devm_kcalloc(dev, data->num_regulators,
++					     sizeof(*mfg->gpu_regs), GFP_KERNEL);
++		if (!mfg->gpu_regs)
++			return -ENOMEM;
+ 
+-	for (i = 0; i < data->num_regulators; i++)
+-		mfg->gpu_regs[i].supply = data->regulator_names[i];
++		for (i = 0; i < data->num_regulators; i++)
++			mfg->gpu_regs[i].supply = data->regulator_names[i];
+ 
+-	ret = devm_regulator_bulk_get(dev, data->num_regulators, mfg->gpu_regs);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Couldn't get GPU regulators\n");
++		ret = devm_regulator_bulk_get(dev, data->num_regulators, mfg->gpu_regs);
++		if (ret)
++			return dev_err_probe(dev, ret, "Couldn't get GPU regulators\n");
++	}
+ 
+ 	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
+ 	if (ret)
+@@ -1047,6 +1245,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+ 
+ static const struct of_device_id mtk_mfg_of_match[] = {
+ 	{ .compatible = "mediatek,mt8196-gpufreq", .data = &mtk_mfg_mt8196_variant },
++	{ .compatible = "mediatek,mt6993-gpufreq", .data = &mtk_mfg_mt6993_variant },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, mtk_mfg_of_match);

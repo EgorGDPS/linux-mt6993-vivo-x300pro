@@ -1,0 +1,319 @@
+diff --git a/drivers/gpu/drm/Makefile b/drivers/gpu/drm/Makefile
+index e635fcffd3790954bc2f2dd52566621d086239de..90a5dec5761d5f4f50376c019a6c3b8c8f108bb1 100644
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -208,6 +208,7 @@ obj-y 			+= imx/
+ obj-$(CONFIG_DRM_INGENIC) += ingenic/
+ obj-$(CONFIG_DRM_LOGICVC) += logicvc/
+ obj-$(CONFIG_DRM_MEDIATEK) += mediatek/
++obj-$(CONFIG_DRM_MT6993_DISP) += mediatek/
+ obj-$(CONFIG_DRM_MESON)	+= meson/
+ obj-y			+= panel/
+ obj-y			+= bridge/
+diff --git a/drivers/gpu/drm/mediatek/Kconfig b/drivers/gpu/drm/mediatek/Kconfig
+index ad8c8b82368141b085ec21091ec6df70e763f3b5..6c702e071573de5e81a2c892df6d025a98b30a77 100644
+--- a/drivers/gpu/drm/mediatek/Kconfig
++++ b/drivers/gpu/drm/mediatek/Kconfig
+@@ -57,3 +57,15 @@ config DRM_MEDIATEK_HDMI_V2
+ 	  This driver can also be built as a module. If so, the HDMIv2
+ 	  module will be called "mtk_hdmi_v2", and the DDCv2 module
+ 	  will be called "mtk_hdmi_ddc_v2".
++
++config DRM_MT6993_DISP
++	tristate "Native MT6993 command-mode DRM/KMS display driver"
++	depends on DRM && OF
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select DRM_CLIENT_SELECTION
++	select DRM_GEM_DMA_HELPER
++	select DRM_KMS_HELPER
++	help
++	  Native atomic DRM/KMS driver for the MediaTek MT6993 command-mode
++	  OVL_EXDMA3 + DSC0 + DSI0 display pipeline handed off from LK, with
++	  zero-copy CMA hardware page-flipping and 120 Hz vblank interrupts.
+diff --git a/drivers/gpu/drm/mediatek/Makefile b/drivers/gpu/drm/mediatek/Makefile
+index 952d294642fb4eb3ff4b3fb009e2ab25f08dff7c..9071eb198eaa76327b5f917086924e9900c5ba7b 100644
+--- a/drivers/gpu/drm/mediatek/Makefile
++++ b/drivers/gpu/drm/mediatek/Makefile
+@@ -28,3 +28,4 @@ obj-$(CONFIG_DRM_MEDIATEK_HDMI_V2) += mtk_hdmi_v2.o
+ obj-$(CONFIG_DRM_MEDIATEK_HDMI_V2) += mtk_hdmi_ddc_v2.o
+ 
+ obj-$(CONFIG_DRM_MEDIATEK_DP) += mtk_dp.o
++obj-$(CONFIG_DRM_MT6993_DISP) += mt6993_disp_drm.o
+diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
+index 46a3080b0b206ec214fe92aebd338d4a0a2e1898..cdccb031b89cc4f7eeb7ce734613c76b188a5923 100644
+--- a/drivers/gpu/drm/panthor/panthor_drv.c
++++ b/drivers/gpu/drm/panthor/panthor_drv.c
+@@ -1883,6 +1883,7 @@ static const struct panthor_soc_data soc_data_mediatek_mt8196 = {
+ 
+ static const struct of_device_id dt_match[] = {
+ 	{ .compatible = "mediatek,mt8196-mali", .data = &soc_data_mediatek_mt8196, },
++	{ .compatible = "mediatek,mt6993-mali", .data = &soc_data_mediatek_mt8196, },
+ 	{ .compatible = "rockchip,rk3588-mali" },
+ 	{ .compatible = "arm,mali-valhall-csf" },
+ 	{}
+diff --git a/drivers/gpu/drm/sysfb/Kconfig b/drivers/gpu/drm/sysfb/Kconfig
+index f7e48178885ee80bd96b9a9ca530a68184a14cd1..5421cd575153a27deb8e7757da9472ff3bc33246 100644
+--- a/drivers/gpu/drm/sysfb/Kconfig
++++ b/drivers/gpu/drm/sysfb/Kconfig
+@@ -70,6 +70,14 @@ config DRM_SIMPLEDRM
+ 	  buffer, size, and display format must be provided via device tree's
+ 	  simple-framebuffer node.
+ 
++config DRM_MT6993_SIMPLEFB_FLUSH
++	bool "MediaTek MT6993 Command-Mode DSI flush for simpledrm"
++	depends on DRM_SYSFB_HELPER=y && (ARCH_MEDIATEK || COMPILE_TEST)
++	help
++	  Triggers single-frame MIPI DSI command-mode updates through the
++	  bootloader-initialized MT6993 OVL/DSC/DSI0 pipeline whenever
++	  simpledrm or fbdev writes new framebuffer contents to DRAM.
++
+ config DRM_VESADRM
+ 	tristate "VESA framebuffer driver"
+ 	depends on DRM && MMU && X86 && (!SYSFB_SIMPLEFB || COMPILE_TEST)
+diff --git a/drivers/gpu/drm/sysfb/Makefile b/drivers/gpu/drm/sysfb/Makefile
+index 85c9087ab03dae85e03456e4706004db1d74f6e0..5adfb5a6fadd25854073d983f211a3e217b046e6 100644
+--- a/drivers/gpu/drm/sysfb/Makefile
++++ b/drivers/gpu/drm/sysfb/Makefile
+@@ -4,6 +4,7 @@ drm_sysfb_helper-y := \
+ 	drm_sysfb.o \
+ 	drm_sysfb_modeset.o
+ drm_sysfb_helper-$(CONFIG_SCREEN_INFO) += drm_sysfb_screen_info.o
++drm_sysfb_helper-$(CONFIG_DRM_MT6993_SIMPLEFB_FLUSH) += mt6993_simplefb_flush.o
+ obj-$(CONFIG_DRM_SYSFB_HELPER)	+= drm_sysfb_helper.o
+ 
+ obj-$(CONFIG_DRM_COREBOOTDRM)	+= corebootdrm.o
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_helper.h b/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
+index 547f2327af5e2d15ccec6fac34ddb18c2df0affe..0a9cfbc2e9eaa8a9293b0898214a73d8c08fc141 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
+@@ -126,12 +126,30 @@ int drm_sysfb_plane_helper_get_scanout_buffer(struct drm_plane *plane,
+ 	DRM_FORMAT_MOD_LINEAR, \
+ 	DRM_FORMAT_MOD_INVALID
+ 
++#ifdef CONFIG_DRM_MT6993_SIMPLEFB_FLUSH
++void mt6993_simplefb_lock(void);
++void mt6993_simplefb_unlock(void);
++void mt6993_simplefb_flush_unlock(void);
++void mt6993_simplefb_kick(void);
++void mt6993_simplefb_panic_flush(void);
++void drm_sysfb_plane_helper_panic_flush(struct drm_plane *plane);
++#define DRM_SYSFB_PANIC_FLUSH_OP .panic_flush = drm_sysfb_plane_helper_panic_flush,
++#else
++static inline void mt6993_simplefb_lock(void) {}
++static inline void mt6993_simplefb_unlock(void) {}
++static inline void mt6993_simplefb_flush_unlock(void) {}
++static inline void mt6993_simplefb_kick(void) {}
++static inline void mt6993_simplefb_panic_flush(void) {}
++#define DRM_SYSFB_PANIC_FLUSH_OP
++#endif
++
+ #define DRM_SYSFB_PLANE_HELPER_FUNCS \
+ 	.begin_fb_access = drm_sysfb_plane_helper_begin_fb_access, \
+ 	.end_fb_access = drm_gem_end_shadow_fb_access, \
+ 	.atomic_check = drm_sysfb_plane_helper_atomic_check, \
+ 	.atomic_update = drm_sysfb_plane_helper_atomic_update, \
+ 	.atomic_disable = drm_sysfb_plane_helper_atomic_disable, \
++	DRM_SYSFB_PANIC_FLUSH_OP \
+ 	.get_scanout_buffer = drm_sysfb_plane_helper_get_scanout_buffer
+ 
+ void drm_sysfb_plane_reset(struct drm_plane *plane);
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index d2de29caf89eb646b5a43fa02448f556562ad92b..2d4d8ecf12127ca189be9fcd811951189f5b422e 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -1,7 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <linux/export.h>
++#include <linux/hardirq.h>
+ #include <linux/slab.h>
++#include <asm/barrier.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+@@ -11,6 +13,7 @@
+ #include <drm/drm_edid.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
++#include <drm/drm_gem.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_panic.h>
+ #include <drm/drm_print.h>
+@@ -342,14 +345,18 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 	drm_sysfb_blit_func blit_to_crtc = sysfb_plane_state->blit_to_crtc;
+ 	struct drm_atomic_helper_damage_iter iter;
+ 	struct drm_rect damage;
++	bool sync = in_task() && !irqs_disabled() && !in_atomic() && !oops_in_progress;
+ 	int ret, idx;
+ 
+ 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+ 	if (ret)
+ 		return;
+ 
++	if (sync)
++		mt6993_simplefb_lock();
++
+ 	if (!drm_dev_enter(dev, &idx))
+-		goto out_drm_gem_fb_end_cpu_access;
++		goto out_unlock;
+ 
+ 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+ 	drm_atomic_for_each_plane_damage(&iter, &damage) {
+@@ -359,12 +366,45 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 		if (!drm_rect_intersect(&dst_clip, &damage))
+ 			continue;
+ 
++#ifdef CONFIG_ARM64
++		/*
++		 * When a non-coherent render GPU (e.g. Panthor/Mali) renders
++		 * into an exported simpledrm shmem dumb buffer, invalidate the
++		 * damaged rows from CPU caches before the cached blit read.
++		 */
++		if (!shadow_plane_state->data[0].is_iomem && fb->obj[0] &&
++		    !drm_gem_is_imported(fb->obj[0]) && fb->obj[0]->dma_buf) {
++			unsigned int line = cache_line_size();
++			uintptr_t start = (uintptr_t)shadow_plane_state->data[0].vaddr +
++					  (size_t)damage.y1 * fb->pitches[0];
++			uintptr_t end = (uintptr_t)shadow_plane_state->data[0].vaddr +
++					(size_t)(damage.y2 - 1) * fb->pitches[0] +
++					drm_format_info_min_pitch(fb->format, 0, damage.x2);
++			uintptr_t p;
++
++			start = round_down(start, line);
++			for (p = start; p < end; p += line)
++				asm volatile("dc civac, %0" : : "r"(p) : "memory");
++			dsb(sy);
++		}
++#endif
++
+ 		iosys_map_incr(&dst, drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip));
+ 		blit_to_crtc(&dst, &dst_pitch, shadow_plane_state->data, fb, &damage,
+ 			     &shadow_plane_state->fmtcnv_state);
+ 	}
+ 
++	wmb();
+ 	drm_dev_exit(idx);
++	if (sync)
++		mt6993_simplefb_flush_unlock();
++	else
++		mt6993_simplefb_kick();
++	goto out_drm_gem_fb_end_cpu_access;
++
++out_unlock:
++	if (sync)
++		mt6993_simplefb_unlock();
+ out_drm_gem_fb_end_cpu_access:
+ 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
+ }
+@@ -382,6 +422,7 @@ void drm_sysfb_plane_helper_atomic_disable(struct drm_plane *plane,
+ 	const struct drm_format_info *dst_format = sysfb->fb_format;
+ 	struct drm_rect dst_clip;
+ 	unsigned long lines, linepixels, i;
++	bool sync = in_task() && !irqs_disabled() && !in_atomic() && !oops_in_progress;
+ 	int idx;
+ 
+ 	drm_rect_init(&dst_clip,
+@@ -391,8 +432,14 @@ void drm_sysfb_plane_helper_atomic_disable(struct drm_plane *plane,
+ 	lines = drm_rect_height(&dst_clip);
+ 	linepixels = drm_rect_width(&dst_clip);
+ 
+-	if (!drm_dev_enter(dev, &idx))
++	if (sync)
++		mt6993_simplefb_lock();
++
++	if (!drm_dev_enter(dev, &idx)) {
++		if (sync)
++			mt6993_simplefb_unlock();
+ 		return;
++	}
+ 
+ 	/* Clear buffer to black if disabled */
+ 	dst_vmap += drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip);
+@@ -401,7 +448,12 @@ void drm_sysfb_plane_helper_atomic_disable(struct drm_plane *plane,
+ 		dst_vmap += dst_pitch;
+ 	}
+ 
++	wmb();
+ 	drm_dev_exit(idx);
++	if (sync)
++		mt6993_simplefb_flush_unlock();
++	else
++		mt6993_simplefb_kick();
+ }
+ EXPORT_SYMBOL(drm_sysfb_plane_helper_atomic_disable);
+ 
+@@ -420,6 +472,14 @@ int drm_sysfb_plane_helper_get_scanout_buffer(struct drm_plane *plane,
+ }
+ EXPORT_SYMBOL(drm_sysfb_plane_helper_get_scanout_buffer);
+ 
++#ifdef CONFIG_DRM_MT6993_SIMPLEFB_FLUSH
++void drm_sysfb_plane_helper_panic_flush(struct drm_plane *plane)
++{
++	mt6993_simplefb_panic_flush();
++}
++EXPORT_SYMBOL(drm_sysfb_plane_helper_panic_flush);
++#endif
++
+ void drm_sysfb_plane_reset(struct drm_plane *plane)
+ {
+ 	struct drm_sysfb_plane_state *sysfb_plane_state;
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 21ddf4502ecc8284cf2476af1a7b5fbf4ff6f4c2..2a7db598699d2a9d44a151e3e6eb03ed5eff0931 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -632,6 +632,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	struct drm_crtc *crtc;
+ 	struct drm_encoder *encoder;
+ 	struct drm_connector *connector;
++	int connector_type = DRM_MODE_CONNECTOR_Unknown;
+ 	unsigned long max_width, max_height;
+ 	size_t nformats;
+ 	int ret;
+@@ -708,6 +709,38 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 			drm_of_get_panel_orientation(panel_node, &orientation);
+ 			of_node_put(panel_node);
+ 		}
++		if (!width_mm && !height_mm) {
++			u32 val;
++
++			if (!of_property_read_u32(of_node, "width-mm", &val) &&
++			    val > 0 && val <= U16_MAX)
++				width_mm = val;
++			if (!of_property_read_u32(of_node, "height-mm", &val) &&
++			    val > 0 && val <= U16_MAX)
++				height_mm = val;
++			if (IS_ENABLED(CONFIG_DRM_MT6993_SIMPLEFB_FLUSH)) {
++				struct device_node *flush_node = of_find_compatible_node(
++					NULL, NULL, "mediatek,mt6993-simplefb-flush");
++				if (of_device_is_available(flush_node)) {
++					u32 w, h;
++
++					/* Match the built-in DSI pipeline for rotated touch. */
++					if (!of_property_read_u32(flush_node, "width", &w) &&
++					    !of_property_read_u32(flush_node, "height", &h) &&
++					    w == width && h == height)
++						connector_type = DRM_MODE_CONNECTOR_DSI;
++					if (!width_mm &&
++					    !of_property_read_u32(flush_node, "width-mm", &val) &&
++					    val > 0 && val <= U16_MAX)
++						width_mm = val;
++					if (!height_mm &&
++					    !of_property_read_u32(flush_node, "height-mm", &val) &&
++					    val > 0 && val <= U16_MAX)
++						height_mm = val;
++				}
++				of_node_put(flush_node);
++			}
++		}
+ 	} else {
+ 		drm_err(dev, "no simplefb configuration found\n");
+ 		return ERR_PTR(-ENODEV);
+@@ -865,7 +898,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 
+ 	connector = &sdev->connector;
+ 	ret = drm_connector_init(dev, connector, &simpledrm_connector_funcs,
+-				 DRM_MODE_CONNECTOR_Unknown);
++				 connector_type);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 	drm_connector_helper_add(connector, &simpledrm_connector_helper_funcs);

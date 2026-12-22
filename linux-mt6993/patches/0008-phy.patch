@@ -1,5 +1,5 @@
 diff --git a/drivers/phy/mediatek/Kconfig b/drivers/phy/mediatek/Kconfig
-index ba6461350..18666787e 100644
+index ba6461350951cfcc91f4a6d2d9ef2f9552075b37..18666787e6f020423ba1c9415a81216615866a13 100644
 --- a/drivers/phy/mediatek/Kconfig
 +++ b/drivers/phy/mediatek/Kconfig
 @@ -60,6 +60,15 @@ config PHY_MTK_XSPHY
@@ -19,7 +19,7 @@ index ba6461350..18666787e 100644
  	tristate "MediaTek HDMI-PHY Driver"
  	depends on ARCH_MEDIATEK || COMPILE_TEST
 diff --git a/drivers/phy/mediatek/Makefile b/drivers/phy/mediatek/Makefile
-index ed0da7087..a985b427f 100644
+index ed0da708759b5f0be54c693c49c8049fd8583845..a985b427f0890e9ab06634c9490be6feb09fc473 100644
 --- a/drivers/phy/mediatek/Makefile
 +++ b/drivers/phy/mediatek/Makefile
 @@ -8,6 +8,7 @@ obj-$(CONFIG_PHY_MTK_PCIE)		+= phy-mtk-pcie.o
@@ -30,8 +30,124 @@ index ed0da7087..a985b427f 100644
  obj-$(CONFIG_PHY_MTK_XFI_TPHY)		+= phy-mtk-xfi-tphy.o
  
  phy-mtk-hdmi-drv-y			:= phy-mtk-hdmi.o
+diff --git a/drivers/phy/mediatek/phy-mtk-pcie.c b/drivers/phy/mediatek/phy-mtk-pcie.c
+index a2f69d6c72f0808b3b9cd4440e319a2b5b9d5315..2070d84227c90fe488d0bfd463d17ae4209951e2 100644
+--- a/drivers/phy/mediatek/phy-mtk-pcie.c
++++ b/drivers/phy/mediatek/phy-mtk-pcie.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/clk.h>
+ #include <linux/module.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of.h>
+@@ -54,6 +55,7 @@ struct mtk_pcie_lane_efuse {
+ struct mtk_pcie_phy_data {
+ 	int num_lanes;
+ 	bool sw_efuse_supported;
++	bool is_mt6993;
+ };
+ 
+ /**
+@@ -71,6 +73,8 @@ struct mtk_pcie_phy {
+ 	struct phy *phy;
+ 	void __iomem *sif_base;
+ 	const struct mtk_pcie_phy_data *data;
++	struct clk_bulk_data *clks;
++	int num_clks;
+ 
+ 	bool sw_efuse_en;
+ 	u32 efuse_glb_intr;
+@@ -107,10 +111,58 @@ static void mtk_pcie_efuse_set_lane(struct mtk_pcie_phy *pcie_phy,
+  * The hardware settings will be reset during suspend, it should be
+  * reinitialized when the consumer calls phy_init() again on resume.
+  */
++static void mtk_pcie_phy_init_mt6993(struct mtk_pcie_phy *pcie_phy)
++{
++	u32 num_lanes = pcie_phy->data->num_lanes;
++	void __iomem *base = pcie_phy->sif_base;
++	u32 i, off, val;
++
++	of_property_read_u32(pcie_phy->dev->of_node, "num-lanes", &num_lanes);
++
++	for (i = 0; i < num_lanes; i++) {
++		off = i * PEXTP_ANA_LANE_OFFSET;
++
++		val = readl(base + off + 0xa038);
++		val = (val & ~GENMASK(15, 12)) | (0x6 << 12);
++		writel(val, base + off + 0xa038);
++
++		val = readl(base + off + 0x50a0);
++		val = (val & ~0xff) | 0xaa;
++		writel(val, base + off + 0x50a0);
++
++		val = readl(base + off + 0x54);
++		val = (val & ~GENMASK(18, 9)) | (0x9 << 9);
++		writel(val, base + off + 0x54);
++
++		val = readl(base + off + 0xa034);
++		val &= ~GENMASK(7, 6);
++		writel(val, base + off + 0xa034);
++
++		val = readl(base + off + 0xa06c);
++		val &= ~GENMASK(14, 13);
++		writel(val, base + off + 0xa06c);
++
++		val = readl(base + off + 0x6004);
++		val = (val & ~GENMASK(29, 24)) | (0x14 << 24);
++		writel(val, base + off + 0x6004);
++	}
++}
++
+ static int mtk_pcie_phy_init(struct phy *phy)
+ {
+ 	struct mtk_pcie_phy *pcie_phy = phy_get_drvdata(phy);
+-	int i;
++	int i, ret;
++
++	if (pcie_phy->num_clks > 0) {
++		ret = clk_bulk_prepare_enable(pcie_phy->num_clks, pcie_phy->clks);
++		if (ret)
++			return ret;
++	}
++
++	if (pcie_phy->data->is_mt6993) {
++		mtk_pcie_phy_init_mt6993(pcie_phy);
++		return 0;
++	}
+ 
+ 	if (!pcie_phy->sw_efuse_en)
+ 		return 0;
+@@ -221,6 +273,10 @@ static int mtk_pcie_phy_probe(struct platform_device *pdev)
+ 	if (!pcie_phy->data)
+ 		return dev_err_probe(dev, -EINVAL, "Failed to get phy data\n");
+ 
++	pcie_phy->num_clks = devm_clk_bulk_get_all(dev, &pcie_phy->clks);
++	if (pcie_phy->num_clks < 0)
++		return dev_err_probe(dev, pcie_phy->num_clks, "Failed to get clocks\n");
++
+ 	if (pcie_phy->data->sw_efuse_supported) {
+ 		/*
+ 		 * Failed to read the efuse data is not a fatal problem,
+@@ -246,8 +302,15 @@ static const struct mtk_pcie_phy_data mt8195_data = {
+ 	.sw_efuse_supported = true,
+ };
+ 
++static const struct mtk_pcie_phy_data mt6993_data = {
++	.num_lanes = 1,
++	.sw_efuse_supported = false,
++	.is_mt6993 = true,
++};
++
+ static const struct of_device_id mtk_pcie_phy_of_match[] = {
+ 	{ .compatible = "mediatek,mt8195-pcie-phy", .data = &mt8195_data },
++	{ .compatible = "mediatek,mt6993-pcie-phy", .data = &mt6993_data },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, mtk_pcie_phy_of_match);
 diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
-index cc1d66954..35e6b4551 100644
+index cc1d66954212a3c330e22b5be4f59993b8f5e49a..35e6b4551940c2594e13ad7bf1c085067b1d25b3 100644
 --- a/drivers/phy/mediatek/phy-mtk-xsphy.c
 +++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
 @@ -13,6 +13,7 @@
