@@ -1,7 +1,8 @@
 # MT6653 Bluetooth on PD2502
 
 `btmt6653.ko` drives the Bluetooth half of the MT6653 over UART3 and the UART hub
-(bypass mode) and registers a normal `hci0` for BlueZ. Tested on 7.4-rc7 at EL2 only.
+(bypass mode) and registers a normal `hci0` for BlueZ. Tested on 7.4-rc7 at EL1
+and EL2.
 
 Works: pairing, scanning, off/on, A2DP playback (PulseAudio with `pulseaudio-bluez`),
 Wi-Fi at the same time. Not tested: headset microphone and calls, suspend, long runs.
@@ -81,3 +82,14 @@ service skips Bluetooth until that file is deleted.
   `04 0e 04 01 01 fe <index>`. If it is ignored, commands with parameters hang.
 - Each power on is a full reset and download, about 2 seconds.
 - The antenna table in the driver is the stock PD2502 entry `vc536421_qm45655_ps`.
+
+## If Bluetooth doesn't start
+
+The driver tries three times by itself. If the log still ends in `section end failed` or
+the chip never answers, its Bluetooth half is hung and only a power cycle of the whole
+MT6653 helps. No reboot needed: unload `btmt6653` and the Wi-Fi modules, then
+
+    echo 16910000.pcie > /sys/bus/platform/drivers/mtk-pcie-gen3/unbind
+    echo 16910000.pcie > /sys/bus/platform/drivers/mtk-pcie-gen3/bind
+
+and load them again.

@@ -60,7 +60,7 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | Touch, haptics, torch, backlight | drivers start, not tried by hand | work |
 | Battery and charger | reported, charging | reported, charging |
 | Speakers | sound card appears, not listened to | sound card appears, not listened to |
-| Bluetooth ([files/bluetooth](files/bluetooth)) | not tested | pairing and music playback work |
+| Bluetooth ([files/bluetooth](files/bluetooth)) | music playback works | pairing and music playback work |
 
 Not set up at either level: CPU frequency scaling and the hardware clock. SMS and
 calls are untested.

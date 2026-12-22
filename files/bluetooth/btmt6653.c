@@ -28,6 +28,7 @@
 #include <net/bluetooth/hci_core.h>
 
 #define DRV "btmt6653"
+#define BOOT_TRIES 3
 #define FW_NAME "mediatek/mt6653/BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin"
 
 static unsigned int speed = 4000000;
@@ -95,7 +96,7 @@ MODULE_PARM_DESC(idle_hub, "let the UART hub sleep while Bluetooth is off");
 
 struct bt6653 {
 	struct platform_device *pdev;
-	void __iomem *uart, *hub, *pio, *tm1, *top;
+	void __iomem *uart, *hub, *pio, *tm1, *top, *peri;
 	struct clk *clk[4];
 	struct gpio_desc *rst;
 	u32 lsr_err;
@@ -182,6 +183,20 @@ static void pin_pull_up(unsigned int pin)
 
 /* ---- UART ---- */
 
+/*
+ * Reset the UART block. An XOFF from the chip stays latched in it: if the XON gets
+ * lost, nothing is sent any more, not even after the chip itself was reset.
+ */
+static void uart_reset(void)
+{
+	writel(BIT(22), bt.peri + 0x4);
+	readl(bt.peri + 0x4);
+	udelay(10);
+	writel(BIT(22), bt.peri + 0x8);
+	readl(bt.peri + 0x8);
+	udelay(10);
+}
+
 static void uart_set_speed(unsigned int baud)
 {
 	unsigned int quot = DIV_ROUND_UP(HUB_CLK_HZ, 256UL * baud);
@@ -219,9 +234,13 @@ static int uart_write(const u8 *p, size_t n)
 {
 	while (n) {
 		ktime_t end = ktime_add_ms(ktime_get(), 1000);	/* may be paused */
-		size_t burst = min_t(size_t, n, 16);
+		size_t burst = min_t(size_t, n, 8);
 
-		/* top the FIFO up before it runs dry: 0x70 is the TX fill level */
+		/*
+		 * Top the FIFO (32 bytes) up before it runs dry. The fill level in
+		 * 0x70 lags behind the last writes, so leave room for one more
+		 * burst: 16 at a time overflowed and silently lost bytes.
+		 */
 		while ((readl(bt.uart + 0x70) & 0x1f) > 8) {
 			if (ktime_after(ktime_get(), end))
 				return -ETIMEDOUT;
@@ -448,8 +467,13 @@ static int bt_load_section(const struct firmware *fw, int idx)
 	uart_drain();
 	usleep_range(1000, 1500);
 	ret = bt_cmd("section end", done, sizeof(done), evt, sizeof(evt), 2000, true);
-	if (ret)
+	if (ret) {
+		/* mcr bit 7: the chip paused us and never resumed */
+		pr_err(DRV ": section %d: %lld ms, lsr 0x%x mcr 0x%x fifo 0x%x\n", idx,
+		       ktime_ms_delta(ktime_get(), t0), readl(bt.uart + U_LSR),
+		       readl(bt.uart + U_MCR), readl(bt.uart + 0x70));
 		return ret;
+	}
 	pr_info(DRV ": section %d: %u bytes in %lld ms, status %u\n", idx, len,
 		ktime_ms_delta(ktime_get(), t0), bt.rx[7]);
 	return bt.rx[7] ? -EIO : 0;
@@ -657,6 +681,7 @@ static int bt_boot(void)
 	pin_mode(241, 0);
 	pin_mode(242, 0);
 	msleep(50);
+	uart_reset();
 	uart_set_speed(115200);
 	uart_set_flow(false);
 	pin_mode(241, 1);
@@ -935,20 +960,24 @@ static int bt_setup(struct hci_dev *hdev)
 	static const u8 reset_evt[] = { 0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00 };
 	u8 addr_cmd[10] = { 0x01, 0x1a, 0xfc, 0x06 };
 	ktime_t t0 = ktime_get();
-	int ret;
+	int ret, tries;
 
 	bt_irq_mode(false);
-	bt.reload_req = -1;
 	/*
 	 * Always from reset, like stock: the run-time section has replaced the
 	 * start-up code, and powering on again without a reset crashes the firmware.
 	 */
-	ret = bt_boot();
-	if (!ret)
-		ret = bt_power(true);
-	if (ret) {
-		bt_dev_err(hdev, "chip start failed (%d)", ret);
-		return ret;
+	for (tries = 1; ; tries++) {
+		bt.reload_req = -1;
+		ret = bt_boot();
+		if (!ret)
+			ret = bt_power(true);
+		if (!ret)
+			break;
+		/* lost bytes hang the boot loader; a reset usually gets it back */
+		bt_dev_err(hdev, "chip start failed (%d), try %d of %d", ret, tries, BOOT_TRIES);
+		if (tries == BOOT_TRIES)
+			return ret;
 	}
 	ret = bt_cmd("HCI reset", reset, sizeof(reset), reset_evt, sizeof(reset_evt), 2000, true);
 	if (ret)
@@ -1098,6 +1127,8 @@ static void bt_release(void)
 	}
 	if (bt.top)
 		iounmap(bt.top);
+	if (bt.peri)
+		iounmap(bt.peri);
 	if (bt.tm1)
 		iounmap(bt.tm1);
 	if (bt.pio)
@@ -1115,7 +1146,6 @@ static void bt_release(void)
 
 static int __init bt_init(void)
 {
-	void __iomem *peri;
 	int ret = -ENODEV, i;
 	u32 cg;
 
@@ -1154,11 +1184,10 @@ static int __init bt_init(void)
 			goto err;
 		}
 	}
-	peri = ioremap(0x16640000, 0x1000);
-	if (!peri)
+	bt.peri = ioremap(0x16640000, 0x1000);
+	if (!bt.peri)
 		goto err;
-	cg = readl(peri + 0x18);
-	iounmap(peri);
+	cg = readl(bt.peri + 0x18);
 	if ((cg >> 19) & 3) {			/* never touch a gated hub */
 		pr_err(DRV ": hub clock gated (0x%x)\n", cg);
 		goto err;
