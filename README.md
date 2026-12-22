@@ -1,5 +1,7 @@
 # Mainline Linux for vivo X300 Pro (PD2502)
 
+> **Retired.** This branch gets no more updates. Use `linux-7.4`.
+
 > **Branch `linux-7.3`: for Linux `v7.3` only.** Each kernel version has its own branch.
 > `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
 
