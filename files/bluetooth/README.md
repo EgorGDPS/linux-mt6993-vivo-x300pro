@@ -5,7 +5,8 @@
 and EL2.
 
 Works: pairing, scanning, off/on, A2DP playback (PulseAudio with `pulseaudio-bluez`),
-Wi-Fi at the same time. Not tested: headset microphone and calls, suspend, long runs.
+Wi-Fi at the same time, headset microphone and sound in call mode (HFP, tested at EL2
+only). Not tested: real phone calls, suspend, long runs.
 
 ## Build
 
@@ -82,6 +83,19 @@ service skips Bluetooth until that file is deleted.
   `04 0e 04 01 01 fe <index>`. If it is ignored, commands with parameters hang.
 - Each power on is a full reset and download, about 2 seconds.
 - The antenna table in the driver is the stock PD2502 entry `vc536421_qm45655_ps`.
+
+## Headset microphone
+
+The chip has call audio on an I2S wire (I2S6, GPIO237-240), not in HCI packets. The sound
+driver `mt6993_spk_audio.ko` runs that wire and `btmt6653.ko` turns it into normal HCI
+voice packets, so both modules are needed. The microphone level is raised automatically.
+
+Only the basic call codec (CVSD, 8 kHz) works, so turn wideband off in
+`/etc/pulse/default.pa` and restart PulseAudio:
+
+    load-module module-bluetooth-discover enable_msbc=false
+
+Galaxy Buds2 Pro close the call link after about a second when they are not worn.
 
 ## If Bluetooth doesn't start
 

@@ -10,6 +10,8 @@
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/spmi.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
@@ -100,7 +102,51 @@ struct mt6993_spk {
 	int volume;	/* 0..64 (64 = -4 dB max safe, 0 = mute) */
 	bool unmuted;
 	u16 aw_id[2];
+
+	/* capture */
+	struct snd_pcm_substream *mic_ss;
+	struct spmi_device *mic_pmic;
+	struct hrtimer mic_timer;
+	bool mic_powered;
+	bool mic_running;
+	u32 mic_period;
+	u32 mic_buf;
+	u32 mic_last;
+	u32 mic_acc;
+	int mic_gain;	/* 0..MIC_GAIN_MAX, 6 dB steps */
+	int mic_src;
 };
+#define MIC_GAIN_MAX	7
+
+/*
+ * Microphones: three digital mics on the AP DMIC inputs, 48 kHz.
+ * Uplink n (0..2) is ADDA_UL_CH(2n+1)/CH(2n+2).
+ */
+#define PLAY_SRAM_SIZE		0x16000U	/* playback: first 88 KiB */
+						/* then 8 KiB Bluetooth voice */
+#define MIC_SRAM_OFS		0x18000U	/* capture: last 32 KiB */
+#define MIC_SRAM_SIZE		0x8000U
+#define AFE_ADDA_UL_CON0(n)	(0x0bd0 + (n) * 0x80)
+#define AFE_ADDA_UL_CON1(n)	(0x0bd4 + (n) * 0x80)
+#define AFE_ADDA_UL_IIR(n)	(0x0bec + (n) * 0x80)
+#define AFE_SOUNDWIRE_PDI(n)	(0xb008 + (n) * 4)	/* PDI2..4 */
+#define AFE_MTKAIFV4_RX_CFG0	0x1288
+#define AFE_CONN018_0		0x22c0		/* -> VUL0 left */
+#define AFE_CONN019_0		0x22e0		/* -> VUL0 right */
+#define AFE_VUL0_BASE_MSB	0x4d60
+#define AFE_VUL0_BASE		0x4d64
+#define AFE_VUL0_CUR		0x4d6c
+#define AFE_VUL0_END_MSB	0x4d70
+#define AFE_VUL0_END		0x4d74
+#define AFE_VUL0_CON0		0x4d80
+#define VUL0_ON			BIT(28)
+
+static const struct { u8 pin, mode; } mic_pins[] = {	/* clock, data */
+	{ 180, 1 }, { 181, 1 }, { 12, 1 }, { 13, 1 }, { 222, 4 }, { 223, 4 },
+};
+static const char * const mic_names[] = { "Main", "Back", "Third", "Main and Back" };
+/* interconnect inputs for left and right: CH3 = main, CH1 = back, CH5 = third */
+static const u8 mic_route[][2] = { { 18, 18 }, { 16, 16 }, { 24, 24 }, { 18, 16 } };
 
 static const u8 aw_addrs[2] = { AW88460_ADDR_TOP, AW88460_ADDR_BOT };
 static struct platform_device *mt6993_spk_pdev;
@@ -376,7 +422,7 @@ static const struct snd_pcm_hardware mt6993_spk_hw = {
 	.rate_max = 48000,
 	.channels_min = 2,
 	.channels_max = 2,
-	.buffer_bytes_max = AUDIO_SRAM_SIZE,
+	.buffer_bytes_max = PLAY_SRAM_SIZE,
 	.period_bytes_min = 1024,
 	.period_bytes_max = 16 * 1024,
 	.periods_min = 2,
@@ -421,7 +467,7 @@ static int mt6993_pcm_prepare(struct snd_pcm_substream *ss)
 {
 	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
 
-	spk->buf_bytes = min_t(u32, snd_pcm_lib_buffer_bytes(ss), AUDIO_SRAM_SIZE);
+	spk->buf_bytes = min_t(u32, snd_pcm_lib_buffer_bytes(ss), PLAY_SRAM_SIZE);
 	spk->period_bytes = snd_pcm_lib_period_bytes(ss);
 	spk->last_pos = 0;
 	spk->elapsed_acc = 0;
@@ -438,7 +484,7 @@ static int mt6993_pcm_copy(struct snd_pcm_substream *ss, int channel,
 	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
 	u8 bounce[1024];
 
-	if (pos + bytes > AUDIO_SRAM_SIZE)
+	if (pos + bytes > PLAY_SRAM_SIZE)
 		return -EINVAL;
 
 	while (bytes) {
@@ -459,7 +505,7 @@ static int mt6993_pcm_fill_silence(struct snd_pcm_substream *ss, int channel,
 {
 	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
 
-	if (pos + count > AUDIO_SRAM_SIZE)
+	if (pos + count > PLAY_SRAM_SIZE)
 		return -EINVAL;
 	memset_io(spk->sram + pos, 0, count);
 	wmb();
@@ -601,6 +647,559 @@ static const struct snd_kcontrol_new mt6993_ctls[] = {
 	},
 };
 
+/* ---- microphones ---- */
+
+static void afe_rmw(struct mt6993_spk *spk, u32 reg, u32 mask, u32 val)
+{
+	writel((readl(spk->afe + reg) & ~mask) | val, spk->afe + reg);
+}
+
+/*
+ * MT6661 #6 LDC0_3 feeds the mics. Its preset is 2.8 V, the mics and their inputs
+ * are 1.8 V parts, so set the voltage first and only then switch it on.
+ */
+static int mic_rail(struct mt6993_spk *spk, bool on)
+{
+	struct spmi_device *p = spk->mic_pmic;
+	u8 en, v = 0x02;		/* 1.8 V, no trim */
+	int ret;
+
+	if (!p)
+		return -ENODEV;
+	ret = spmi_ext_register_readl(p, 0x1f07, &en, 1);
+	if (ret)
+		return ret;
+	if (on) {
+		ret = spmi_ext_register_writel(p, 0x1e61, &v, 1);
+		v = 0xff;
+		if (!ret)
+			ret = spmi_ext_register_readl(p, 0x1e61, &v, 1);
+		if (ret || v != 0x02) {
+			dev_err(&spk->pdev->dev, "mic supply not at 1.8 V (%d, 0x%x)\n", ret, v);
+			return ret ?: -EIO;
+		}
+	}
+	en = on ? en | BIT(0) : en & ~BIT(0);
+	return spmi_ext_register_writel(p, 0x1f07, &en, 1);
+}
+
+static struct spmi_device *mic_find_pmic(void)
+{
+	struct device_node *np;
+	struct spmi_device *p4 = NULL, *p6;
+	u32 reg;
+
+	/* #6 is not in the device tree; it shares the bus with #4 */
+	for_each_compatible_node(np, NULL, "mediatek,mt6661") {
+		if (!of_property_read_u32(np, "reg", &reg) && reg == 4) {
+			p4 = spmi_find_device_by_of_node(np);
+			of_node_put(np);
+			break;
+		}
+	}
+	if (!p4)
+		return NULL;
+	p6 = spmi_device_alloc(p4->ctrl);
+	put_device(&p4->dev);
+	if (p6)
+		p6->usid = 6;
+	return p6;
+}
+
+static int mic_power(struct mt6993_spk *spk, bool on)
+{
+	unsigned long flags;
+	int i, ret;
+
+	if (on == spk->mic_powered)
+		return 0;
+	if (on) {
+		ret = mic_rail(spk, true);
+		if (ret)
+			return ret;
+	}
+	spin_lock_irqsave(&spk->lock, flags);
+	if (on) {
+		for (i = 0; i < 5; i++)
+			writel(0, spk->afe + AUDIO_TOP_CON0 + i * 4);
+		afe_rmw(spk, AUDIO_ENGEN_CON0, 0, BIT(3) | BIT(1) | BIT(0));
+		for (i = 0; i < ARRAY_SIZE(mic_pins); i++)
+			mt6993_gpio_set_mode(spk, mic_pins[i].pin, mic_pins[i].mode);
+		afe_rmw(spk, AFE_MTKAIFV4_RX_CFG0, BIT(16) | BIT(17) | BIT(18), 0);
+	}
+	for (i = 0; i < 3; i++) {
+		if (!on) {
+			afe_rmw(spk, AFE_ADDA_UL_CON0(i), BIT(0), 0);
+			afe_rmw(spk, AFE_ADDA_UL_CON0(i), BIT(16), 0);
+			continue;
+		}
+		afe_rmw(spk, AFE_SOUNDWIRE_PDI(i), 0, BIT(10));	/* not from SoundWire */
+		/* 35 Hz high-pass */
+		writel(0x00000000, spk->afe + AFE_ADDA_UL_IIR(i));
+		writel(0x00003fb8, spk->afe + AFE_ADDA_UL_IIR(i) + 0x4);
+		writel(0x3fb80000, spk->afe + AFE_ADDA_UL_IIR(i) + 0x8);
+		writel(0x3fb80000, spk->afe + AFE_ADDA_UL_IIR(i) + 0xc);
+		writel(0x0000c048, spk->afe + AFE_ADDA_UL_IIR(i) + 0x10);
+		/* 48 kHz, 3.25 MHz bit clock, both channels, clock phases 0 and 4 */
+		afe_rmw(spk, AFE_ADDA_UL_CON0(i),
+			(7 << 27) | (7 << 24) | (7 << 17) | (3 << 14) | (7 << 7) | BIT(5),
+			(4 << 24) | BIT(22) | BIT(21) | (3 << 17) | BIT(10) | BIT(1));
+		afe_rmw(spk, AFE_ADDA_UL_CON1(i), 0xffff0000 | (7 << 12) | BIT(4) | 3,
+			(0x7fff << 16) | 2);
+		afe_rmw(spk, AFE_ADDA_UL_CON0(i), 0, BIT(16));	/* mic clock on */
+		afe_rmw(spk, AFE_ADDA_UL_CON0(i), 0, BIT(0));
+	}
+	if (!on)
+		for (i = 0; i < ARRAY_SIZE(mic_pins); i += 2)
+			mt6993_gpio_set_mode(spk, mic_pins[i].pin, 0);
+	spk->mic_powered = on;
+	spin_unlock_irqrestore(&spk->lock, flags);
+	if (on)
+		msleep(60);		/* mics and filter settle */
+	else
+		mic_rail(spk, false);
+	return 0;
+}
+
+static u32 mic_pos(struct mt6993_spk *spk)
+{
+	u32 cur = readl(spk->afe + AFE_VUL0_CUR) - (u32)(AUDIO_SRAM_PHYS + MIC_SRAM_OFS);
+
+	return cur < spk->mic_buf ? cur : spk->mic_last;
+}
+
+static enum hrtimer_restart mic_timer_fn(struct hrtimer *t)
+{
+	struct mt6993_spk *spk = container_of(t, struct mt6993_spk, mic_timer);
+	bool elapsed = false;
+	unsigned long flags;
+	u32 pos;
+
+	spin_lock_irqsave(&spk->lock, flags);
+	if (!spk->mic_running) {
+		spin_unlock_irqrestore(&spk->lock, flags);
+		return HRTIMER_NORESTART;
+	}
+	pos = mic_pos(spk);
+	spk->mic_acc += pos >= spk->mic_last ? pos - spk->mic_last :
+					       spk->mic_buf - spk->mic_last + pos;
+	spk->mic_last = pos;
+	if (spk->mic_acc >= spk->mic_period) {
+		spk->mic_acc %= spk->mic_period;
+		elapsed = true;
+	}
+	spin_unlock_irqrestore(&spk->lock, flags);
+	if (elapsed)
+		snd_pcm_period_elapsed(spk->mic_ss);
+	hrtimer_forward_now(t, ms_to_ktime(2));
+	return HRTIMER_RESTART;
+}
+
+static const struct snd_pcm_hardware mic_hw = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER,
+	.formats = SNDRV_PCM_FMTBIT_S32_LE,
+	.rates = SNDRV_PCM_RATE_48000,
+	.rate_min = 48000,
+	.rate_max = 48000,
+	.channels_min = 2,
+	.channels_max = 2,
+	.buffer_bytes_max = MIC_SRAM_SIZE,
+	.period_bytes_min = 1024,
+	.period_bytes_max = MIC_SRAM_SIZE / 2,
+	.periods_min = 2,
+	.periods_max = 32,
+};
+
+static int mic_open(struct snd_pcm_substream *ss)
+{
+	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
+	int ret;
+
+	if (!spk->mic_pmic)
+		return -ENODEV;
+	ss->runtime->hw = mic_hw;
+	ret = snd_pcm_hw_constraint_step(ss->runtime, 0, SNDRV_PCM_HW_PARAM_BUFFER_BYTES, 16);
+	if (ret >= 0)
+		ret = snd_pcm_hw_constraint_step(ss->runtime, 0,
+						 SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 16);
+	if (ret < 0)
+		return ret;
+	spk->mic_ss = ss;
+	return 0;
+}
+
+static int mic_close(struct snd_pcm_substream *ss)
+{
+	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
+
+	hrtimer_cancel(&spk->mic_timer);
+	mic_power(spk, false);
+	spk->mic_ss = NULL;
+	return 0;
+}
+
+static int mic_prepare(struct snd_pcm_substream *ss)
+{
+	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
+
+	hrtimer_cancel(&spk->mic_timer);
+	spk->mic_buf = snd_pcm_lib_buffer_bytes(ss);
+	spk->mic_period = snd_pcm_lib_period_bytes(ss);
+	spk->mic_last = 0;
+	spk->mic_acc = 0;
+	memset_io(spk->sram + MIC_SRAM_OFS, 0, spk->mic_buf);
+	return mic_power(spk, true);
+}
+
+static int mic_trigger(struct snd_pcm_substream *ss, int cmd)
+{
+	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
+	u32 base = (u32)AUDIO_SRAM_PHYS + MIC_SRAM_OFS;
+	unsigned long flags;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+		spin_lock_irqsave(&spk->lock, flags);
+		writel(BIT(mic_route[spk->mic_src][0]), spk->afe + AFE_CONN018_0);
+		writel(BIT(mic_route[spk->mic_src][1]), spk->afe + AFE_CONN019_0);
+		writel(0, spk->afe + AFE_VUL0_BASE_MSB);
+		writel(base, spk->afe + AFE_VUL0_BASE);
+		writel(0, spk->afe + AFE_VUL0_END_MSB);
+		writel(base + spk->mic_buf - 1, spk->afe + AFE_VUL0_END);
+		/* 48 kHz stereo, 32-bit words */
+		afe_rmw(spk, AFE_VUL0_CON0, VUL0_ON | (0x1f << 8) | BIT(5) | BIT(4) | 7,
+			(0xa << 8) | 2);
+		afe_rmw(spk, AFE_VUL0_CON0, 0, VUL0_ON);
+		spk->mic_last = 0;
+		spk->mic_acc = 0;
+		spk->mic_running = true;
+		hrtimer_start(&spk->mic_timer, ms_to_ktime(2), HRTIMER_MODE_REL);
+		spin_unlock_irqrestore(&spk->lock, flags);
+		return 0;
+	case SNDRV_PCM_TRIGGER_STOP:
+		spin_lock_irqsave(&spk->lock, flags);
+		spk->mic_running = false;
+		afe_rmw(spk, AFE_VUL0_CON0, VUL0_ON, 0);
+		writel(0, spk->afe + AFE_CONN018_0);
+		writel(0, spk->afe + AFE_CONN019_0);
+		spin_unlock_irqrestore(&spk->lock, flags);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static snd_pcm_uframes_t mic_pointer(struct snd_pcm_substream *ss)
+{
+	return bytes_to_frames(ss->runtime, mic_pos(snd_pcm_substream_chip(ss)));
+}
+
+/* The mics are quiet, about -26 dBFS at 94 dB SPL: apply the gain on the way out. */
+static int mic_copy(struct snd_pcm_substream *ss, int channel, unsigned long pos,
+		    struct iov_iter *iter, unsigned long bytes)
+{
+	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
+	int gain = READ_ONCE(spk->mic_gain);
+	s32 b[256];
+
+	if (pos + bytes > MIC_SRAM_SIZE)
+		return -EINVAL;
+	while (bytes) {
+		size_t i, chunk = min_t(size_t, bytes, sizeof(b));
+
+		memcpy_fromio(b, spk->sram + MIC_SRAM_OFS + pos, chunk);
+		for (i = 0; i < chunk / 4; i++)
+			b[i] = clamp_t(s64, (s64)b[i] << gain, S32_MIN, S32_MAX);
+		if (copy_to_iter(b, chunk, iter) != chunk)
+			return -EFAULT;
+		pos += chunk;
+		bytes -= chunk;
+	}
+	return 0;
+}
+
+static const struct snd_pcm_ops mic_ops = {
+	.open = mic_open,
+	.close = mic_close,
+	.prepare = mic_prepare,
+	.trigger = mic_trigger,
+	.pointer = mic_pointer,
+	.copy = mic_copy,
+};
+
+static int mic_gain_info(struct snd_kcontrol *k, struct snd_ctl_elem_info *u)
+{
+	u->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	u->count = 1;
+	u->value.integer.max = MIC_GAIN_MAX;
+	return 0;
+}
+
+static int mic_gain_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	u->value.integer.value[0] = ((struct mt6993_spk *)snd_kcontrol_chip(k))->mic_gain;
+	return 0;
+}
+
+static int mic_gain_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+	long v = u->value.integer.value[0];
+
+	if (v < 0 || v > MIC_GAIN_MAX)
+		return -EINVAL;
+	if (v == spk->mic_gain)
+		return 0;
+	spk->mic_gain = v;
+	return 1;
+}
+
+static int mic_src_info(struct snd_kcontrol *k, struct snd_ctl_elem_info *u)
+{
+	return snd_ctl_enum_info(u, 1, ARRAY_SIZE(mic_names), mic_names);
+}
+
+static int mic_src_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	u->value.enumerated.item[0] = ((struct mt6993_spk *)snd_kcontrol_chip(k))->mic_src;
+	return 0;
+}
+
+static int mic_src_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+	unsigned int v = u->value.enumerated.item[0];
+
+	if (v >= ARRAY_SIZE(mic_names))
+		return -EINVAL;
+	if (v == spk->mic_src)
+		return 0;
+	spk->mic_src = v;		/* used from the next recording on */
+	return 1;
+}
+
+static const DECLARE_TLV_DB_SCALE(mic_gain_tlv, 0, 602, 0);
+
+static const struct snd_kcontrol_new mic_ctls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Mic Capture Volume",
+		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READ,
+		.info = mic_gain_info,
+		.get = mic_gain_get,
+		.put = mic_gain_put,
+		.tlv.p = mic_gain_tlv,
+	}, {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Mic Capture Source",
+		.info = mic_src_info,
+		.get = mic_src_get,
+		.put = mic_src_put,
+	},
+};
+
+/* ---- Bluetooth voice wire ----
+ *
+ * The MT6653 sends and takes call audio over I2S6 (GPIO237-240), not over HCI. The AFE
+ * is the clock master: 8 kHz, 32-bit slots. The Bluetooth driver uses the functions
+ * below; samples are 16-bit mono.
+ */
+#define BTV_IN_OFS		PLAY_SRAM_SIZE
+#define BTV_OUT_OFS		(BTV_IN_OFS + BTV_RING)
+#define BTV_RING		0x1000U		/* in: 512 frames of S32, out: 1024 of S16 */
+#define BTV_FRAMES		(BTV_RING / 4)
+#define BTV_IN_FRAMES		(BTV_RING / 8)
+#define BTV_LEAD		160		/* 20 ms ahead of the hardware */
+#define ETDM_IN6_CON0		0x1420
+#define ETDM_OUT6_CON0		0x1600
+#define ETDM_4_7_COWORK_CON2	0x1698
+#define AFE_CONN020_5		0x2314		/* -> VUL1 left */
+#define AFE_CONN021_5		0x2334		/* -> VUL1 right */
+#define AFE_CONN148_2		0x3308		/* -> I2SOUT6 left */
+#define AFE_CONN149_2		0x3328		/* -> I2SOUT6 right */
+#define AFE_VUL1_BASE_MSB	0x4d90
+#define AFE_VUL1_CUR		0x4d9c
+#define AFE_VUL1_CON0		0x4db0
+#define AFE_DL23_BASE_MSB	0x4680
+#define AFE_DL23_CUR		0x468c
+#define AFE_DL23_CON0		0x46a0
+#define MEMIF_ON		BIT(28)
+
+int pd2502_bt_voice_start(void);
+void pd2502_bt_voice_stop(void);
+bool pd2502_bt_voice_read(s16 *buf, unsigned int n);
+void pd2502_bt_voice_write(const s16 *buf, unsigned int n);
+
+static struct mt6993_spk *btv_spk;
+static DEFINE_SPINLOCK(btv_lock);
+static bool btv_on, btv_out_started;
+static u32 btv_rd, btv_wr, btv_clr;	/* frame positions */
+
+static u32 btv_pos(u32 reg, u32 ofs, u32 frame)
+{
+	u32 pos = readl(btv_spk->afe + reg) - ((u32)AUDIO_SRAM_PHYS + ofs);
+
+	return pos < BTV_RING ? pos / frame : 0;
+}
+
+static void btv_ring_setup(u32 msb_reg, u32 ofs)
+{
+	u32 base = (u32)AUDIO_SRAM_PHYS + ofs;
+
+	memset_io(btv_spk->sram + ofs, 0, BTV_RING);
+	writel(0, btv_spk->afe + msb_reg);
+	writel(base, btv_spk->afe + msb_reg + 0x4);
+	writel(0, btv_spk->afe + msb_reg + 0x10);
+	writel(base + BTV_RING - 1, btv_spk->afe + msb_reg + 0x14);
+}
+
+int pd2502_bt_voice_start(void)
+{
+	struct mt6993_spk *spk;
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&btv_lock, flags);
+	spk = btv_spk;
+	if (!spk || btv_on) {
+		spin_unlock_irqrestore(&btv_lock, flags);
+		return spk ? -EBUSY : -ENODEV;
+	}
+	spin_lock(&spk->lock);
+	for (i = 0; i < 5; i++)
+		writel(0, spk->afe + AUDIO_TOP_CON0 + i * 4);
+	writel(0x375, spk->afe + AFE_APLL2_TUNER_CFG);
+	afe_rmw(spk, AUDIO_ENGEN_CON0, 0, BIT(3) | BIT(1) | BIT(0));
+	for (i = 237; i <= 240; i++)		/* BCK, LRCK, from chip, to chip */
+		mt6993_gpio_set_mode(spk, i, 1);
+
+	/* as for the speakers: the IN side makes the clocks, the OUT side follows */
+	afe_rmw(spk, ETDM_4_7_COWORK_CON2, 0xf0f, (4 << 8) | 0xc);
+	writel(0x01f09065, spk->afe + ETDM_IN6_CON0 + 0x4);
+	writel(0x44044400, spk->afe + ETDM_IN6_CON0 + 0x8);
+	writel(0x00000006, spk->afe + ETDM_IN6_CON0 + 0xc);	/* 8 kHz */
+	writel(0x00000000, spk->afe + ETDM_IN6_CON0 + 0x10);
+	writel(0x200184c5, spk->afe + ETDM_OUT6_CON0 + 0x4);
+	writel(0x04f00406, spk->afe + ETDM_OUT6_CON0 + 0x8);
+	writel(0x76543210, spk->afe + ETDM_OUT6_CON0 + 0xc);
+	writel(0x00000440, spk->afe + ETDM_OUT6_CON0 + 0x10);
+	writel(0x00000000, spk->afe + ETDM_OUT6_CON0 + 0x14);
+
+	writel(BIT(6), spk->afe + AFE_CONN020_5);
+	writel(BIT(7), spk->afe + AFE_CONN021_5);
+	writel(BIT(14), spk->afe + AFE_CONN148_2);
+	writel(BIT(15), spk->afe + AFE_CONN149_2);
+	btv_ring_setup(AFE_VUL1_BASE_MSB, BTV_IN_OFS);
+	btv_ring_setup(AFE_DL23_BASE_MSB, BTV_OUT_OFS);
+	/* 8 kHz stereo, S32 in and S16 out */
+	afe_rmw(spk, AFE_VUL1_CON0, MEMIF_ON | (0x1f << 8) | BIT(5) | BIT(4) | 7, 2);
+	writel(0x00330068, spk->afe + AFE_DL23_CON0);
+	writel(0x109ff801, spk->afe + ETDM_IN6_CON0);
+	writel(0x109ff823, spk->afe + ETDM_OUT6_CON0);
+	afe_rmw(spk, AFE_VUL1_CON0, 0, MEMIF_ON);
+	afe_rmw(spk, AFE_DL23_CON0, 0, MEMIF_ON);
+	btv_rd = 0;
+	btv_clr = 0;
+	btv_out_started = false;
+	btv_on = true;
+	spin_unlock(&spk->lock);
+	spin_unlock_irqrestore(&btv_lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(pd2502_bt_voice_start);
+
+void pd2502_bt_voice_stop(void)
+{
+	struct mt6993_spk *spk;
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&btv_lock, flags);
+	spk = btv_spk;
+	if (spk && btv_on) {
+		spin_lock(&spk->lock);
+		afe_rmw(spk, AFE_VUL1_CON0, MEMIF_ON, 0);
+		afe_rmw(spk, AFE_DL23_CON0, MEMIF_ON, 0);
+		afe_rmw(spk, ETDM_OUT6_CON0, BIT(0), 0);
+		afe_rmw(spk, ETDM_IN6_CON0, BIT(0), 0);
+		writel(0, spk->afe + AFE_CONN020_5);
+		writel(0, spk->afe + AFE_CONN021_5);
+		writel(0, spk->afe + AFE_CONN148_2);
+		writel(0, spk->afe + AFE_CONN149_2);
+		for (i = 237; i <= 240; i++)
+			mt6993_gpio_set_mode(spk, i, 0);
+		btv_on = false;
+		spin_unlock(&spk->lock);
+	}
+	spin_unlock_irqrestore(&btv_lock, flags);
+}
+EXPORT_SYMBOL_GPL(pd2502_bt_voice_stop);
+
+/* Takes exactly @n samples from the headset, or returns false if they aren't there yet. */
+bool pd2502_bt_voice_read(s16 *buf, unsigned int n)
+{
+	unsigned long flags;
+	unsigned int i;
+	u32 pos;
+	bool ok = false;
+
+	spin_lock_irqsave(&btv_lock, flags);
+	if (!btv_on)
+		goto out;
+	/* silence what has been played, so a late sender repeats nothing */
+	pos = btv_pos(AFE_DL23_CUR, BTV_OUT_OFS, 4);
+	for (; btv_clr != pos; btv_clr = (btv_clr + 1) % BTV_FRAMES)
+		writel(0, btv_spk->sram + BTV_OUT_OFS + btv_clr * 4);
+
+	pos = btv_pos(AFE_VUL1_CUR, BTV_IN_OFS, 8);
+	if ((pos + BTV_IN_FRAMES - btv_rd) % BTV_IN_FRAMES < n)
+		goto out;
+	for (i = 0; i < n; i++) {
+		buf[i] = readl(btv_spk->sram + BTV_IN_OFS + btv_rd * 8) >> 16;
+		btv_rd = (btv_rd + 1) % BTV_IN_FRAMES;
+	}
+	ok = true;
+out:
+	spin_unlock_irqrestore(&btv_lock, flags);
+	return ok;
+}
+EXPORT_SYMBOL_GPL(pd2502_bt_voice_read);
+
+void pd2502_bt_voice_write(const s16 *buf, unsigned int n)
+{
+	unsigned long flags;
+	u32 pos, lead;
+	unsigned int i;
+
+	spin_lock_irqsave(&btv_lock, flags);
+	if (btv_on) {
+		pos = btv_pos(AFE_DL23_CUR, BTV_OUT_OFS, 4);
+		lead = (btv_wr + BTV_FRAMES - pos) % BTV_FRAMES;
+		/* first packet, ran dry, or far too much queued: start over */
+		if (!btv_out_started || lead < 16 || lead + n > BTV_FRAMES / 2)
+			btv_wr = (pos + BTV_LEAD) % BTV_FRAMES;
+		btv_out_started = true;
+		for (i = 0; i < n; i++) {
+			writel((u16)buf[i] | (u32)(u16)buf[i] << 16,
+			       btv_spk->sram + BTV_OUT_OFS + btv_wr * 4);
+			btv_wr = (btv_wr + 1) % BTV_FRAMES;
+		}
+	}
+	spin_unlock_irqrestore(&btv_lock, flags);
+}
+EXPORT_SYMBOL_GPL(pd2502_bt_voice_write);
+
+static void btv_attach(struct mt6993_spk *spk)
+{
+	unsigned long flags;
+
+	if (!spk)
+		pd2502_bt_voice_stop();
+	spin_lock_irqsave(&btv_lock, flags);
+	btv_spk = spk;
+	spin_unlock_irqrestore(&btv_lock, flags);
+}
+
 static int mt6993_spk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -617,6 +1216,8 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 	spin_lock_init(&spk->lock);
 	mutex_init(&spk->i2c_lock);
 	hrtimer_setup(&spk->timer, mt6993_spk_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&spk->mic_timer, mic_timer_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	spk->mic_gain = 5;	/* +30 dB */
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
@@ -651,9 +1252,16 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 	mutex_unlock(&spk->i2c_lock);
 	aw88460_power(spk, false);
 
+	spk->mic_pmic = mic_find_pmic();
+	if (!spk->mic_pmic)
+		dev_warn(dev, "mic supply not found, no recording\n");
+
 	ret = snd_card_new(dev, SNDRV_DEFAULT_IDX1, "MT6993Audio", THIS_MODULE, 0, &spk->card);
-	if (ret)
+	if (ret) {
+		if (spk->mic_pmic)
+			put_device(&spk->mic_pmic->dev);
 		return ret;
+	}
 
 	strscpy(spk->card->driver, DRV_NAME, sizeof(spk->card->driver));
 	strscpy(spk->card->shortname, "Vivo X300 Pro Speakers", sizeof(spk->card->shortname));
@@ -661,14 +1269,15 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 		 "Vivo X300 Pro MT6993 AFE + Dual AW88460 (0x%04x/0x%04x)",
 		 spk->aw_id[0], spk->aw_id[1]);
 
-	ret = snd_pcm_new(spk->card, "Speakers", 0, 1, 0, &spk->pcm);
+	ret = snd_pcm_new(spk->card, "Speakers", 0, 1, 1, &spk->pcm);
 	if (ret)
 		goto err_card;
 	spk->pcm->private_data = spk;
 	strscpy(spk->pcm->name, "MT6993 ETDM4 Stereo Speakers", sizeof(spk->pcm->name));
 	snd_pcm_set_ops(spk->pcm, SNDRV_PCM_STREAM_PLAYBACK, &mt6993_pcm_ops);
+	snd_pcm_set_ops(spk->pcm, SNDRV_PCM_STREAM_CAPTURE, &mic_ops);
 	snd_pcm_set_managed_buffer_all(spk->pcm, SNDRV_DMA_TYPE_DEV, dev,
-				       AUDIO_SRAM_SIZE, AUDIO_SRAM_SIZE);
+				       PLAY_SRAM_SIZE, PLAY_SRAM_SIZE);
 
 	for (i = 0; i < ARRAY_SIZE(mt6993_ctls); i++) {
 		ret = snd_ctl_add(spk->card, snd_ctl_new1(&mt6993_ctls[i], spk));
@@ -676,9 +1285,16 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 			goto err_card;
 	}
 
+	for (i = 0; i < ARRAY_SIZE(mic_ctls); i++) {
+		ret = snd_ctl_add(spk->card, snd_ctl_new1(&mic_ctls[i], spk));
+		if (ret)
+			goto err_card;
+	}
+
 	ret = snd_card_register(spk->card);
 	if (ret)
 		goto err_card;
+	btv_attach(spk);
 
 	platform_set_drvdata(pdev, spk);
 	dev_info(dev, "ALSA stereo speaker card registered (Vivo Music profile loaded)\n");
@@ -686,6 +1302,8 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 
 err_card:
 	snd_card_free(spk->card);
+	if (spk->mic_pmic)
+		put_device(&spk->mic_pmic->dev);
 	return ret;
 }
 
@@ -696,7 +1314,12 @@ static void mt6993_spk_remove(struct platform_device *pdev)
 	hrtimer_cancel(&spk->timer);
 	mt6993_afe_stop_hw(spk);
 	aw88460_power(spk, false);
-	snd_card_free(spk->card);
+	btv_attach(NULL);
+	snd_card_free(spk->card);	/* closes the streams first */
+	if (spk->mic_pmic) {
+		mic_power(spk, false);
+		put_device(&spk->mic_pmic->dev);
+	}
 }
 
 static struct platform_driver mt6993_spk_driver = {

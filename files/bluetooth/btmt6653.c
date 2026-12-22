@@ -16,6 +16,7 @@
 #include <linux/io.h>
 #include <linux/irqdomain.h>
 #include <linux/hex.h>
+#include <linux/hrtimer.h>
 #include <linux/if_ether.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
@@ -122,6 +123,13 @@ struct bt6653 {
 	struct work_struct reload_work;
 	bool irq_on;
 	int crash_lines;
+
+	/* call audio, see bt_voice_event() */
+	struct hrtimer voice_timer;
+	bool voice;
+	u16 voice_handle;
+	unsigned long voice_rx, voice_tx;
+	int voice_level, voice_gain;	/* 8.8 fixed point */
 };
 
 static struct bt6653 bt;
@@ -813,6 +821,153 @@ static void bt_reload_work(struct work_struct *work)
 	spin_unlock_irqrestore(&bt.lock, flags);
 }
 
+/* ---- call audio ----
+ *
+ * The chip has call audio on an I2S wire to the sound block instead of in HCI packets,
+ * and stops taking any UART data once it is sent one. The sound driver runs the wire;
+ * here its samples become the HCI packets that everything above expects. CVSD only.
+ */
+#define VOICE_SAMPLES	60		/* 7.5 ms at 8 kHz */
+
+int pd2502_bt_voice_start(void);
+void pd2502_bt_voice_stop(void);
+bool pd2502_bt_voice_read(s16 *buf, unsigned int n);
+void pd2502_bt_voice_write(const s16 *buf, unsigned int n);
+
+static typeof(pd2502_bt_voice_start) *voice_start;
+static typeof(pd2502_bt_voice_stop) *voice_stop;
+static typeof(pd2502_bt_voice_read) *voice_read;
+static typeof(pd2502_bt_voice_write) *voice_write;
+static DEFINE_MUTEX(voice_mutex);
+
+static void voice_put(void)
+{
+	if (voice_start)
+		symbol_put(pd2502_bt_voice_start);
+	if (voice_stop)
+		symbol_put(pd2502_bt_voice_stop);
+	if (voice_read)
+		symbol_put(pd2502_bt_voice_read);
+	if (voice_write)
+		symbol_put(pd2502_bt_voice_write);
+	voice_start = NULL;
+	voice_stop = NULL;
+	voice_read = NULL;
+	voice_write = NULL;
+}
+
+/*
+ * Headset microphones can arrive 40 dB below full scale: automatic gain. Follows the
+ * peak level, at once when it gets louder and over about 2 s when it gets quieter.
+ */
+#define VOICE_TARGET	12000		/* peak level aimed for */
+#define VOICE_MIN_LEVEL	150		/* limits the gain to 80, 38 dB */
+#define VOICE_MUTE	90		/* packets: the decoder starts with a loud burst */
+
+static void bt_voice_gain(s16 *buf)
+{
+	int i, gain, peak = 0;
+
+	if (bt.voice_rx < VOICE_MUTE) {
+		memset(buf, 0, VOICE_SAMPLES * sizeof(*buf));
+		return;
+	}
+	for (i = 0; i < VOICE_SAMPLES; i++)
+		peak = max(peak, abs((int)buf[i]));
+	bt.voice_level -= bt.voice_level / 256;
+	bt.voice_level = max3(bt.voice_level, peak << 8, VOICE_MIN_LEVEL << 8);
+	gain = max((VOICE_TARGET << 16) / bt.voice_level, 256);	/* 8.8 fixed point */
+	for (i = 0; i < VOICE_SAMPLES; i++) {
+		/* glide up, drop at once */
+		int g = gain <= bt.voice_gain ? gain :
+			bt.voice_gain + (gain - bt.voice_gain) * i / VOICE_SAMPLES;
+
+		buf[i] = clamp(buf[i] * g / 256, S16_MIN, S16_MAX);
+	}
+	bt.voice_gain = gain;
+}
+
+static enum hrtimer_restart bt_voice_timer(struct hrtimer *t)
+{
+	s16 buf[VOICE_SAMPLES];
+	struct sk_buff *skb;
+
+	while (voice_read(buf, VOICE_SAMPLES)) {
+		bt_voice_gain(buf);
+		skb = bt_skb_alloc(HCI_SCO_HDR_SIZE + sizeof(buf), GFP_ATOMIC);
+		if (!skb)
+			break;
+		hci_skb_pkt_type(skb) = HCI_SCODATA_PKT;
+		put_unaligned_le16(bt.voice_handle, skb_put(skb, 2));
+		skb_put_u8(skb, sizeof(buf));
+		skb_put_data(skb, buf, sizeof(buf));
+		bt.voice_rx++;
+		skb_queue_tail(&bt.rxq, skb);
+		queue_work(system_highpri_wq, &bt.rx_work);
+	}
+	hrtimer_forward_now(t, us_to_ktime(2500));
+	return HRTIMER_RESTART;
+}
+
+static void bt_voice_stop(void)
+{
+	mutex_lock(&voice_mutex);
+	if (bt.voice) {
+		bt.voice = false;
+		hrtimer_cancel(&bt.voice_timer);
+		voice_stop();
+		voice_put();
+		bt_dev_info(bt.hdev, "call audio off, %lu packets in, %lu out", bt.voice_rx,
+			    bt.voice_tx);
+	}
+	mutex_unlock(&voice_mutex);
+}
+
+static void bt_voice_begin(u16 handle, u8 air_mode)
+{
+	int ret = -ENODEV;
+
+	bt_voice_stop();
+	if (air_mode != 0x02) {
+		bt_dev_warn(bt.hdev, "no audio for air mode %u calls, only CVSD", air_mode);
+		return;
+	}
+	mutex_lock(&voice_mutex);
+	voice_start = symbol_get(pd2502_bt_voice_start);
+	voice_stop = symbol_get(pd2502_bt_voice_stop);
+	voice_read = symbol_get(pd2502_bt_voice_read);
+	voice_write = symbol_get(pd2502_bt_voice_write);
+	if (voice_start && voice_stop && voice_read && voice_write)
+		ret = voice_start();
+	if (ret) {
+		voice_put();
+		bt_dev_err(bt.hdev, "no call audio, sound driver: %d", ret);
+	} else {
+		bt.voice_handle = handle;
+		bt.voice_rx = 0;
+		bt.voice_tx = 0;
+		bt.voice_level = 0;
+		bt.voice_gain = 256;
+		bt.voice = true;
+		hrtimer_start(&bt.voice_timer, us_to_ktime(2500), HRTIMER_MODE_REL);
+		bt_dev_info(bt.hdev, "call audio on");
+	}
+	mutex_unlock(&voice_mutex);
+}
+
+/* A packet for the headset: to the wire, never to the UART. */
+static void bt_voice_send(struct sk_buff *skb)
+{
+	mutex_lock(&voice_mutex);
+	if (bt.voice && skb->len > HCI_SCO_HDR_SIZE) {
+		voice_write((const s16 *)(skb->data + HCI_SCO_HDR_SIZE),
+			    (skb->len - HCI_SCO_HDR_SIZE) / 2);
+		bt.voice_tx++;
+	}
+	mutex_unlock(&voice_mutex);
+	kfree_skb(skb);
+}
+
 static void bt_rx_work(struct work_struct *work)
 {
 	struct sk_buff *skb;
@@ -841,6 +996,19 @@ static void bt_rx_work(struct work_struct *work)
 			skb_put_u8(skb, 0);
 			skb->data[1]++;
 		}
+		if (hci_skb_pkt_type(skb) == HCI_EVENT_PKT && skb->len == 19 &&
+		    skb->data[0] == HCI_EV_SYNC_CONN_COMPLETE && !skb->data[2]) {
+			u16 handle = get_unaligned_le16(&skb->data[3]);
+			u8 air_mode = skb->data[18];
+
+			hci_recv_frame(bt.hdev, skb);
+			bt_voice_begin(handle, air_mode);
+			continue;
+		}
+		if (hci_skb_pkt_type(skb) == HCI_EVENT_PKT && skb->len == 6 &&
+		    skb->data[0] == HCI_EV_DISCONN_COMPLETE && bt.voice &&
+		    get_unaligned_le16(&skb->data[3]) == bt.voice_handle)
+			bt_voice_stop();
 		hci_recv_frame(bt.hdev, skb);
 	}
 }
@@ -922,6 +1090,8 @@ static void bt_irq_mode(bool on)
 		synchronize_irq(bt.irq);
 		flush_work(&bt.reload_work);
 		cancel_work_sync(&bt.rx_work);
+		bt_voice_stop();
+		cancel_work_sync(&bt.rx_work);	/* the voice timer may have queued it */
 		skb_queue_purge(&bt.rxq);
 	}
 }
@@ -958,6 +1128,8 @@ static int bt_setup(struct hci_dev *hdev)
 	static const u8 addr_evt[] = { 0x04, 0x0e, 0x04, 0x01, 0x1a, 0xfc, 0x00 };
 	static const u8 reset[] = { 0x01, 0x03, 0x0c, 0x00 };
 	static const u8 reset_evt[] = { 0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+	static const u8 voice_cmd[] = { 0x01, 0x72, 0xfc, 0x04, 0x49, 0x00, 0x80, 0x00 };
+	static const u8 voice_evt[] = { 0x04, 0x0e, 0x04, 0x01, 0x72, 0xfc, 0x00 };
 	u8 addr_cmd[10] = { 0x01, 0x1a, 0xfc, 0x06 };
 	ktime_t t0 = ktime_get();
 	int ret, tries;
@@ -989,6 +1161,11 @@ static int bt_setup(struct hci_dev *hdev)
 		if (ret)
 			return ret;
 	}
+	/* call audio on the I2S wire, bytes as stock */
+	ret = bt_cmd("voice wire", voice_cmd, sizeof(voice_cmd), voice_evt, sizeof(voice_evt),
+		     1000, true);
+	if (ret)
+		return ret;
 	/* requested while still polling; later requests are handled from the IRQ */
 	if (bt.reload_req >= 0) {
 		ret = bt_load_index(bt.reload_req);
@@ -1024,7 +1201,10 @@ static int bt_send(struct hci_dev *hdev, struct sk_buff *skb)
 		break;
 	case HCI_SCODATA_PKT:
 		hdev->stat.sco_tx++;
-		break;
+		if (skb_linearize(skb))
+			return -ENOMEM;
+		bt_voice_send(skb);
+		return 0;
 	}
 	if (skb_linearize(skb) || skb_cow_head(skb, 1))
 		return -ENOMEM;
@@ -1085,6 +1265,8 @@ static int bt_register(void)
 	hdev->send = bt_send;
 	SET_HCIDEV_DEV(hdev, &bt.pdev->dev);
 	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+	/* that command names HCI as the audio path and leaves the wire silent */
+	hci_set_quirk(hdev, HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN);
 
 	ret = request_irq(bt.irq, bt_irq, 0, DRV, &bt);
 	if (ret)
@@ -1166,6 +1348,7 @@ static int __init bt_init(void)
 	skb_queue_head_init(&bt.txq);
 	skb_queue_head_init(&bt.rxq);
 	INIT_WORK(&bt.rx_work, bt_rx_work);
+	hrtimer_setup(&bt.voice_timer, bt_voice_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	INIT_WORK(&bt.reload_work, bt_reload_work);
 	bt.reload_req = -1;
 	gpiod_add_lookup_table(&bt_gpios);
