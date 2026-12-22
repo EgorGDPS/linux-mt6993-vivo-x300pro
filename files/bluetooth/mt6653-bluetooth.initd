@@ -1,0 +1,55 @@
+#!/sbin/openrc-run
+
+description="MT6653 Bluetooth driver loader for Vivo X300 Pro (PD2502)"
+
+DIR=/usr/local/lib/mt6653/bt
+SET=/var/lib/kmod-sets/$(uname -r)$DIR
+# Present while loading. If a boot dies in here, the next one skips Bluetooth.
+GUARD=/var/lib/mt6653-bluetooth.loading
+
+depend() {
+	need localmount
+	use kmod-sets
+	after kmod-sets mt6653-wifi
+	before bluetooth
+}
+
+start() {
+	ebegin "Loading MT6653 Bluetooth driver"
+	if [ -d /sys/module/btmt6653 ]; then
+		eend 0
+		return 0
+	fi
+	if [ ! -f "$SET/btmt6653.ko" ]; then
+		ewarn "no Bluetooth modules for $(uname -r), skipping"
+		eend 0
+		return 0
+	fi
+	if [ -e "$GUARD" ]; then
+		eerror "the last load did not finish; remove $GUARD to try again"
+		eend 1
+		return 1
+	fi
+	touch "$GUARD" && sync
+
+	[ -d /sys/module/rfkill ] || insmod /usr/local/lib/mt6653/rfkill.ko
+	for m in kpp ecc ecdh_generic bluetooth rfcomm bnep hidp uhid; do
+		[ -d /sys/module/$m ] || insmod $DIR/$m.ko || {
+			rm -f "$GUARD"
+			eend 1 "$m failed"
+			return 1
+		}
+	done
+	insmod $DIR/btmt6653.ko ${bdaddr:+bdaddr=$bdaddr} $btmt6653_args
+	ret=$?
+	# the chip starts in the background, about 2.5 s; clear the guard after that
+	( sleep 15; rm -f "$GUARD"; sync ) >/dev/null 2>&1 &
+	eend $ret
+}
+
+stop() {
+	ebegin "Unloading MT6653 Bluetooth driver"
+	[ -d /sys/module/btmt6653 ] && rmmod btmt6653
+	rm -f "$GUARD"
+	eend 0
+}
