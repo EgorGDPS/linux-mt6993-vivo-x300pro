@@ -1,0 +1,38 @@
+# MT6993 5G/LTE modem (MD1)
+
+Out-of-tree modules and userspace that boot the MediaTek MD1 modem on mainline
+Linux and carry mobile data (LTE + 5G NSA) through ModemManager.
+
+Tested only on vivo X300 Pro (`PD2502`, early silicon, `sw_ver` 1) on Linux 7.3,
+about 99 Mbit/s down and 39 up. SMS and calls are untested; there is no IMS/VoLTE.
+
+| File | Role |
+|---|---|
+| `md1_bringup.c` | power on and release MD1 |
+| `md1_rf.c` | MT6661 RF rails (PD2502 values; check your board) |
+| `md1_ccif_hs2.c` | CCIF handshake, exposes `/dev/md1ccci` |
+| `mt6993_dpmaif.c` | DPMAIF data path and WWAN ports |
+| `regs/` | MediaTek's GPL DPMAIF register headers |
+| `md1d.py`, `md1fs.py` | answers the modem's FS and RPC requests |
+| `md_start.sh` | one-shot modem boot, run on the phone from `/root/modem` |
+| `atc.py`, `atd.py`, `at.py`, `atsafe.py` | allow-listed AT tools for debugging |
+| `modemmanager/` | ModemManager `mtk-ccci` plugin, against upstream `2c0ecd73` |
+
+## Build
+
+Build the kernel and its modules first (`CONFIG_WWAN=m`, `CONFIG_GNSS=m`), then:
+
+```bash
+make -C <linux> M=$PWD ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
+```
+
+## Safety
+
+- The modem only ever gets **copies** of `nvdata`, `nvcfg`, `protect1` and `protect2`.
+  Never write those partitions.
+- Use the patched ModemManager only. A stock build probes SIM PIN retries with raw
+  card commands.
+- On `sw_ver` 1 silicon the `va10` rail must stay off, or the PMIC resets the phone.
+- RF and GPIO values (`md1d.py` reads GPIO 60) are from PD2502.
+
+Autostart on a phone is board integration; see the board repository.

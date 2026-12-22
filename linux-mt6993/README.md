@@ -13,6 +13,7 @@ Board-specific device trees, panel/touchscreen drivers, and boot-image packing l
   - `panthor` Mali-G1-Ultra (`0xe880`, Arch 14.8) with combined `IRQAW` (`GIC_SPI 731`) and CSF firmware (`arm/mali/arch14.8/mali_csffw.bin`)
   - `mtk-mfg-pmdomain` with MT6993 GPUEB/GHPM (`spm-mfg0` + `clk_cfg_6` mux/gate) and 57-step OPP table (`390..1716 MHz`)
 - **Display bringup**: `mt6993_simplefb_flush` command-mode DSI bridge (including clearing LK's secondary `ovl_exdma4` overlay buffer)
+- **Cellular modem**: MD1 boot, CCIF and DPMAIF data path with a ModemManager plugin ([modem/](modem/README.md))
 - **Early boot & debug**: ARM64 EL2/GCS/TCR2/PIE guards and `mt6993_early_ramoops` earlycon
 
 ## Device-Specific Reference Patches
