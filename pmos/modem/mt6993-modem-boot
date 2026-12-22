@@ -1,0 +1,47 @@
+#!/bin/sh
+# Boot the modem once per phone boot and keep its file/RPC service running.
+# Skips itself after two boots in a row that never got healthy, so a modem
+# crash that resets the phone cannot turn into a boot loop.
+MODEM_DIR=${MODEM_DIR:-/root/modem}
+STATE=${STATE:-/var/lib/mt6993-modem}
+MM=${MM:-/usr/sbin/ModemManager}
+PORT=${PORT:-/dev/wwan0at0}
+DISABLE=${DISABLE:-/etc/mt6993-modem.disable}
+HEALTHY_AFTER=${HEALTHY_AFTER:-60}
+
+say() { echo "$(date '+%F %T') $*"; }
+
+[ -e "$DISABLE" ] && { say "disabled by $DISABLE"; exit 0; }
+[ -e "$PORT" ] && { say "modem already running"; exit 0; }
+# A stock daemon probes SIM PIN retries with raw card commands: never give it the modem.
+grep -q mt6993-dpmaif "$MM" 2>/dev/null || { say "$MM lacks the mtk-ccci plugin, not starting"; exit 1; }
+
+mkdir -p "$STATE"
+fails=$(cat "$STATE/unhealthy" 2>/dev/null || echo 0)
+if [ "$fails" -ge 2 ]; then
+	say "last $fails starts never got healthy; remove $STATE/unhealthy to try again"
+	exit 1
+fi
+echo $((fails + 1)) >"$STATE/unhealthy"
+sync
+
+# md_start.sh clears the kernel log, so keep the boot messages.
+dmesg >"$STATE/dmesg.boot" 2>/dev/null
+cd "$MODEM_DIR" || exit 1
+./md_start.sh >/dev/null || { say "md_start.sh failed"; exit 1; }
+
+# md1d prints every packet; keep only what matters.
+(python3 -u md1d.py 1000000000 2>&1 |
+	grep --line-buffered -E 'EXCEPTION|!!|NORMAL_BOOT|Traceback|Error') &
+service=$!
+
+sleep "$HEALTHY_AFTER"
+if [ -e "$PORT" ] && kill -0 "$service" 2>/dev/null; then
+	rm -f "$STATE/unhealthy"
+	sync
+	say "modem up"
+else
+	say "modem did not come up"
+fi
+wait "$service"
+say "modem service ended"

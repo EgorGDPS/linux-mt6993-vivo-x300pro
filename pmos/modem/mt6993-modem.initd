@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+# Start the MT6993 5G modem at boot.
+description="MT6993 cellular modem"
+
+depend() {
+	need localmount
+	use dbus
+	after local mt6993-periph
+	before networkmanager
+}
+
+start() {
+	ebegin "Starting modem (in the background)"
+	/usr/local/sbin/mt6993-modem-boot >>/var/log/mt6993-modem.log 2>&1 </dev/null &
+	eend 0
+}
