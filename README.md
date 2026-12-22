@@ -1,5 +1,8 @@
 # Mainline Linux for vivo X300 Pro (PD2502)
 
+> **Branch `linux-7.3`: for Linux `v7.3` only.** Each kernel version has its own branch.
+> `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
+
 Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of the generic MediaTek MT6993 SoC tree ([EgorGDPS/linux-mt6993](https://github.com/EgorGDPS/linux-mt6993)).
 
 ## What Lives Here (Board-Specific)
@@ -13,16 +16,16 @@ All generic MT6993 SoC drivers (`mt6993.dtsi`, clocks, pinctrl, Panthor Mali-G1-
 
 ## Syncing the generic kernel
 
-Land shared changes in the generic repository first. From the root of this Vivo checkout, import its commits with their original IDs using `git subtree pull --prefix=linux-mt6993 https://github.com/EgorGDPS/linux-mt6993.git main`. Keep PD2502 changes in the top-level board layer.
+Land shared changes in the generic repository first. From the root of this Vivo checkout, import its commits with their original IDs using `git subtree pull --prefix=linux-mt6993 https://github.com/EgorGDPS/linux-mt6993.git linux-7.3`. Keep PD2502 changes in the top-level board layer.
 
 ## Usage
 
 `apply_tree.sh` accepts an explicit SoC checkout as its second argument. Without one, it checks for a sibling `linux-mt6993` checkout first, then uses the bundled subtree.
 
 ```bash
-git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
-git clone https://github.com/EgorGDPS/linux-mt6993.git
-git clone https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro.git
+git clone --depth 1 --branch v7.3 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
+git clone --branch linux-7.3 https://github.com/EgorGDPS/linux-mt6993.git
+git clone --branch linux-7.3 https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro.git
 
 ./linux-mt6993-vivo-x300pro/scripts/apply_tree.sh linux-mainline linux-mt6993
 

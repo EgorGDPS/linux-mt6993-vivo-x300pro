@@ -1,0 +1,83 @@
+diff --git a/drivers/pci/controller/pcie-mediatek-gen3.c b/drivers/pci/controller/pcie-mediatek-gen3.c
+index 43fbd00f6a08adff57524b4a00580dff1a2b71ae..5bed0194e60a89de70fa5ea8bedf5155e1e210cc 100644
+--- a/drivers/pci/controller/pcie-mediatek-gen3.c
++++ b/drivers/pci/controller/pcie-mediatek-gen3.c
+@@ -111,6 +111,9 @@
+ #define PCIE_MSI_SET_ADDR_HI_BASE	0xc80
+ #define PCIE_MSI_SET_ADDR_HI_OFFSET	0x04
+ 
++#define PCIE_ULTRA_SETTING_REG		0x3d0
++#define PCIE_AXI_TAG_EN			BIT(3)
++
+ #define PCIE_RESOURCE_CTRL_REG		0xd2c
+ #define PCIE_RSRC_SYS_CLK_RDY_TIME_MASK	GENMASK(7, 0)
+ 
+@@ -591,6 +594,15 @@ static int mtk_pcie_startup_port(struct mtk_gen3_pcie *pcie)
+ 		goto err_power_down_device;
+ 	}
+ 
++	/* MT6653 uses the upper bits of the transaction tag to identify
++	 * the requesting master. Restore the root port setting on resume.
++	 */
++	if (of_device_is_compatible(pcie->dev->of_node, "mediatek,mt6993-pcie") &&
++	    of_property_read_bool(pcie->dev->of_node, "mediatek,axi-tag")) {
++		val = readl(pcie->base + PCIE_ULTRA_SETTING_REG);
++		writel(val | PCIE_AXI_TAG_EN, pcie->base + PCIE_ULTRA_SETTING_REG);
++	}
++
+ 	pci_host_common_link_train_delay(pcie->max_link_speed);
+ 
+ 	return 0;
+@@ -1407,8 +1419,10 @@ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt8192 = {
+ static int mtk_pcie_mt6993_power_up(struct mtk_gen3_pcie *pcie)
+ {
+ 	struct device *dev = pcie->dev;
+-	struct gpio_desc *pmic_en, *por_rst;
++	struct gpio_desc *pmic_en, *por_rst, *wf_rst, *dfd;
+ 	struct regmap *pextpcfg;
++	bool pd2502 = of_machine_is_compatible("vivo,pd2502");
++	int initial;
+ 	u32 val;
+ 	int err;
+ 
+@@ -1417,11 +1431,38 @@ static int mtk_pcie_mt6993_power_up(struct mtk_gen3_pcie *pcie)
+ 	if (IS_ERR(por_rst))
+ 		return dev_err_probe(dev, PTR_ERR(por_rst), "failed to get por-reset gpio\n");
+ 
+-	pmic_en = devm_gpiod_get_optional(dev, "pmic-en", GPIOD_OUT_HIGH);
++	/* Match wlan_pre_pwr_on(): drive WF_RST (GPIO 250) high before PMIC_EN */
++	wf_rst = devm_gpiod_get_optional(dev, "wf-rst", GPIOD_OUT_HIGH);
++	if (IS_ERR(wf_rst))
++		return dev_err_probe(dev, PTR_ERR(wf_rst), "failed to get wf-rst gpio\n");
++	if (wf_rst)
++		dev_info(dev, "PD2502 WF_RST driven high before PMIC_EN\n");
++
++	pmic_en = devm_gpiod_get_optional(dev, "pmic-en",
++					  pd2502 ? GPIOD_ASIS : GPIOD_OUT_HIGH);
+ 	if (IS_ERR(pmic_en))
+ 		return dev_err_probe(dev, PTR_ERR(pmic_en), "failed to get pmic-en gpio\n");
+-	if (pmic_en)
++	if (pmic_en && pd2502) {
++		/* Match connv3 before link training, while POR stays low. */
++		initial = gpiod_get_value_cansleep(pmic_en);
++		err = gpiod_direction_output(pmic_en, 0);
++		if (err)
++			return dev_err_probe(dev, err, "cannot disable PMIC_EN\n");
++		usleep_range(30000, 31000);
++		gpiod_set_value_cansleep(pmic_en, 1);
++		usleep_range(20000, 21000);
++		/* Match connv3_plt_pinctrl_dfd_trigger_mt6993(0): DFD low after PMIC_EN */
++		dfd = devm_gpiod_get_optional(dev, "dfd", GPIOD_OUT_LOW);
++		if (IS_ERR(dfd))
++			return dev_err_probe(dev, PTR_ERR(dfd), "failed to get dfd gpio\n");
++		usleep_range(10000, 11000);
++		dev_info(dev, "PD2502 PMIC_EN initial=%d low=30ms high=20ms final=%d wf_rst=%d dfd=%d\n",
++			 initial, gpiod_get_value_cansleep(pmic_en),
++			 wf_rst ? gpiod_get_value_cansleep(wf_rst) : -1,
++			 dfd ? gpiod_get_value_cansleep(dfd) : -1);
++	} else if (pmic_en) {
+ 		msleep(50);
++	}
+ 
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_get_sync(dev);
