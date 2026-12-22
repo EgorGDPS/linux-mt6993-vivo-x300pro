@@ -4,7 +4,8 @@
 > `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
 >
 > Ported from 7.3 and **build-tested only, never booted.** The MediaTek vendor Wi-Fi driver used
-> on PD2502 does not build against 7.4 yet.
+> on PD2502 is not part of this repository and needs small changes for 7.4 (key callbacks,
+> `ndo_do_ioctl`).
 
 Generic SoC bringup overlay and patchset for **MediaTek MT6993 (Dimensity 9500)** targeting mainline Linux 7.x (`arm64`).
 
