@@ -15,7 +15,7 @@ if [ -z "$SOC_DIR" ]; then
         TMP_SOC="$(mktemp -d)"
         trap 'rm -rf "$TMP_SOC"' EXIT
         echo "Cloning generic MT6993 SoC tree..."
-        git clone --depth 1 https://github.com/EgorGDPS/linux-mt6993.git "$TMP_SOC"
+        git clone --depth 1 --branch linux-7.4 https://github.com/EgorGDPS/linux-mt6993.git "$TMP_SOC"
         SOC_DIR="$TMP_SOC"
     fi
 fi
@@ -23,12 +23,10 @@ fi
 "$SOC_DIR/scripts/apply_tree.sh" "$KERNEL_DIR"
 
 echo "Applying vivo X300 Pro (PD2502) board files to $KERNEL_DIR..."
-cp -rv "$REPO_DIR/files/"* "$KERNEL_DIR/"
-
-DTS_MAKEFILE="$KERNEL_DIR/arch/arm64/boot/dts/mediatek/Makefile"
-if ! grep -q "mt6993-vivo-pd2502.dtb" "$DTS_MAKEFILE"; then
-    echo 'dtb-$(CONFIG_ARCH_MEDIATEK) += mt6993-vivo-pd2502.dtb' >> "$DTS_MAKEFILE"
-    echo "Added mt6993-vivo-pd2502.dtb to $DTS_MAKEFILE"
-fi
+cp -r "$REPO_DIR/files/." "$KERNEL_DIR/"
+for p in "$REPO_DIR/patches/"*.patch; do
+    echo "Applying patch: $(basename "$p")"
+    git -C "$KERNEL_DIR" apply "$p"
+done
 
 echo "Done."
