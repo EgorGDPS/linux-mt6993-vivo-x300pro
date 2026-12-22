@@ -46,7 +46,8 @@ static bool __init pd_record(struct pd_layout *l, const char *line)
 		if (strcmp(name, expected[i].name))
 			continue;
 		if (map || n != expected[i].size ||
-		    (base != 0xe9000000 && base != 0xea000000) ||
+		    (base != 0xe5000000 && base != 0xe9000000 &&
+		     base != 0xea000000) ||
 		    (l->base && base != l->base))
 			return false;
 		l->seen |= BIT(i);
@@ -57,6 +58,8 @@ static bool __init pd_record(struct pd_layout *l, const char *line)
 		l->conflicts |= BIT(0);
 	if (a < 0xed000000 && a + n > 0xea000000)
 		l->conflicts |= BIT(1);
+	if (a < 0xe8000000 && a + n > 0xe5000000)
+		l->conflicts |= BIT(2);
 	return true;
 }
 
@@ -91,7 +94,8 @@ static u64 __init pd_dma_base(void)
 			return 0;
 	}
 	if (l.seen != 15 || l.scp < l.base + 0x3000000 ||
-	    (l.conflicts & BIT(l.base == 0xea000000)))
+	    (l.conflicts & BIT(l.base == 0xe5000000 ? 2 :
+				   l.base == 0xea000000)))
 		return 0;
 	return l.base + 0x1700000;
 }
