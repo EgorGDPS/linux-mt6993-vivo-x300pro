@@ -1,5 +1,5 @@
 diff --git a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
-index 093f8fac2a2cd708af31db174b5769023b74cb32..d0da5b0df13183e4e709da1c1b76423014fd4be3 100644
+index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce9d757aff 100644
 --- a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
 +++ b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
 @@ -5,6 +5,7 @@
@@ -432,7 +432,17 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..d0da5b0df13183e4e709da1c1b764230
  	}
  
  	return 0;
-@@ -951,17 +1147,19 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+@@ -885,7 +1081,8 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
+ 	config.dev = dev;
+ 	config.read_only = true;
+ 	config.priv = mfg;
+-	config.size = 4;
++	/* The core rejects cell reads past this size. */
++	config.size = GF_REG_SHADER_PRESENT + 4;
+ 	config.word_size = 4;
+ 
+ 	nvdev = devm_nvmem_register(dev, &config);
+@@ -951,17 +1148,19 @@ static int mtk_mfg_probe(struct platform_device *pdev)
  	if (ret)
  		return dev_err_probe(dev, ret, "Couldn't get GPU clocks\n");
  
@@ -461,7 +471,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..d0da5b0df13183e4e709da1c1b764230
  
  	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
  	if (ret)
-@@ -1046,6 +1244,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+@@ -1046,6 +1245,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
  
  static const struct of_device_id mtk_mfg_of_match[] = {
  	{ .compatible = "mediatek,mt8196-gpufreq", .data = &mtk_mfg_mt8196_variant },

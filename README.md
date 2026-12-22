@@ -3,7 +3,7 @@
 > **Branch `linux-7.4`: for Linux `v7.4-rc7` only.** Each kernel version has its own branch.
 > `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
 >
-> Ported from 7.3 and **build-tested only, never booted.** The MediaTek vendor Wi-Fi driver used
+> Ported from 7.3 and **boots on PD2502; GPU, Wi-Fi and 5G work. Still being tested.** The MediaTek vendor Wi-Fi driver used
 > on PD2502 is not part of this repository and needs small changes for 7.4 (key callbacks,
 > `ndo_do_ioctl`).
 
