@@ -5,6 +5,7 @@
  * Copyright (C) 2025, Collabora Ltd.
  */
 
+#include <asm/virt.h>
 #include <linux/completion.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
@@ -530,29 +531,79 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
 	return 0;
 }
 
-static int mtk_mfg_init_shared_mem(struct mtk_mfg *mfg)
+static int mtk_mfg_try_shared_mem(struct mtk_mfg *mfg, phys_addr_t phys, void __iomem *virt)
 {
-	struct device *dev = &mfg->pdev->dev;
 	struct mtk_mfg_ipi_msg msg = {};
 	int ret;
 
-	dev_dbg(dev, "clearing GPUEB shared memory, 0x%X bytes\n", mfg->shared_mem_size);
-	memset_io(mfg->shared_mem, 0, mfg->shared_mem_size);
+	memset_io(virt, 0, mfg->shared_mem_size);
 
 	msg.cmd = CMD_INIT_SHARED_MEM;
-	msg.u.shared_mem.base = mfg->shared_mem_phys;
+	msg.u.shared_mem.base = phys;
 	msg.u.shared_mem.size = mfg->shared_mem_size;
 
 	ret = mtk_mfg_send_ipi(mfg, &msg);
 	if (ret)
 		return ret;
 
-	if (readl(mfg->shared_mem + GF_REG_MAGIC) != GPUEB_MEM_MAGIC) {
-		dev_err(dev, "EB did not initialise shared memory correctly\n");
+	if (readl(virt + GF_REG_MAGIC) != GPUEB_MEM_MAGIC)
 		return -EIO;
-	}
 
 	return 0;
+}
+
+static int mtk_mfg_init_shared_mem(struct mtk_mfg *mfg)
+{
+	struct device *dev = &mfg->pdev->dev;
+	const bool is_el2 = is_hyp_mode_available();
+	const phys_addr_t el2_phys = 0xf6880000; /* me_GPUEB_SHARED in EL2 (GenieZone disabled) */
+	const phys_addr_t el1_phys = mfg->shared_mem_phys; /* DT address (0xf3680000 in EL1) */
+	phys_addr_t order[2];
+	unsigned int i;
+
+	/* Prefer EL2 shared memory when booted in EL2, with auto-fallback to EL1 (and vice versa). */
+	if (is_el2) {
+		order[0] = el2_phys;
+		order[1] = el1_phys;
+	} else {
+		order[0] = el1_phys;
+		order[1] = el2_phys;
+	}
+
+	dev_dbg(dev, "clearing GPUEB shared memory, 0x%X bytes (booted at %s)\n",
+		mfg->shared_mem_size, is_el2 ? "EL2" : "EL1");
+
+	for (i = 0; i < ARRAY_SIZE(order); i++) {
+		phys_addr_t phys = order[i];
+		void __iomem *virt;
+		bool is_alt = (phys != mfg->shared_mem_phys);
+
+		if (i > 0 && phys == order[0])
+			continue;
+
+		virt = is_alt ? devm_ioremap(dev, phys, mfg->shared_mem_size) : mfg->shared_mem;
+		if (!virt)
+			continue;
+
+		if (!mtk_mfg_try_shared_mem(mfg, phys, virt)) {
+			if (is_alt) {
+				mfg->shared_mem = virt;
+				mfg->shared_mem_phys = phys;
+			}
+			dev_info(dev, "GPUEB shared memory initialized at %pa (%s mode%s)\n",
+				 &mfg->shared_mem_phys,
+				 (phys == el2_phys) ? "EL2" : "EL1",
+				 (i > 0) ? ", auto-fallback" : "");
+			return 0;
+		}
+
+		if (is_alt)
+			devm_iounmap(dev, virt);
+	}
+
+	dev_err(dev, "EB did not initialise shared memory correctly (magic=0x%08x at %pa)\n",
+		readl(mfg->shared_mem + GF_REG_MAGIC), &mfg->shared_mem_phys);
+	return -EIO;
 }
 
 static int mtk_mfg_power_control(struct mtk_mfg *mfg, bool enabled)

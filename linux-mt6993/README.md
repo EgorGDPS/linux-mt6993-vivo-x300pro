@@ -15,6 +15,14 @@ Board-specific device trees, panel/touchscreen drivers, and boot-image packing l
 - **Display bringup**: `mt6993_simplefb_flush` command-mode DSI bridge (including clearing LK's secondary `ovl_exdma4` overlay buffer)
 - **Early boot & debug**: ARM64 EL2/GCS/TCR2/PIE guards and `mt6993_early_ramoops` earlycon
 
+## Device-Specific Reference Patches
+
+Some hardware blocks depend on board-specific wiring or battery cell characteristics and are intentionally kept out of this generic SoC tree. Reference implementations tested on **vivo X300 Pro (`PD2502`)** are available in [linux-mt6993-vivo-x300pro](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro):
+
+- **MT6379 Charger & USB-PD (`mt6379-charger.c`, `pd2502-tcpm.h`)**: This repo includes the generic MT6379 charger/gauge driver. Battery-specific OCV/IR calibration (e.g., 4.52 V Si-C pack) and board-specific USB-PD/TCPM wiring can be referenced in [linux-mt6993-vivo-x300pro](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro).
+- **MT6653 Wi-Fi PCIe Power/Reset Sequence (`0016-pci-mediatek-gen3-pd2502-wifi-power-reset-sequence.patch`)**: Different MT6993 boards wire their own GPIOs for `WF_RST_B` (`wf-rst-gpios`), `PMIC_EN`, and `DFD` (`dfd-gpios`) during `pcie-mediatek-gen3` power-up. See the PD2502 patch in [linux-mt6993-vivo-x300pro](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro) as a reference for adapting the reset/power sequence to other MT6993 devices.
+- **Bootloader**: For booting mainline kernels on MT6993, see [uniLoader-mt6993](https://github.com/EgorGDPS/uniLoader-mt6993) (`mt6993_generic_defconfig` and `pd2502_defconfig`).
+
 ## Usage
 
 ```bash

@@ -573,9 +573,8 @@
 			      <0x0 0x32920000 0x0 0x1000>,
 			      <0x0 0x32960000 0x0 0x1000>,
 			      <0x0 0x32970000 0x0 0x1000>;
-			reg-names = "dsi0", "scpsys", "mm_hwv",
-				    "disp0_mutex0", "disp1_mutex0", "ovl0_mutex0",
-				    "ovl_exdma3", "ovl_exdma4";
+			interrupts = <GIC_SPI 453 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 454 IRQ_TYPE_LEVEL_HIGH 0>;
 			status = "disabled";
 		};
 
