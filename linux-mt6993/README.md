@@ -43,3 +43,28 @@ linux-mainline/scripts/kconfig/merge_config.sh -m -O linux-mainline \
 make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image
 ```
+
+## EL1, EL2 and KVM
+
+One kernel image boots at either exception level. The bootloader decides which:
+with GenieZone active Linux starts at EL1; with a patched `lk` that disables the
+`/trusty` and `/hypervisor` nodes (so GenieZone is skipped) it starts at EL2 and
+KVM is available. No kernel or configuration change is needed to switch.
+
+Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
+
+| | EL1 | EL2 |
+|---|---|---|
+| KVM | not available (expected) | works: a test guest ran on all 8 cores |
+| Wi-Fi | works | works |
+| 4G/5G data | works | works |
+| GPU (panthor) | driver starts, desktop runs | works |
+| Touch, haptics, torch, backlight | drivers start, not tried by hand | work |
+| Battery and charger | reported, charging | reported, charging |
+| Speakers | sound card appears, not listened to | sound card appears, not listened to |
+
+Not set up at either level: CPU frequency scaling and the hardware clock. SMS and
+calls are untested.
+
+**Changing the bootloader can leave the phone unable to start.** Keep a copy of
+the current `lk` partition of the slot you change, and keep a working second slot.
