@@ -1,40 +1,8 @@
-diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
-index e4fd45724..6bccf5e7a 100644
---- a/drivers/mfd/Kconfig
-+++ b/drivers/mfd/Kconfig
-@@ -1484,6 +1484,15 @@ config MFD_SIMPLE_MFD_I2C
- 	  sub-devices represented by child nodes in Device Tree will be
- 	  subsequently registered.
- 
-+config MFD_MTK_SPMI_PMIC
-+	tristate "MediaTek SPMI PMIC generic core support"
-+	depends on SPMI && OF
-+	select REGMAP_SPMI
-+	help
-+	  Say yes here to support MediaTek SPMI PMICs such as MT6379 and
-+	  MT6661 via a shared 16-bit extended SPMI regmap and child OF device
-+	  population.
-+
- config MFD_SL28CPLD
- 	tristate "Kontron sl28cpld Board Management Controller"
- 	depends on I2C
-diff --git a/drivers/mfd/Makefile b/drivers/mfd/Makefile
-index 72d3944b0..1412dcd80 100644
---- a/drivers/mfd/Makefile
-+++ b/drivers/mfd/Makefile
-@@ -285,6 +285,7 @@ obj-$(CONFIG_MFD_QCOM_PM8008)	+= qcom-pm8008.o
- 
- obj-$(CONFIG_SGI_MFD_IOC3)	+= ioc3.o
- obj-$(CONFIG_MFD_SIMPLE_MFD_I2C)	+= simple-mfd-i2c.o
-+obj-$(CONFIG_MFD_MTK_SPMI_PMIC)	+= mtk-spmi-pmic.o
- obj-$(CONFIG_MFD_SMPRO)		+= smpro-core.o
- 
- obj-$(CONFIG_MFD_INTEL_M10_BMC_CORE)   += intel-m10-bmc-core.o
 diff --git a/drivers/spmi/spmi-mtk-pmif.c b/drivers/spmi/spmi-mtk-pmif.c
-index 1048420b5..22c8c889c 100644
+index 4d5c5f2b9543d93c83333c20fdbe4880eff16f30..897d959869ee2f79363ff0580c857c98c6c87c66 100644
 --- a/drivers/spmi/spmi-mtk-pmif.c
 +++ b/drivers/spmi/spmi-mtk-pmif.c
-@@ -644,6 +644,14 @@ static const struct pmif_data mt8196_pmif_arb = {
+@@ -664,6 +664,14 @@ static const struct pmif_data mt8196_pmif_arb = {
  	.num_spmi_buses = 2,
  };
  
@@ -49,7 +17,7 @@ index 1048420b5..22c8c889c 100644
  static int mtk_spmi_irq_init(struct device_node *node,
  			     const struct pmif_data *pdata,
  			     struct pmif_bus *pbus)
-@@ -789,6 +797,13 @@ static int mtk_spmi_probe(struct platform_device *pdev)
+@@ -811,6 +819,13 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, arb);
  
@@ -63,7 +31,7 @@ index 1048420b5..22c8c889c 100644
  	if (!arb->data->num_spmi_buses) {
  		ret = mtk_spmi_bus_probe(pdev, node, arb->data, &arb->bus[cur_bus]);
  		if (ret)
-@@ -798,6 +813,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
+@@ -820,6 +835,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  			if (!of_node_name_eq(child, "spmi"))
  				continue;
  
@@ -73,7 +41,7 @@ index 1048420b5..22c8c889c 100644
  			ret = mtk_spmi_bus_probe(pdev, child, arb->data,
  						 &arb->bus[cur_bus]);
  			if (ret)
-@@ -806,13 +824,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
+@@ -828,13 +846,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  		}
  	}
  
@@ -87,7 +55,7 @@ index 1048420b5..22c8c889c 100644
  	return 0;
  }
  
-@@ -844,6 +855,9 @@ static const struct of_device_id mtk_spmi_match_table[] = {
+@@ -866,6 +877,9 @@ static const struct of_device_id mtk_spmi_match_table[] = {
  	}, {
  		.compatible = "mediatek,mt8196-spmi",
  		.data = &mt8196_pmif_arb,

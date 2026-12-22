@@ -1,8 +1,8 @@
 diff --git a/drivers/pinctrl/mediatek/Kconfig b/drivers/pinctrl/mediatek/Kconfig
-index d05f8a220..5c0705e1a 100644
+index 912d782fb6a5e13470cdcd47f7e8c80d0bfaa6d7..80ead2b2ad9c4251574e513158b8523719dfa68f 100644
 --- a/drivers/pinctrl/mediatek/Kconfig
 +++ b/drivers/pinctrl/mediatek/Kconfig
-@@ -302,6 +302,16 @@ config PINCTRL_MT8196
+@@ -309,6 +309,16 @@ config PINCTRL_MT8196
  	  In MTK platform, we support virtual gpio and use it to
  	  map specific eint which doesn't have real gpio pin.
  
@@ -20,10 +20,10 @@ index d05f8a220..5c0705e1a 100644
  	tristate "MediaTek MT8365 pin control"
  	depends on OF
 diff --git a/drivers/pinctrl/mediatek/Makefile b/drivers/pinctrl/mediatek/Makefile
-index 13972c3a1..36619d2d8 100644
+index 9982866359af86d7f6694c1cc5b1aa3e106c55ba..1d4244e75a985f97281947f0d8916cf764d02893 100644
 --- a/drivers/pinctrl/mediatek/Makefile
 +++ b/drivers/pinctrl/mediatek/Makefile
-@@ -40,6 +40,7 @@ obj-$(CONFIG_PINCTRL_MT8189)            += pinctrl-mt8189.o
+@@ -41,6 +41,7 @@ obj-$(CONFIG_PINCTRL_MT8189)            += pinctrl-mt8189.o
  obj-$(CONFIG_PINCTRL_MT8192)		+= pinctrl-mt8192.o
  obj-$(CONFIG_PINCTRL_MT8195)		+= pinctrl-mt8195.o
  obj-$(CONFIG_PINCTRL_MT8196)		+= pinctrl-mt8196.o

@@ -1,0 +1,635 @@
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index dc4292f29a7fb738b089e0d09f425c5a12bac28e..e537c2b7c0872e73109ed88794157010ba3a7656 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2332,9 +2332,37 @@ config AS_HAS_MOPS
+ 
+ menu "ARMv8.9 architectural features"
+ 
++config ARM64_TCR2
++	bool "Enable support for TCR2_EL1 (FEAT_TCR2)"
++	default y
++	help
++	  Enable access to and detection of TCR2_EL1 (FEAT_TCR2).
++	  Disable when running under EL3 firmware that leaves SCR_EL3.TCR2En=0.
++
++config ARM64_S1PIE
++	bool "Enable support for Stage-1 Permission Indirection (S1PIE)"
++	default y
++	depends on ARM64_TCR2
++	help
++	  Enable PIRE0_EL1/PIR_EL1 setup and FEAT_S1PIE detection.
++
++config ARM64_SCTLR2
++	bool "Enable support for SCTLR2_EL1 (FEAT_SCTLR2)"
++	default y
++	help
++	  Enable detection and use of SCTLR2_EL1 (FEAT_SCTLR2).
++
++config ARM64_FPMR
++	bool "Enable support for Floating Point Mode Register (FPMR)"
++	default y
++	help
++	  Enable detection and context switching of FPMR (FEAT_FPMR).
++	  Disable when running under EL3 firmware that leaves SCR_EL3.EnFPM=0.
++
+ config ARM64_POE
+ 	prompt "Permission Overlay Extension"
+ 	def_bool y
++	depends on ARM64_TCR2
+ 	select ARCH_USES_HIGH_VMA_FLAGS
+ 	select ARCH_HAS_PKEYS
+ 	help
+@@ -2353,7 +2381,7 @@ config ARCH_PKEY_BITS
+ 
+ config ARM64_HAFT
+ 	bool "Support for Hardware managed Access Flag for Table Descriptors"
+-	depends on ARM64_HW_AFDBM
++	depends on ARM64_HW_AFDBM && ARM64_TCR2
+ 	default y
+ 	help
+ 	  The ARMv8.9/ARMv9.5 introduces the feature Hardware managed Access
+diff --git a/arch/arm64/include/asm/cpufeature.h b/arch/arm64/include/asm/cpufeature.h
+index 7d7b8eb7f72fb1a4a2d9ba738dc5c23ee0ca7b00..d025f55eedfb67e4c157c12e763c828bfef7aeab 100644
+--- a/arch/arm64/include/asm/cpufeature.h
++++ b/arch/arm64/include/asm/cpufeature.h
+@@ -812,7 +812,8 @@ static __always_inline bool system_supports_tpidr2(void)
+ 
+ static __always_inline bool system_supports_fpmr(void)
+ {
+-	return alternative_has_cap_unlikely(ARM64_HAS_FPMR);
++	return IS_ENABLED(CONFIG_ARM64_FPMR) &&
++		alternative_has_cap_unlikely(ARM64_HAS_FPMR);
+ }
+ 
+ static __always_inline bool system_supports_cnp(void)
+diff --git a/arch/arm64/include/asm/el2_setup.h b/arch/arm64/include/asm/el2_setup.h
+index 12a50018129116e0dfe18aa8d2d76b539f1dba2f..751e30ad08d1247b31f599845133eba64845083a 100644
+--- a/arch/arm64/include/asm/el2_setup.h
++++ b/arch/arm64/include/asm/el2_setup.h
+@@ -78,6 +78,7 @@
+ 	cbz	x0, .Lskip_hcrx_\@
+ 	mov_q	x0, (HCRX_EL2_MSCEn | HCRX_EL2_TCR2En | HCRX_EL2_EnFPM)
+ 
++#ifdef CONFIG_ARM64_GCS
+         /* Enable GCS if supported */
+ 	mrs_s	x1, SYS_ID_AA64PFR1_EL1
+ 	ubfx	x1, x1, #ID_AA64PFR1_EL1_GCS_SHIFT, #4
+@@ -85,6 +86,7 @@
+ 	orr	x0, x0, #HCRX_EL2_GCSEn
+ 
+ .Lskip_gcs_hcrx_\@:
++#endif
+ 	/* Enable LS64, LS64_V if supported */
+ 	mrs_s	x1, SYS_ID_AA64ISAR1_EL1
+ 	ubfx	x1, x1, #ID_AA64ISAR1_EL1_LS64_SHIFT, #4
+@@ -384,6 +386,7 @@
+ 	orr	x0, x0, #HFGRTR_EL2_nPOR_EL0
+ 
+ .Lskip_poe_fgt_\@:
++#ifdef CONFIG_ARM64_GCS
+ 	/* GCS depends on PIE so we don't check it if PIE is absent */
+ 	mrs_s	x1, SYS_ID_AA64PFR1_EL1
+ 	ubfx	x1, x1, #ID_AA64PFR1_EL1_GCS_SHIFT, #4
+@@ -394,6 +397,7 @@
+ 	orr	x0, x0, #HFGRTR_EL2_nGCS_EL0_MASK
+ 
+ .Lskip_gce_fgt_\@:
++#endif
+ 
+ .Lset_fgt_\@:
+ 	msr_s	SYS_HFGRTR_EL2, x0
+diff --git a/arch/arm64/kernel/cpufeature.c b/arch/arm64/kernel/cpufeature.c
+index 866385b490eb7d6a2fbfaf5a4d9d58752f90f222..20ee5949dcfaeb431e734302e6e9b50a893fc522 100644
+--- a/arch/arm64/kernel/cpufeature.c
++++ b/arch/arm64/kernel/cpufeature.c
+@@ -330,7 +330,8 @@ static const struct arm64_ftr_bits ftr_id_aa64pfr1[] = {
+ };
+ 
+ static const struct arm64_ftr_bits ftr_id_aa64pfr2[] = {
+-	ARM64_FTR_BITS(FTR_VISIBLE, FTR_STRICT, FTR_LOWER_SAFE, ID_AA64PFR2_EL1_FPMR_SHIFT, 4, 0),
++	ARM64_FTR_BITS(FTR_VISIBLE_IF_IS_ENABLED(CONFIG_ARM64_FPMR),
++		       FTR_STRICT, FTR_LOWER_SAFE, ID_AA64PFR2_EL1_FPMR_SHIFT, 4, 0),
+ 	ARM64_FTR_BITS(FTR_HIDDEN, FTR_STRICT, FTR_LOWER_SAFE, ID_AA64PFR2_EL1_GCIE_SHIFT, 4, ID_AA64PFR2_EL1_GCIE_NI),
+ 	ARM64_FTR_BITS(FTR_VISIBLE, FTR_NONSTRICT, FTR_LOWER_SAFE, ID_AA64PFR2_EL1_MTEFAR_SHIFT, 4, ID_AA64PFR2_EL1_MTEFAR_NI),
+ 	ARM64_FTR_BITS(FTR_VISIBLE, FTR_NONSTRICT, FTR_LOWER_SAFE, ID_AA64PFR2_EL1_MTESTOREONLY_SHIFT, 4, ID_AA64PFR2_EL1_MTESTOREONLY_NI),
+@@ -2930,12 +2931,15 @@ static const struct arm64_cpu_capabilities arm64_features[] = {
+ 		.cpu_enable = cpu_enable_mops,
+ 		ARM64_CPUID_FIELDS(ID_AA64ISAR2_EL1, MOPS, IMP)
+ 	},
++#ifdef CONFIG_ARM64_TCR2
+ 	{
+ 		.capability = ARM64_HAS_TCR2,
+ 		.type = ARM64_CPUCAP_SYSTEM_FEATURE,
+ 		.matches = has_cpuid_feature,
+ 		ARM64_CPUID_FIELDS(ID_AA64MMFR3_EL1, TCRX, IMP)
+ 	},
++#endif
++#ifdef CONFIG_ARM64_S1PIE
+ 	{
+ 		.desc = "Stage-1 Permission Indirection Extension (S1PIE)",
+ 		.capability = ARM64_HAS_S1PIE,
+@@ -2943,6 +2947,7 @@ static const struct arm64_cpu_capabilities arm64_features[] = {
+ 		.matches = has_cpuid_feature,
+ 		ARM64_CPUID_FIELDS(ID_AA64MMFR3_EL1, S1PIE, IMP)
+ 	},
++#endif
+ 	{
+ 		.desc = "VHE for hypervisor only",
+ 		.capability = ARM64_KVM_HVHE,
+@@ -2968,6 +2973,7 @@ static const struct arm64_cpu_capabilities arm64_features[] = {
+ 		.type = ARM64_CPUCAP_SYSTEM_FEATURE,
+ 		.matches = has_lpa2,
+ 	},
++#ifdef CONFIG_ARM64_FPMR
+ 	{
+ 		.desc = "FPMR",
+ 		.type = ARM64_CPUCAP_SYSTEM_FEATURE,
+@@ -2976,6 +2982,7 @@ static const struct arm64_cpu_capabilities arm64_features[] = {
+ 		.cpu_enable = cpu_enable_fpmr,
+ 		ARM64_CPUID_FIELDS(ID_AA64PFR2_EL1, FPMR, IMP)
+ 	},
++#endif
+ #ifdef CONFIG_ARM64_VA_BITS_52
+ 	{
+ 		.capability = ARM64_HAS_VA52,
+@@ -3042,6 +3049,7 @@ static const struct arm64_cpu_capabilities arm64_features[] = {
+ 		.matches = has_pmuv3,
+ 	},
+ #endif
++#ifdef CONFIG_ARM64_SCTLR2
+ 	{
+ 		.desc = "SCTLR2",
+ 		.capability = ARM64_HAS_SCTLR2,
+@@ -3049,6 +3057,7 @@ static const struct arm64_cpu_capabilities arm64_features[] = {
+ 		.matches = has_cpuid_feature,
+ 		ARM64_CPUID_FIELDS(ID_AA64MMFR3_EL1, SCTLRX, IMP)
+ 	},
++#endif
+ 	{
+ 		.desc = "GICv5 CPU interface",
+ 		.type = ARM64_CPUCAP_STRICT_BOOT_CPU_FEATURE,
+@@ -3208,7 +3217,9 @@ static const struct arm64_cpu_capabilities arm64_elf_hwcaps[] = {
+ 	HWCAP_CAP(ID_AA64PFR0_EL1, AdvSIMD, IMP, CAP_HWCAP, KERNEL_HWCAP_ASIMD),
+ 	HWCAP_CAP(ID_AA64PFR0_EL1, AdvSIMD, FP16, CAP_HWCAP, KERNEL_HWCAP_ASIMDHP),
+ 	HWCAP_CAP(ID_AA64PFR0_EL1, DIT, IMP, CAP_HWCAP, KERNEL_HWCAP_DIT),
++#ifdef CONFIG_ARM64_FPMR
+ 	HWCAP_CAP(ID_AA64PFR2_EL1, FPMR, IMP, CAP_HWCAP, KERNEL_HWCAP_FPMR),
++#endif
+ 	HWCAP_CAP(ID_AA64ISAR1_EL1, DPB, IMP, CAP_HWCAP, KERNEL_HWCAP_DCPOP),
+ 	HWCAP_CAP(ID_AA64ISAR1_EL1, DPB, DPB2, CAP_HWCAP, KERNEL_HWCAP_DCPODP),
+ 	HWCAP_CAP(ID_AA64ISAR1_EL1, JSCVT, IMP, CAP_HWCAP, KERNEL_HWCAP_JSCVT),
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index d6ba3c0af811901595f13455dca38bd16890444e..6cd8ee876178166050f56cc4b69ae83bce889126 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -83,8 +83,19 @@
+ 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
+ 	 */
+ SYM_CODE_START(primary_entry)
++	adr_l	x8, mt6993_early_vectors
++	msr	vbar_el1, x8
++	isb
++	adr_l	x9, .Lmt_h0
++	bl	mt6993_idmap_puts
++
+ 	bl	record_mmu_state
++	adr_l	x9, .Lmt_h0a
++	bl	mt6993_idmap_puts
++
+ 	bl	preserve_boot_args
++	adr_l	x9, .Lmt_h1
++	bl	mt6993_idmap_puts
+ 
+ 	adrp	x1, early_init_stack
+ 	mov	sp, x1
+@@ -116,9 +127,13 @@ SYM_CODE_START(primary_entry)
+ 	adr_l	x2, dcache_clean_poc
+ 	blr	x2
+ 
+-1:	mov	x0, x19
++1:	adr_l	x9, .Lmt_h2
++	bl	mt6993_idmap_puts
++	mov	x0, x19
+ 	bl	init_kernel_el			// w0=cpu_boot_mode
+ 	mov	x20, x0
++	adr_l	x9, .Lmt_h3
++	bl	mt6993_idmap_puts
+ 
+ 	/*
+ 	 * The following calls CPU setup code, see arch/arm64/mm/proc.S for
+@@ -127,6 +142,8 @@ SYM_CODE_START(primary_entry)
+ 	 * the TCR will have been set.
+ 	 */
+ 	bl	__cpu_setup			// initialise processor
++	adr_l	x9, .Lmt_h4
++	bl	mt6993_idmap_puts
+ 	b	__primary_switch
+ SYM_CODE_END(primary_entry)
+ 
+@@ -220,9 +237,7 @@ SYM_FUNC_START_LOCAL(__primary_switched)
+ 	adr_l	x4, init_task
+ 	init_cpu_task x4, x5, x6
+ 
+-	adr_l	x8, vectors			// load VBAR_EL1 with virtual
+-	msr	vbar_el1, x8			// vector table address
+-	isb
++	/* keep mt6993_early_vectors until setup_arch restores vectors */
+ 
+ 	stp	x29, x30, [sp, #-16]!
+ 	mov	x29, sp
+@@ -509,6 +524,9 @@ SYM_FUNC_START_LOCAL(__primary_switch)
+ 	adrp	x2, __pi_init_idmap_pg_dir
+ 	bl	__enable_mmu
+ 
++	adr_l	x9, .Lmt_h5
++	bl	mt6993_idmap_puts
++
+ 	adrp	x1, early_init_stack
+ 	mov	sp, x1
+ 	mov	x29, xzr
+@@ -516,7 +534,194 @@ SYM_FUNC_START_LOCAL(__primary_switch)
+ 	mov	x1, x21				// pass the FDT
+ 	bl	__pi_early_map_kernel		// Map and relocate the kernel
+ 
++	adr_l	x9, .Lmt_h6
++	bl	mt6993_idmap_puts
++
+ 	ldr	x8, =__primary_switched
+ 	adrp	x0, KERNEL_START		// __pa(KERNEL_START)
+ 	br	x8
+ SYM_FUNC_END(__primary_switch)
++
++	.text
++	.balign 4
++
++/*
++ * Append NUL-terminated string in x9 to DBGC buffer at 0xaec0f000.
++ * Uses only x9..x14; preserves x0..x8, x15..x29, x30.
++ */
++SYM_CODE_START(mt6993_idmap_puts)
++	movz	x10, #0xf000
++	movk	x10, #0xaec0, lsl #16
++	mrs	x11, sctlr_el1
++	tbz	x11, #0, 1f
++	bic	x12, x11, #1
++	bic	x12, x12, #4
++	msr	sctlr_el1, x12
++	isb
++1:
++	ldr	w12, [x10]
++	movz	w13, #0x4244
++	movk	w13, #0x4347, lsl #16
++	cmp	w12, w13
++	b.ne	2f
++	ldr	w12, [x10, #4]
++	cbnz	w12, .Lmt_idmap_puts_done
++	ldr	w12, [x10, #8]
++	cmp	w12, #4000
++	b.lo	3f
++	b	.Lmt_idmap_puts_done
++2:
++	str	w13, [x10]
++	str	wzr, [x10, #4]
++	mov	w12, wzr
++	str	wzr, [x10, #8]
++3:
++	ldrb	w13, [x9], #1
++	cbz	w13, 4f
++	add	x14, x10, #12
++	strb	w13, [x14, x12]
++	add	w12, w12, #1
++	cmp	w12, #4080
++	b.lo	3b
++4:
++	str	w12, [x10, #8]
++	mov	x13, x10
++	add	x14, x10, #4096
++5:
++	dc	cvac, x13
++	add	x13, x13, #64
++	cmp	x13, x14
++	b.lo	5b
++	dsb	sy
++.Lmt_idmap_puts_done:
++	tbz	x11, #0, 6f
++	msr	sctlr_el1, x11
++	isb
++6:
++	ret
++SYM_CODE_END(mt6993_idmap_puts)
++
++.Lmt_h0:		.asciz "H0\n"
++.Lmt_h0a:	.asciz "H0a\n"
++.Lmt_h1:		.asciz "H1\n"
++.Lmt_h2:		.asciz "H2\n"
++.Lmt_h3:		.asciz "H3\n"
++.Lmt_h4:		.asciz "H4\n"
++.Lmt_h5:		.asciz "H5\n"
++.Lmt_h6:		.asciz "H6\n"
++	.balign 4
++	__INIT
++.Lmt_exc_hdr:	.asciz "EXC v="
++.Lmt_esr:	.asciz " esr=0x"
++.Lmt_elr:	.asciz " elr=0x"
++.Lmt_far:	.asciz " far=0x"
++.Lmt_sctlr:	.asciz " sctlr=0x"
++.Lmt_nl:		.asciz "\n"
++	.balign 4
++
++/* Append 64-bit hex in x0 to DBGC buffer at 0xaec0f000 (MMU must already be off). */
++.Lmt6993_puts_hex64:
++	mov	x8, x30
++	movz	x9, #0xf000
++	movk	x9, #0xaec0, lsl #16
++	ldr	w12, [x9, #8]
++	add	x14, x9, #12
++	mov	x15, #60
++7:
++	cmp	w12, #4080
++	b.hs	8f
++	lsr	x13, x0, x15
++	and	x13, x13, #0xf
++	cmp	w13, #9
++	b.ls	9f
++	add	w13, w13, #('a' - 10)
++	b	10f
++9:
++	add	w13, w13, #'0'
++10:
++	strb	w13, [x14, x12]
++	add	w12, w12, #1
++	subs	x15, x15, #4
++	b.ge	7b
++8:
++	str	w12, [x9, #8]
++	ret	x8
++
++	.macro mt6993_vec idx
++	.balign 128
++	mov	x15, #\idx
++	b	.Lmt6993_trap_common
++	.endm
++
++	.balign 2048
++SYM_CODE_START_LOCAL(mt6993_early_vectors)
++	mt6993_vec 0
++	mt6993_vec 1
++	mt6993_vec 2
++	mt6993_vec 3
++	mt6993_vec 4
++	mt6993_vec 5
++	mt6993_vec 6
++	mt6993_vec 7
++	mt6993_vec 8
++	mt6993_vec 9
++	mt6993_vec 10
++	mt6993_vec 11
++	mt6993_vec 12
++	mt6993_vec 13
++	mt6993_vec 14
++	mt6993_vec 15
++SYM_CODE_END(mt6993_early_vectors)
++
++.Lmt6993_trap_common:
++	mrs	x11, sctlr_el1
++	bic	x12, x11, #1
++	bic	x12, x12, #4
++	msr	sctlr_el1, x12
++	isb
++	mov	x19, x15
++	mrs	x20, esr_el1
++	mrs	x21, elr_el1
++	mrs	x22, far_el1
++	mov	x23, x11
++	adr	x9, .Lmt_exc_hdr
++	bl	mt6993_idmap_puts
++	movz	x9, #0xf000
++	movk	x9, #0xaec0, lsl #16
++	ldr	w12, [x9, #8]
++	cmp	w12, #4080
++	b.hs	.Lmt_vec_skip
++	add	x14, x9, #12
++	cmp	w19, #9
++	b.ls	.Lmt_vec_dec
++	add	w13, w19, #('a' - 10)
++	b	.Lmt_vec_emit
++.Lmt_vec_dec:
++	add	w13, w19, #'0'
++.Lmt_vec_emit:
++	strb	w13, [x14, x12]
++	add	w12, w12, #1
++	str	w12, [x9, #8]
++.Lmt_vec_skip:
++	adr	x9, .Lmt_esr
++	bl	mt6993_idmap_puts
++	mov	x0, x20
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_elr
++	bl	mt6993_idmap_puts
++	mov	x0, x21
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_far
++	bl	mt6993_idmap_puts
++	mov	x0, x22
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_sctlr
++	bl	mt6993_idmap_puts
++	mov	x0, x23
++	bl	.Lmt6993_puts_hex64
++	adr	x9, .Lmt_nl
++	bl	mt6993_idmap_puts
++.Lmt_halt:
++	wfe
++	wfi
++	b	.Lmt_halt
+diff --git a/arch/arm64/kernel/hyp-stub.S b/arch/arm64/kernel/hyp-stub.S
+index 37c6976e44a4c4e61b60fc8a77a5601c7ff2bf4a..9d81dabcfb08357d19eed53bd6221b820ea5cb1f 100644
+--- a/arch/arm64/kernel/hyp-stub.S
++++ b/arch/arm64/kernel/hyp-stub.S
+@@ -129,12 +129,14 @@ SYM_CODE_START_LOCAL(__finalise_el2)
+ 	msr	ttbr1_el1, x0
+ 	mrs_s	x0, SYS_MAIR_EL12
+ 	msr	mair_el1, x0
++#ifdef CONFIG_ARM64_TCR2
+ 	mrs	x1, REG_ID_AA64MMFR3_EL1
+ 	ubfx	x1, x1, #ID_AA64MMFR3_EL1_TCRX_SHIFT, #4
+ 	cbz	x1, .Lskip_tcr2
+ 	mrs	x0, REG_TCR2_EL12
+ 	msr	REG_TCR2_EL1, x0
+ 
++#ifdef CONFIG_ARM64_S1PIE
+ 	// Transfer permission indirection state
+ 	mrs	x1, REG_ID_AA64MMFR3_EL1
+ 	ubfx	x1, x1, #ID_AA64MMFR3_EL1_S1PIE_SHIFT, #4
+@@ -145,7 +147,9 @@ SYM_CODE_START_LOCAL(__finalise_el2)
+ 	msr	REG_PIR_EL1, x0
+ 
+ .Lskip_indirection:
++#endif
+ .Lskip_tcr2:
++#endif
+ 
+ 	isb
+ 
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+index a707deba6ae701171a5920449a98251ec541e44b..0199b3b432915b268f3c5b3e9ea846d67ae598e6 100644
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -278,6 +278,39 @@ u64 cpu_logical_map(unsigned int cpu)
+ 	return __cpu_logical_map[cpu];
+ }
+ 
++
++#include <asm/early_ioremap.h>
++#include <asm/vectors.h>
++static __init noinline void mt6993_ckpt(const char *msg)
++{
++	struct { u32 sig; u32 start; u32 size; char data[4084]; } *b;
++	size_t n = strlen(msg);
++	u32 pos;
++	b = early_memremap(0xaec0f000UL, 4096);
++	if (!b)
++		return;
++	if (b->sig != 0x43474244U) {
++		b->sig = 0x43474244U;
++		b->start = 0;
++		b->size = 0;
++	}
++	if (b->start != 0 || b->size >= sizeof(b->data)) {
++		early_memunmap(b, 4096);
++		return;
++	}
++	pos = b->size;
++	if (pos + n < sizeof(b->data)) {
++		memcpy(&b->data[pos], msg, n);
++		b->size = pos + n;
++		asm volatile("dc cvac, %0" : : "r" (&b->data[pos]) : "memory");
++		if (n > 1)
++			asm volatile("dc cvac, %0" : : "r" (&b->data[pos + n - 1]) : "memory");
++	}
++	asm volatile("dc cvac, %0" : : "r" (b) : "memory");
++	dsb(sy);
++	early_memunmap(b, 4096);
++}
++
+ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ {
+ 	setup_initial_init_mm(_text, _etext, _edata, _end);
+@@ -288,8 +321,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 
+ 	early_fixmap_init();
+ 	early_ioremap_init();
++	mt6993_ckpt("CKPT1: early_ioremap_init\n");
+ 
+ 	setup_machine_fdt(__fdt_pointer);
++	mt6993_ckpt("CKPT2: setup_machine_fdt\n");
+ 
+ 	/*
+ 	 * Initialise the static keys early as they may be enabled by the
+@@ -297,6 +332,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	 */
+ 	jump_label_init();
+ 	parse_early_param();
++	pr_info("CKPT3: parse_early_param\n");
+ 
+ 	dynamic_scs_init();
+ 
+@@ -311,6 +347,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	 * IRQ and FIQ will be unmasked after the root irqchip has been
+ 	 * detected and initialized.
+ 	 */
++	write_sysreg((u64)vectors, vbar_el1);
++	isb();
+ 	local_daif_restore(DAIF_PROCCTX_NOIRQ);
+ 
+ 	/*
+@@ -330,8 +368,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	}
+ 
+ 	arm64_memblock_init();
++	pr_info("CKPT4: arm64_memblock_init\n");
+ 
+ 	paging_init();
++	pr_info("CKPT5: paging_init\n");
+ 
+ 	acpi_table_upgrade();
+ 
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index 62e790a2a779c28c9fcbdd4bd1788564f748edaf..47da00f93a17923e2f252c2e3727d23e2e236130 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -110,10 +110,12 @@ SYM_FUNC_START(cpu_do_suspend)
+ 	 * call stack.
+ 	 */
+ 	str	x18, [x0, #96]
++#ifdef CONFIG_ARM64_TCR2
+ alternative_if ARM64_HAS_TCR2
+ 	mrs	x2, REG_TCR2_EL1
+ 	str	x2, [x0, #104]
+ alternative_else_nop_endif
++#endif
+ alternative_if ARM64_SME
+ 	mrs_s	x2, SYS_TPIDR2_EL0
+ 	str	x2, [x0, #112]
+@@ -162,10 +164,12 @@ SYM_FUNC_START(cpu_do_resume)
+ 	msr	tcr_el1, x8
+ 	msr	vbar_el1, x9
+ 	msr	mdscr_el1, x10
++#ifdef CONFIG_ARM64_TCR2
+ alternative_if ARM64_HAS_TCR2
+ 	ldr	x2, [x0, #104]
+ 	msr	REG_TCR2_EL1, x2
+ alternative_else_nop_endif
++#endif
+ alternative_if ARM64_SME
+ 	ldr	x2, [x0, #112]
+ 	msr_s	SYS_TPIDR2_EL0, x2
+@@ -574,7 +578,11 @@ alternative_else_nop_endif
+ #endif	/* CONFIG_ARM64_HW_AFDBM */
+ 	msr	mair_el1, mair
+ 	msr	tcr_el1, tcr
++	mov	x7, x30
++	adr_l	x9, .Lmt_c1
++	bl	mt6993_idmap_puts
+ 
++#ifdef CONFIG_ARM64_S1PIE
+ 	mrs_s	x1, SYS_ID_AA64MMFR3_EL1
+ 	ubfx	x1, x1, #ID_AA64MMFR3_EL1_S1PIE_SHIFT, #4
+ 	cbz	x1, .Lskip_indirection
+@@ -587,12 +595,22 @@ alternative_else_nop_endif
+ 	orr	tcr2, tcr2, TCR2_EL1_PIE
+ 
+ .Lskip_indirection:
++#endif
+ 
++	adr_l	x9, .Lmt_c2
++	bl	mt6993_idmap_puts
++#ifdef CONFIG_ARM64_TCR2
+ 	mrs_s	x1, SYS_ID_AA64MMFR3_EL1
+ 	ubfx	x1, x1, #ID_AA64MMFR3_EL1_TCRX_SHIFT, #4
+ 	cbz	x1, 1f
++	adr_l	x9, .Lmt_c3
++	bl	mt6993_idmap_puts
+ 	msr	REG_TCR2_EL1, tcr2
+ 1:
++#endif
++	adr_l	x9, .Lmt_c4
++	bl	mt6993_idmap_puts
++	mov	x30, x7
+ 
+ 	/*
+ 	 * Prepare SCTLR
+@@ -604,3 +622,12 @@ alternative_else_nop_endif
+ 	.unreq	tcr
+ 	.unreq	tcr2
+ SYM_FUNC_END(__cpu_setup)
++
++	.popsection
++	.text
++	.balign 4
++.Lmt_c1:	.asciz "C1\n"
++.Lmt_c2:	.asciz "C2\n"
++.Lmt_c3:	.asciz "C3\n"
++.Lmt_c4:	.asciz "C4\n"
++	.balign 4

@@ -7,7 +7,6 @@
  * one-shot ADC.
  */
 
-#include "pd2502-tcpm.h"
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -93,8 +92,7 @@
 #define MT6379_PORT_STAT_MASK		GENMASK(3, 0)
 
 #define MT6379_POLL_INTERVAL_MS		1000
-#define MT6379_CV_LIMIT_MV		4500
-#define MT6379_VBAT_LIMIT_MV		4520
+#define MT6379_VBAT_LIMIT_MV		4460
 #define MT6379_TJC_LIMIT_C		65
 
 /* PD2502 SH366101 external thermistor, in tenths of a kelvin. */
@@ -110,31 +108,31 @@ struct mt6379_ocv_point {
 };
 
 /*
- * BB20 (1ICP6/67/80, 3.77 V nominal, 4.52 V limited charge, 6510 mAh Si-C)
- * OCV-to-SOC table (25C).
+ * Single-cell high-voltage Li-ion / Si-C OCV-to-SOC table (25C),
+ * derived from MT6993 battery0-profile-t1 and scaled to 4.46V CV.
  */
 static const struct mt6379_ocv_point mt6379_ocv_table[] = {
-	{ 4480, 100 },
-	{ 4415,  95 },
-	{ 4350,  90 },
-	{ 4290,  85 },
-	{ 4230,  80 },
-	{ 4170,  75 },
-	{ 4110,  70 },
-	{ 4050,  65 },
-	{ 3990,  60 },
-	{ 3930,  55 },
-	{ 3870,  50 },
-	{ 3825,  45 },
-	{ 3790,  40 },
-	{ 3760,  35 },
-	{ 3730,  30 },
-	{ 3700,  25 },
-	{ 3670,  20 },
-	{ 3620,  15 },
-	{ 3560,  10 },
-	{ 3440,   5 },
-	{ 3250,   0 },
+	{ 4420, 100 },
+	{ 4340,  95 },
+	{ 4265,  90 },
+	{ 4195,  85 },
+	{ 4125,  80 },
+	{ 4060,  75 },
+	{ 4004,  70 },
+	{ 3948,  65 },
+	{ 3899,  60 },
+	{ 3868,  55 },
+	{ 3843,  50 },
+	{ 3820,  45 },
+	{ 3798,  40 },
+	{ 3768,  35 },
+	{ 3736,  30 },
+	{ 3710,  25 },
+	{ 3685,  20 },
+	{ 3630,  15 },
+	{ 3550,  10 },
+	{ 3448,   5 },
+	{ 3300,   0 },
 };
 
 struct mt6379_charger {
@@ -146,19 +144,10 @@ struct mt6379_charger {
 	struct power_supply *bat_psy;
 	struct delayed_work poll_work;
 
-	bool cc_control;
 	bool configured;	/* Charger setup applied; charging may start. */
-	bool tcpm_owner;
-	struct mutex policy_lock;
-	struct delayed_work cc_work;
-	int input_ua;
-	int candidate_ua;
-	unsigned long stable_at;
 	int boot_cv_mv;
 	int health;		/* First fault is latched for this driver lifetime. */
 	int smoothed_soc;	/* Filtered SOC (0..100), -1 if uninitialized */
-	int ocv_avg_mv;		/* IIR-filtered OCV to reject transient voltage sag */
-	unsigned long last_soc_jiffies;
 	int last_online;
 	int last_status;
 	int last_soc;
@@ -416,35 +405,12 @@ static int mt6379_estimate_soc(struct mt6379_charger *chg, int *soc_out)
 	else
 		ocv_mv = vbat_mv;
 
-	if (chg->ocv_avg_mv <= 0)
-		chg->ocv_avg_mv = ocv_mv;
-	else
-		chg->ocv_avg_mv = (chg->ocv_avg_mv * 7 + ocv_mv + 4) / 8;
+	raw_soc = mt6379_ocv_to_soc(ocv_mv);
 
-	raw_soc = mt6379_ocv_to_soc(chg->ocv_avg_mv);
-
-	if (chg->smoothed_soc < 0) {
+	if (chg->smoothed_soc < 0)
 		chg->smoothed_soc = raw_soc;
-		chg->last_soc_jiffies = jiffies;
-	} else if (time_after_eq(jiffies, chg->last_soc_jiffies + 10 * HZ)) {
-		int diff = raw_soc - chg->smoothed_soc;
-
-		if (status == POWER_SUPPLY_STATUS_CHARGING) {
-			if (diff >= 2)
-				chg->smoothed_soc++;
-			else if (diff <= -4)
-				chg->smoothed_soc--;
-		} else if (status == POWER_SUPPLY_STATUS_DISCHARGING) {
-			if (diff <= -2)
-				chg->smoothed_soc--;
-		} else {
-			if (diff >= 2)
-				chg->smoothed_soc++;
-			else if (diff <= -2)
-				chg->smoothed_soc--;
-		}
-		chg->last_soc_jiffies = jiffies;
-	}
+	else
+		chg->smoothed_soc = (chg->smoothed_soc * 3 + raw_soc + 2) / 4;
 
 	*soc_out = clamp(chg->smoothed_soc, 0, 100);
 	return 0;
@@ -556,8 +522,6 @@ static int mt6379_usb_set_prop(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
-		if (chg->cc_control)
-			return -EBUSY;
 		return mt6379_set_aicr_ua(chg, val->intval);
 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
 		return mt6379_set_mivr_uv(chg, val->intval);
@@ -651,29 +615,14 @@ static int mt6379_init_cell_therm(struct mt6379_charger *chg)
 static int mt6379_cell_temp(struct mt6379_charger *chg, int *decic)
 {
 #if IS_REACHABLE(CONFIG_I2C)
-	int raw, attempt;
+	int raw;
 
-	/* GPIO I2C can NACK or bit-flip a transient word during bus activity.
-	 * Retry twice on transport errors or implausible words (outside -40..100 C);
-	 * never substitute a cached temperature. Stop on persistent fault.
-	 */
-	for (attempt = 0; attempt < 3; attempt++) {
-		raw = i2c_smbus_read_word_data(chg->cell_therm, SH366101_TEMP_EX);
-		if (raw >= 2331 && raw <= 3731)
-			break;
-		if (raw < 0 && raw != -ENXIO && raw != -EREMOTEIO &&
-		    raw != -EAGAIN && raw != -EIO)
-			break;
-		if (attempt < 2)
-			usleep_range(2000, 2500);
-	}
-	if (raw < 2331 || raw > 3731) {
-		dev_err_ratelimited(chg->dev, "Invalid thermistor response %d\n", raw);
-		return raw < 0 ? raw : -ENODATA;
-	}
-	if (attempt)
-		dev_warn_ratelimited(chg->dev, "Thermistor read recovered after %d retries\n",
-				     attempt);
+	/* Only the external temperature word. No gauge setup or writes. */
+	raw = i2c_smbus_read_word_data(chg->cell_therm, SH366101_TEMP_EX);
+	if (raw < 0)
+		return raw;
+	if (!raw || raw == 0xffff)
+		return -ENODATA;
 
 	*decic = raw - 2731;
 	return 0;
@@ -815,33 +764,25 @@ static int mt6379_check_limits(struct mt6379_charger *chg)
 	int vbat, raw, cv_uv;
 	int tjc_limit = chg->cell_therm ? PD2502_TJC_LIMIT_C : MT6379_TJC_LIMIT_C;
 
-	if (mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat) || vbat <= 0) {
-		dev_err(chg->dev, "Guard failed at battery ADC\n");
+	if (mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat) || vbat <= 0)
 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-	}
-	if (vbat >= MT6379_VBAT_LIMIT_MV)
+	if (vbat >= chg->boot_cv_mv)
 		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
 
-	if (mt6379_get_cv_uv(chg, &cv_uv) || cv_uv > chg->boot_cv_mv * 1000) {
-		dev_err(chg->dev, "Guard failed at CV readback\n");
+	if (mt6379_get_cv_uv(chg, &cv_uv) || cv_uv > chg->boot_cv_mv * 1000)
 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-	}
 
 	/* Keep the charger die limit independent of the pack sensor. */
-	if (mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &raw) || raw <= 0) {
-		dev_err(chg->dev, "Guard failed at PMIC ADC\n");
+	if (mt6379_adc_read(chg, MT6379_ADC_TEMPJC, &raw) || raw <= 0)
 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-	}
 	if (raw - 64 >= tjc_limit)
 		return POWER_SUPPLY_HEALTH_OVERHEAT;
 
 	if (chg->cell_therm) {
 		int cell_decic;
 
-		if (mt6379_cell_temp(chg, &cell_decic)) {
-			dev_err(chg->dev, "Guard failed at battery thermistor\n");
+		if (mt6379_cell_temp(chg, &cell_decic))
 			return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-		}
 		if (cell_decic <= PD2502_CELL_COLD_DECIC)
 			return POWER_SUPPLY_HEALTH_COLD;
 		if (cell_decic >= PD2502_CELL_HOT_DECIC)
@@ -853,10 +794,8 @@ static int mt6379_check_limits(struct mt6379_charger *chg)
 	if (chg->bat_psy->tzd) {
 		int temp_mc;
 
-		if (thermal_zone_get_temp(chg->bat_psy->tzd, &temp_mc)) {
-			dev_err(chg->dev, "Guard failed at thermal zone\n");
+		if (thermal_zone_get_temp(chg->bat_psy->tzd, &temp_mc))
 			return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-		}
 		if (chg->cell_therm && temp_mc <= PD2502_CELL_COLD_DECIC * 100)
 			return POWER_SUPPLY_HEALTH_COLD;
 		if (temp_mc >= (chg->cell_therm ? PD2502_CELL_HOT_DECIC * 100 :
@@ -866,10 +805,8 @@ static int mt6379_check_limits(struct mt6379_charger *chg)
 #endif
 
 	if (regmap_read(chg->regmap, MT6379_REG_CHG_STAT, &state) ||
-	    (state & MT6379_IC_STAT_MASK) == MT6379_IC_STAT_FAULT) {
-		dev_err(chg->dev, "Guard failed at charger state\n");
+	    (state & MT6379_IC_STAT_MASK) == MT6379_IC_STAT_FAULT)
 		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-	}
 
 	return POWER_SUPPLY_HEALTH_GOOD;
 }
@@ -898,156 +835,6 @@ static int mt6379_guard_charge(struct mt6379_charger *chg, bool start)
 	return ret;
 }
 
-/* Vivo's MT6379 maps TCPCI ROLE_CTRL..CC_STATUS to SPMI page 4. */
-static int pd2502_source_limit(u8 role, u8 cc)
-{
-	/* Fixed Rd on both pins, sink termination, exactly one active CC. */
-	if (role != 0x0a)
-		return 500000;
-	switch (cc) {
-	case 0x13:
-	case 0x1c:
-		return 3000000;
-	case 0x12:
-	case 0x18:
-		return 1500000;
-	default:
-		return 500000;
-	}
-}
-
-static int pd2502_set_limit(struct mt6379_charger *chg, int ua)
-{
-	int actual, ret;
-
-	ret = mt6379_set_aicr_ua(chg, ua);
-	if (!ret)
-		ret = mt6379_get_aicr_ua(chg, &actual);
-	if (ret || actual != ua) {
-		chg->input_ua = 0;
-		WRITE_ONCE(chg->health, POWER_SUPPLY_HEALTH_UNSPEC_FAILURE);
-		mt6379_charge_enable(chg, false);
-		return ret ?: -EIO;
-	}
-	chg->input_ua = ua;
-	return 0;
-}
-
-static void pd2502_cc_work(struct work_struct *work)
-{
-	struct mt6379_charger *chg = container_of(to_delayed_work(work),
-						 struct mt6379_charger, cc_work);
-	int ua = 500000, online, mv;
-	u8 regs[4];
-
-	if (READ_ONCE(chg->health) == POWER_SUPPLY_HEALTH_GOOD &&
-	    !mt6379_get_online(chg, &online) && online &&
-	    !regmap_bulk_read(chg->regmap, 0x41a, regs, sizeof(regs)))
-		ua = pd2502_source_limit(regs[0], regs[3]);
-
-	/* Require stable advertisement and 5 V before increasing the limit. */
-	if (ua != chg->candidate_ua) {
-		chg->candidate_ua = ua;
-		chg->stable_at = jiffies + msecs_to_jiffies(500);
-	}
-	if (ua > chg->input_ua && chg->input_ua) {
-		if (time_before(jiffies, chg->stable_at))
-			goto rearm;
-		if (mt6379_adc_read(chg, MT6379_ADC_CHGVIN, &mv) ||
-		    mv < 4750 || mv > 5250 ||
-		    regmap_bulk_read(chg->regmap, 0x41a, regs, sizeof(regs)) ||
-		    pd2502_source_limit(regs[0], regs[3]) != ua ||
-		    READ_ONCE(chg->health) != POWER_SUPPLY_HEALTH_GOOD) {
-			chg->candidate_ua = 0;
-			ua = 500000;
-		}
-	}
-	if (chg->input_ua != ua) {
-		if (pd2502_set_limit(chg, ua))
-			dev_err_ratelimited(chg->dev, "Input limit verification failed\n");
-		power_supply_changed(chg->usb_psy);
-	}
-rearm:
-	queue_delayed_work(system_highpri_wq, &chg->cc_work,
-			   msecs_to_jiffies(chg->input_ua == 500000 ? 250 : 12));
-}
-
-static void pd2502_stop_cc(struct mt6379_charger *chg)
-{
-	if (!chg->cc_control)
-		return;
-	cancel_delayed_work_sync(&chg->cc_work);
-	chg->candidate_ua = 0;
-	pd2502_set_limit(chg, 500000);
-}
-
-/* Single PD2502 sink. The legacy CC worker remains the fallback. */
-int pd2502_tcpm_claim(struct power_supply *usb)
-{
-	struct mt6379_charger *chg;
-	int ret;
-
-	if (usb->desc != &mt6379_usb_desc)
-		return -ENODEV;
-	chg = power_supply_get_drvdata(usb);
-	if (!chg->cc_control || !platform_get_drvdata(to_platform_device(chg->dev)))
-		return -EPROBE_DEFER;
-	mutex_lock(&chg->policy_lock);
-	if (chg->tcpm_owner || READ_ONCE(chg->health) != POWER_SUPPLY_HEALTH_GOOD) {
-		ret = -EBUSY;
-		goto out;
-	}
-	cancel_delayed_work_sync(&chg->cc_work);
-	ret = pd2502_set_limit(chg, 100000);
-	if (!ret)
-		chg->tcpm_owner = true;
-	else
-		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
-out:
-	mutex_unlock(&chg->policy_lock);
-	return ret;
-}
-EXPORT_SYMBOL_GPL(pd2502_tcpm_claim);
-
-int pd2502_tcpm_limit(struct power_supply *usb, int ua)
-{
-	struct mt6379_charger *chg;
-	int ret;
-
-	if (usb->desc != &mt6379_usb_desc || ua < 100000 || ua > 2000000 ||
-	    ua % 25000)
-		return -EINVAL;
-	chg = power_supply_get_drvdata(usb);
-	mutex_lock(&chg->policy_lock);
-	if (!chg->tcpm_owner)
-		ret = -EBUSY;
-	else if (ua > 100000 && READ_ONCE(chg->health) != POWER_SUPPLY_HEALTH_GOOD)
-		ret = -EPERM;
-	else
-		ret = pd2502_set_limit(chg, ua);
-	mutex_unlock(&chg->policy_lock);
-	return ret;
-}
-EXPORT_SYMBOL_GPL(pd2502_tcpm_limit);
-
-void pd2502_tcpm_release(struct power_supply *usb)
-{
-	struct mt6379_charger *chg;
-
-	if (usb->desc != &mt6379_usb_desc)
-		return;
-	chg = power_supply_get_drvdata(usb);
-	mutex_lock(&chg->policy_lock);
-	if (chg->tcpm_owner) {
-		chg->tcpm_owner = false;
-		chg->candidate_ua = 0;
-		pd2502_set_limit(chg, 500000);
-		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
-	}
-	mutex_unlock(&chg->policy_lock);
-}
-EXPORT_SYMBOL_GPL(pd2502_tcpm_release);
-
 /* Charger setup. Keeps charging off while configuring; safe to repeat. */
 static int mt6379_configure(struct mt6379_charger *chg)
 {
@@ -1066,7 +853,7 @@ static int mt6379_configure(struct mt6379_charger *chg)
 	if (ret)
 		goto err;
 
-	chg->boot_cv_mv = min(cv_uv / 1000, MT6379_CV_LIMIT_MV);
+	chg->boot_cv_mv = min(cv_uv / 1000, MT6379_VBAT_LIMIT_MV);
 	if (cv_uv > chg->boot_cv_mv * 1000) {
 		step = "cap CV";
 		ret = mt6379_set_cv_uv(chg, chg->boot_cv_mv * 1000);
@@ -1087,10 +874,7 @@ static int mt6379_configure(struct mt6379_charger *chg)
 		goto err;
 
 	step = "set input current limit";
-	if (chg->cc_control)
-		ret = pd2502_set_limit(chg, 500000);
-	else
-		ret = mt6379_set_aicr_ua(chg, aicr_ua);
+	ret = mt6379_set_aicr_ua(chg, aicr_ua);
 	if (ret)
 		goto err;
 
@@ -1103,16 +887,6 @@ static int mt6379_configure(struct mt6379_charger *chg)
 err:
 	dev_warn_ratelimited(chg->dev, "Cannot %s: %d\n", step, ret);
 	return ret;
-}
-
-static void mt6379_log_state(struct mt6379_charger *chg, const char *when)
-{
-	unsigned int stat0 = 0, top1 = 0;
-	int r0 = regmap_read(chg->regmap, MT6379_REG_CHG_STAT0, &stat0);
-	int r1 = regmap_read(chg->regmap, MT6379_REG_CHG_TOP1, &top1);
-
-	dev_warn(chg->dev, "%s: STAT0=%#04x (%d) TOP1=%#04x (%d)\n",
-		 when, stat0, r0, top1, r1);
 }
 
 static void mt6379_charger_poll_work(struct work_struct *work)
@@ -1128,9 +902,7 @@ static void mt6379_charger_poll_work(struct work_struct *work)
 	if (!chg->configured && !mt6379_configure(chg)) {
 		chg->configured = true;
 		start = true;
-		mt6379_log_state(chg, "Charger configured after retrying");
-		if (chg->cc_control && !chg->tcpm_owner)
-			queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
+		dev_info(chg->dev, "Charger configured after retrying\n");
 	}
 
 	mt6379_guard_charge(chg, start);
@@ -1160,7 +932,6 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 	struct power_supply_config bat_cfg = {};
 	int vbat = 0, ibat = 0, vbus = 0, ibus = 0, vsys = 0;
 	int tempjc = 0, ts = 0, soc = 0;
-	u32 aicr_ua = 1500000;
 	int tries, ret;
 
 	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
@@ -1173,7 +944,6 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -ENODEV, "Failed to get parent regmap\n");
 
 	mutex_init(&chg->adc_lock);
-	mutex_init(&chg->policy_lock);
 	chg->smoothed_soc = -1;
 	chg->last_online = -1;
 	chg->last_status = -1;
@@ -1184,13 +954,7 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "Cannot attach cell thermistor\n");
 
 	/* Upper bound until mt6379_configure() reads the real value. */
-	chg->boot_cv_mv = MT6379_CV_LIMIT_MV;
-
-	of_property_read_u32(dev->of_node, "input-current-limit-microamp", &aicr_ua);
-	chg->cc_control = of_machine_is_compatible("vivo,pd2502") &&
-			  chg->cell_therm && aicr_ua == 1500000;
-	if (chg->cc_control)
-		INIT_DELAYED_WORK(&chg->cc_work, pd2502_cc_work);
+	chg->boot_cv_mv = MT6379_VBAT_LIMIT_MV;
 
 	usb_cfg.drv_data = chg;
 	usb_cfg.fwnode = dev_fwnode(dev);
@@ -1220,14 +984,9 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 		msleep(50);
 	}
 	chg->configured = !ret;
-	if (tries)
-		mt6379_log_state(chg, ret ? "Charger setup deferred" :
-					    "Charger setup needed retries");
 
 	platform_set_drvdata(pdev, chg);
 	mt6379_guard_charge(chg, chg->configured);
-	if (chg->configured && chg->cc_control && !chg->tcpm_owner)
-		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
 
 	mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat);
 	mt6379_adc_read(chg, MT6379_ADC_IBAT, &ibat);
@@ -1256,7 +1015,6 @@ static int mt6379_charger_suspend(struct device *dev)
 	int ret;
 
 	cancel_delayed_work_sync(&chg->poll_work);
-	pd2502_stop_cc(chg);
 	ret = mt6379_charge_enable(chg, false);
 	if (ret) {
 		WRITE_ONCE(chg->health, POWER_SUPPLY_HEALTH_UNSPEC_FAILURE);
@@ -1270,8 +1028,6 @@ static int mt6379_charger_resume(struct device *dev)
 	struct mt6379_charger *chg = dev_get_drvdata(dev);
 
 	mt6379_guard_charge(chg, chg->configured);
-	if (chg->configured && chg->cc_control && !chg->tcpm_owner)
-		queue_delayed_work(system_highpri_wq, &chg->cc_work, 0);
 	schedule_delayed_work(&chg->poll_work, 0);
 	power_supply_changed(chg->bat_psy);
 	return 0;
@@ -1285,7 +1041,6 @@ static void mt6379_charger_remove(struct platform_device *pdev)
 	struct mt6379_charger *chg = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&chg->poll_work);
-	pd2502_stop_cc(chg);
 	if (mt6379_charge_enable(chg, false))
 		dev_err(chg->dev, "Cannot verify charging stopped at shutdown\n");
 }

@@ -1,5 +1,5 @@
 diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
-index ba5a63669..6fef2edbd 100644
+index ba5a63669e5f5bb4f18dad8d041acb71f688c0b6..6fef2edbde271efa8c0b8fa7677c0527df451c04 100644
 --- a/drivers/usb/mtu3/mtu3.h
 +++ b/drivers/usb/mtu3/mtu3.h
 @@ -91,7 +91,7 @@ struct mtu3_request;
@@ -32,7 +32,7 @@ index ba5a63669..6fef2edbd 100644
  	int u3_ports;
  	int u2p_dis_msk;
 diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
-index a40bf5bad..17033ef87 100644
+index fc274646fcdebb33e59b23245c0856c4ecf2bf56..38905e442683b06bf58d3237b31ddab198a9be5b 100644
 --- a/drivers/usb/mtu3/mtu3_core.c
 +++ b/drivers/usb/mtu3/mtu3_core.c
 @@ -115,6 +115,10 @@ static int mtu3_device_enable(struct mtu3 *mtu)
@@ -107,7 +107,7 @@ index a40bf5bad..17033ef87 100644
  }
  
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
-index b4f4c776a..a61a90026 100644
+index e50e32c27a4b69f5fdf994abe990d9dc54964e66..18b6ce7403cbb1f9b7b0c8d2f8acfaf9f93a6f7e 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -13,12 +13,21 @@

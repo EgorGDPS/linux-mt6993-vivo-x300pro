@@ -1,5 +1,11 @@
 # Mainline Linux for MediaTek MT6993 (Dimensity 9500)
 
+> **Branch `linux-7.4`: for Linux `v7.4-rc7` only.** Each kernel version has its own branch.
+> `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
+>
+> Ported from 7.3 and **build-tested only, never booted.** The MediaTek vendor Wi-Fi driver used
+> on PD2502 does not build against 7.4 yet.
+
 Generic SoC bringup overlay and patchset for **MediaTek MT6993 (Dimensity 9500)** targeting mainline Linux 7.x (`arm64`).
 
 Board-specific device trees, panel/touchscreen drivers, and boot-image packing live in separate device repositories such as [linux-mt6993-vivo-x300pro](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro).
@@ -27,7 +33,7 @@ Some hardware blocks depend on board-specific wiring or battery cell characteris
 ## Usage
 
 ```bash
-git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
+git clone --depth 1 --branch v7.4-rc7 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
 ./scripts/apply_tree.sh linux-mainline
 
 make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig

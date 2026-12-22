@@ -2,9 +2,9 @@ name: Build Generic MT6993 Mainline Kernel
 
 on:
   push:
-    branches: [ main ]
+    branches: [ linux-7.4 ]
   pull_request:
-    branches: [ main ]
+    branches: [ linux-7.4 ]
   workflow_dispatch:
 
 jobs:
@@ -25,7 +25,7 @@ jobs:
 
       - name: Clone mainline Linux
         run: |
-          git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
+          git clone --depth 1 --branch v7.4-rc7 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
 
       - name: Apply generic MT6993 overlay and patches
         run: |
