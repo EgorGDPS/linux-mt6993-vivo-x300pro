@@ -14,10 +14,52 @@ Merge `bluetooth.config` into the kernel config, then:
 
 ## Files the phone needs (not in this repo)
 
-In `/lib/firmware/mediatek/mt6653/`, taken from your own phone:
+The firmware belongs to MediaTek/vivo, so take it from your own phone's stock ROM. All
+files go to `/lib/firmware/mediatek/mt6653/`.
 
-- `BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin`: firmware, required
-- `CONNXO`: crystal trim of this one phone, from `nvdata` (APCFG/APRDEB). Optional
+| File | Stock location | Needed |
+|---|---|---|
+| `BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin` | `/vendor/firmware/` | yes |
+| `CONNXO` | `nvdata`: `/APCFG/APRDEB/CONNXO` | optional, crystal trim of this one phone |
+
+The ROM has other `BT_RAM_CODE_MT6653_*` files. PD2502 uses the `dx5_2g2a` one.
+
+### Firmware, from a `super` dump
+
+`/vendor` is an EROFS image inside `super`. You need a raw dump of `super` and
+`erofs-utils`. No root is needed on the PC, and the dump is only read:
+
+    FW=BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin
+    OFF=$(./super-offset.py super.bin vendor_a)
+    dump.erofs --offset=$OFF --cat --path=/firmware/$FW super.bin > $FW
+    sha256sum $FW
+
+Use `vendor_b` if the stock system is in slot B. The file from build
+`BP2A.250605.031.A3` (`compiler250726040046`), the one tested here, is 766713 bytes:
+
+    6c078353d19bfefc8696fd1a4b0a8b00015d2c75b9ecb378f5d8424abc00ff50
+
+Another build may have a different version; that is not an error, but it is untested.
+
+### Firmware, other ways (not tried here)
+
+- Rooted stock Android: copy `/vendor/firmware/$FW` with `adb`.
+- OTA zip: unpack `vendor` from `payload.bin` with a payload dumper, then run the
+  `dump.erofs` command on it without `--offset`.
+
+### Crystal trim and address, from an `nvdata` dump
+
+`nvdata` is ext4 and private to your phone: **don't share it or these files**.
+
+    debugfs -R 'cat /APCFG/APRDEB/CONNXO' nvdata.bin > CONNXO
+    debugfs -R 'cat /APCFG/APRDEB/BT_Addr' nvdata.bin | od -An -tx1 -N6
+
+The second command prints the six bytes of the Bluetooth address for the service below.
+
+### Install
+
+    ssh root@<phone> mkdir -p /lib/firmware/mediatek/mt6653
+    scp $FW CONNXO root@<phone>:/lib/firmware/mediatek/mt6653/
 
 ## Autostart (OpenRC)
 
