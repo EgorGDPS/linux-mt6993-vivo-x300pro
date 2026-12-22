@@ -1,0 +1,247 @@
+diff -ru a/wlan/core/gen4m/chips/mt6653/connfem_mt6653.c b/wlan/core/gen4m/chips/mt6653/connfem_mt6653.c
+--- a/wlan/core/gen4m/chips/mt6653/connfem_mt6653.c
++++ b/wlan/core/gen4m/chips/mt6653/connfem_mt6653.c
+@@ -40,18 +40,19 @@
+ /*******************************************************************************
+  *			   P R I V A T E   D A T A
+  ******************************************************************************/
++/* vivo PD2502 (X300 Pro), stock dtbo entry "vc536421_qm45655_ps" */
+ static struct connfem_epaelna_flag_pair cfm_data_flags_cm_sku1[] = {
+-	{"fe-ant-cnt",		0x96},
++	{"fe-ant-cnt",		0x85},
+ 	{"fe-conn-dpdt-sp3t",	0x80},
+-	{"fe-conn-spdt",	0x98},
+-	{"fe-bt-wf-usage",	0x98},
++	{"fe-conn-spdt",	0x80},
++	{"fe-bt-wf-usage",	0x80},
+ 	{"fe-conn-spdt-2",	0x80},
+ 	{"",			0x00}
+ };
+ 
+ static struct connfem_epaelna_flag_pair cfm_data_flags_bt_sku1[] = {
+ 	{"efem-mode",	0x03},
+-	{"rx-mode",	0x34},
++	{"rx-mode",	0x20},
+ 	{"",		0x00}
+ };
+ 
+@@ -60,29 +61,30 @@
+ 	.fem = {
+ 		{
+ 			.info = {
+-				.vid = 0x03,
+-				.pid = 0x05,
++				.vid = 0x05,
++				.pid = 0x03,
+ 				.flag = 0x00000000,
+-				.name = "qm42655"
++				.name = "vc536421"
+ 			},
+ 			.ctrl_pin = {
+ 				.count = 4,
+ 				.id = {0x03, 0x02, 0x04, 0x0e}
+ 			},
+ 			.tt = {
+-				.logic_count = 15,
++				.logic_count = 16,
+ 				.logic = {
+ 					{0x00, 0x08},
+ 					{0x10, 0x00},
+ 					{0x11, 0x0a},
+ 					{0x12, 0x02},
+-					{0x20, 0x07},
+-					{0x21, 0x09},
+-					{0x22, 0x05},
+-					{0x23, 0x0b},
+-					{0x24, 0x03},
+-					{0x25, 0x0d},
+-					{0x26, 0x01},
++					{0x20, 0x0f},
++					{0x21, 0x07},
++					{0x22, 0x09},
++					{0x23, 0x05},
++					{0x24, 0x0b},
++					{0x25, 0x03},
++					{0x26, 0x0d},
++					{0x27, 0x01},
+ 					{0x9f, 0x0c},
+ 					{0x90, 0x04},
+ 					{0x91, 0x0e},
+@@ -100,11 +102,11 @@
+ 					{
+ 						.id = 0x01,
+ 						.op_count = 2,
+-						.op = {0x10, 0x11}
++						.op = {0x10, 0x12}
+ 					},
+ 					{
+ 						.id = 0x02,
+-						.op_count = 7,
++						.op_count = 8,
+ 						.op = {
+ 							0x20,
+ 							0x21,
+@@ -112,7 +114,8 @@
+ 							0x23,
+ 							0x24,
+ 							0x25,
+-							0x26
++							0x26,
++							0x27
+ 						}
+ 					}
+ 				}
+@@ -156,8 +159,8 @@
+ 					},
+ 					{
+ 						.id = 0x01,
+-						.op_count = 2,
+-						.op = {0x10, 0x11}
++						.op_count = 3,
++						.op = {0x10, 0x11, 0x12}
+ 					},
+ 					{
+ 						.id = 0x02,
+@@ -177,7 +180,7 @@
+ 	},
+ 
+ 	.layout_flag = 0x00000000,
+-	.layout_count = 5,
++	.layout_count = 4,
+ 	.layout = {
+ 		{
+ 			.fem_idx = 0,
+@@ -222,26 +225,11 @@
+ 				{16, 0x0c, 0},
+ 				{17, 0x01, 0}
+ 			}
+-		},
+-		{
+-			.fem_idx = 1,
+-			.bandpath = {0x00, 0x12, 0x60},
+-			.pin_count = 4,
+-			.pinmap = {
+-				{0, 0x0a, 0},
+-				{1, 0x0b, 0},
+-				{2, 0x0c, 0},
+-				{3, 0x01, 0}
+-			}
+ 		}
+ 	},
+ 
+ 	.spdt = {
+-		.pin_count = 2,
+-		.pinmap = {
+-			{12, 0x07, 0},
+-			{13, 0x09, 0}
+-		}
++		.pin_count = 0
+ 	}
+ };
+ 
+diff -ru a/wlan/core/gen4m/os/linux/gl_init.c b/wlan/core/gen4m/os/linux/gl_init.c
+--- a/wlan/core/gen4m/os/linux/gl_init.c
++++ b/wlan/core/gen4m/os/linux/gl_init.c
+@@ -1309,6 +1309,17 @@
+ 	WLAN_CIPHER_SUITE_NO_GROUP_ADDR
+ };
+ 
++#if KERNEL_VERSION(7, 4, 0) <= LINUX_VERSION_CODE
++static int mtk_cfg_add_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, enum nl80211_key_type type,
++				const u8 *mac_addr, struct key_params *params)
++{
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
++
++	return mtk_cfg_add_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr, params);
++}
++#else
+ static int mtk_cfg_add_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				int link_id, u8 key_index, bool pairwise,
+ 				const u8 *mac_addr, struct key_params *params)
+@@ -1316,7 +1327,20 @@
+ 	return mtk_cfg_add_key(wiphy, wdev->netdev, link_id, key_index,
+ 			       pairwise, mac_addr, params);
+ }
++#endif
+ 
++#if KERNEL_VERSION(7, 4, 0) <= LINUX_VERSION_CODE
++static int mtk_cfg_get_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, enum nl80211_key_type type,
++				const u8 *mac_addr, void *cookie,
++				void (*callback)(void *, struct key_params *))
++{
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
++
++	return mtk_cfg_get_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr, cookie, callback);
++}
++#else
+ static int mtk_cfg_get_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				int link_id, u8 key_index, bool pairwise,
+ 				const u8 *mac_addr, void *cookie,
+@@ -1325,7 +1349,19 @@
+ 	return mtk_cfg_get_key(wiphy, wdev->netdev, link_id, key_index,
+ 			       pairwise, mac_addr, cookie, callback);
+ }
++#endif
++
++#if KERNEL_VERSION(7, 4, 0) <= LINUX_VERSION_CODE
++static int mtk_cfg_del_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, enum nl80211_key_type type,
++				const u8 *mac_addr)
++{
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
+ 
++	return mtk_cfg_del_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr);
++}
++#else
+ static int mtk_cfg_del_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				int link_id, u8 key_index, bool pairwise,
+ 				const u8 *mac_addr)
+@@ -1333,6 +1369,7 @@
+ 	return mtk_cfg_del_key(wiphy, wdev->netdev, link_id, key_index,
+ 			       pairwise, mac_addr);
+ }
++#endif
+ 
+ static int mtk_cfg_set_default_mgmt_key_wrap(struct wiphy *wiphy,
+ 					     struct wireless_dev *wdev,
+@@ -5170,7 +5207,9 @@
+ 	.ndo_stop = wlanStop,
+ 	.ndo_set_rx_mode = wlanSetMulticastList,
+ 	.ndo_get_stats = wlanGetStats,
++#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
+ 	.ndo_do_ioctl = wlanDoIOCTL,
++#endif
+ #if KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE
+ 	.ndo_siocdevprivate = wlanDoPrivIOCTL,
+ #endif
+diff -ru a/wlan/core/gen4m/os/linux/gl_nan.c b/wlan/core/gen4m/os/linux/gl_nan.c
+--- a/wlan/core/gen4m/os/linux/gl_nan.c
++++ b/wlan/core/gen4m/os/linux/gl_nan.c
+@@ -143,7 +143,9 @@
+ 	.ndo_stop = nanStop,
+ 	.ndo_set_rx_mode = nanSetMulticastList,
+ 	.ndo_get_stats = nanGetStats,
++#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
+ 	.ndo_do_ioctl = nanDoIOCTL,
++#endif
+ #if KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE
+ 	.ndo_siocdevprivate = nanDoPrivIOCTL,
+ #endif
+diff -ru a/wlan/core/gen4m/os/linux/gl_p2p.c b/wlan/core/gen4m/os/linux/gl_p2p.c
+--- a/wlan/core/gen4m/os/linux/gl_p2p.c
++++ b/wlan/core/gen4m/os/linux/gl_p2p.c
+@@ -327,7 +327,9 @@
+ 	.ndo_set_mac_address = p2pSetMACAddress,
+ 	.ndo_set_rx_mode = p2pSetMulticastList,
+ 	.ndo_get_stats = p2pGetStats,
++#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
+ 	.ndo_do_ioctl = p2pDoIOCTL,
++#endif
+ #if KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE
+ 	.ndo_siocdevprivate = p2pDoPrivIOCTL,
+ #endif

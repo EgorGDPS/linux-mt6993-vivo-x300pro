@@ -4,8 +4,10 @@
 > `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
 >
 > Ported from 7.3 and **boots on PD2502; GPU, Wi-Fi and 5G work. Still being tested.** The MediaTek vendor Wi-Fi driver used
-> on PD2502 is not part of this repository and needs small changes for 7.4 (key callbacks,
-> `ndo_do_ioctl`).
+> on PD2502 is not part of this repository. Its changes for 7.4 and the PD2502 antenna table are in
+> `pmos/mt6653-experiment/wlan-7.4.patch`.
+>
+> Linux 7.3 is retired: all new work happens on 7.4.
 
 Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of the generic MediaTek MT6993 SoC tree ([EgorGDPS/linux-mt6993](https://github.com/EgorGDPS/linux-mt6993)).
 
