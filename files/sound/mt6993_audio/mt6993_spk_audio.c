@@ -1090,7 +1090,12 @@ int pd2502_bt_voice_start(void)
 
 	/* as for the speakers: the IN side makes the clocks, the OUT side follows */
 	afe_rmw(spk, ETDM_4_7_COWORK_CON2, 0xf0f, (4 << 8) | 0xc);
-	writel(0x01f09065, spk->afe + ETDM_IN6_CON0 + 0x4);
+	/*
+	 * Initial point 5 and latch time 4. The speaker port needs 3 because of its
+	 * pads; with that here every sample arrives two bits early.
+	 */
+	writel(0x01f090a5, spk->afe + ETDM_IN6_CON0 + 0x4);
+	afe_rmw(spk, ETDM_IN6_CON0 + 0x24, 0x7fff, 4 << 10);
 	writel(0x44044400, spk->afe + ETDM_IN6_CON0 + 0x8);
 	writel(0x00000006, spk->afe + ETDM_IN6_CON0 + 0xc);	/* 8 kHz */
 	writel(0x00000000, spk->afe + ETDM_IN6_CON0 + 0x10);
@@ -1123,14 +1128,12 @@ int pd2502_bt_voice_start(void)
 }
 EXPORT_SYMBOL_GPL(pd2502_bt_voice_start);
 
-void pd2502_bt_voice_stop(void)
+static void btv_stop_locked(void)
 {
-	struct mt6993_spk *spk;
-	unsigned long flags;
+	struct mt6993_spk *spk = btv_spk;
 	int i;
 
-	spin_lock_irqsave(&btv_lock, flags);
-	spk = btv_spk;
+	lockdep_assert_held(&btv_lock);
 	if (spk && btv_on) {
 		spin_lock(&spk->lock);
 		afe_rmw(spk, AFE_VUL1_CON0, MEMIF_ON, 0);
@@ -1146,6 +1149,14 @@ void pd2502_bt_voice_stop(void)
 		btv_on = false;
 		spin_unlock(&spk->lock);
 	}
+}
+
+void pd2502_bt_voice_stop(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&btv_lock, flags);
+	btv_stop_locked();
 	spin_unlock_irqrestore(&btv_lock, flags);
 }
 EXPORT_SYMBOL_GPL(pd2502_bt_voice_stop);
@@ -1209,9 +1220,9 @@ static void btv_attach(struct mt6993_spk *spk)
 {
 	unsigned long flags;
 
-	if (!spk)
-		pd2502_bt_voice_stop();
 	spin_lock_irqsave(&btv_lock, flags);
+	if (!spk)
+		btv_stop_locked();
 	btv_spk = spk;
 	spin_unlock_irqrestore(&btv_lock, flags);
 }

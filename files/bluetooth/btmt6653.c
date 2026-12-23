@@ -1015,7 +1015,7 @@ static void bt_rx_work(struct work_struct *work)
 			continue;
 		}
 		if (hci_skb_pkt_type(skb) == HCI_EVENT_PKT && skb->len == 6 &&
-		    skb->data[0] == HCI_EV_DISCONN_COMPLETE && bt.voice &&
+		    skb->data[0] == HCI_EV_DISCONN_COMPLETE && !skb->data[2] && bt.voice &&
 		    get_unaligned_le16(&skb->data[3]) == bt.voice_handle)
 			bt_voice_stop();
 		hci_recv_frame(bt.hdev, skb);

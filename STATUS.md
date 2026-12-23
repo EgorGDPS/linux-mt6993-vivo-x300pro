@@ -27,7 +27,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 |---|---|---|
 | ❗ | Wi-Fi | Works with MediaTek's vendor driver ([build it](wifi)) and [firmware from your phone](FIRMWARE.md). Upload link rate is low. |
 | ❗ | Touchscreen | Works; fast typing can register some touches twice. |
-| ❗ | Headset microphone | Basic call quality only (no wideband). Plain recording was understandable, but Firefox voice messages and Telegram Web calls came out silent or crackling. Fixes made since are not tested with a voice. Use the phone microphone for calls. |
+| ❗ | Headset microphone | Not usable; headsets are set up for playback only. Use the phone microphone. See [files/bluetooth](files/bluetooth/README.md#headsets-playback-only). |
 | ❗ | Battery and charging | Charges and reports; the percentage is estimated from voltage, so it is rough. |
 | ❗ | Rebooting | The phone can land in fastboot; `fastboot set_active b && fastboot reboot` gets it back. |
 | ❗ | Turning the screen off from a shell | `wlr-randr --off` crashes Phosh. |

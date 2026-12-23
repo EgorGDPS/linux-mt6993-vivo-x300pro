@@ -5,8 +5,8 @@
 and EL2.
 
 Works: pairing, scanning, off/on, A2DP playback (PulseAudio with `pulseaudio-bluez`),
-Wi-Fi at the same time, headset microphone and sound in call mode (HFP, tested at EL2
-only). Not tested: real phone calls, suspend, long runs.
+Wi-Fi at the same time. Not working: headset microphone, see below. Not tested: suspend,
+long runs.
 
 ## Build
 
@@ -84,23 +84,33 @@ service skips Bluetooth until that file is deleted.
 - Each power on is a full reset and download, about 2 seconds.
 - The antenna table in the driver is the stock PD2502 entry `vc536421_qm45655_ps`.
 
-## Headset microphone
+## Headsets: playback only
+
+The headset microphone is not usable yet, so keep headsets on music playback and use the
+phone's own microphones. In `/etc/pulse/default.pa`, then restart PulseAudio:
+
+    load-module module-bluetooth-discover enable_msbc=false enable_native_hsp_hs=false enable_native_hfp_hf=false
+
+The headset then only offers the A2DP profile and applications cannot switch it to call mode.
+
+### State of call mode, for whoever continues
 
 The chip has call audio on an I2S wire (I2S6, GPIO237-240), not in HCI packets. The sound
 driver `mt6993_spk_audio.ko` runs that wire and `btmt6653.ko` turns it into normal HCI
-voice packets, so both modules are needed. The microphone level is raised automatically.
+voice packets, so both modules are needed. The code is in both drivers and does nothing
+until a call link is opened. Only the basic call codec (CVSD, 8 kHz) is supported.
 
-Only the basic call codec (CVSD, 8 kHz) works, so turn wideband off in
-`/etc/pulse/default.pa` and restart PulseAudio:
-
-    load-module module-bluetooth-discover enable_msbc=false
-
-Galaxy Buds2 Pro send speech about 40 dB below full level. The automatic gain adds up
-to 30 dB (`voice_agc` module parameter turns it off). Plain recordings were
-understandable, but Firefox voice messages and Telegram Web calls were silent or
-crackling; fixes made since have not been tested with a voice.
-
-Galaxy Buds2 Pro close the call link after about a second when they are not worn.
+- Sound to the headset is clean in CVSD.
+- Samples from the headset used to arrive two bits early, because the port ran with the
+  speaker port's input timing. That is fixed: a self-test with the output looped back was
+  bit-exact. CVSD speech has not been recorded since.
+- Galaxy Buds2 Pro often send next to nothing while a call link is open, even when the
+  link itself has no errors. The reason is not known. The driver adds up to 30 dB of
+  automatic gain (`voice_agc` module parameter turns it off).
+- Wideband (mSBC): the chip passes the encoded packets through on the same wire, 30
+  16-bit words and 30 idle frames per 7.5 ms, always at the same place in that cycle.
+  They decode without errors. Nothing in the drivers uses this yet.
+- Galaxy Buds2 Pro close the call link after about a second when they are not worn.
 
 ## If Bluetooth doesn't start
 

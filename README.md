@@ -69,7 +69,7 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | Battery and charger | reported, charging | reported, charging |
 | Speakers | sound card appears, not listened to | test sound plays |
 | Microphones | not tested | recording works on all three, speech clear on the main one |
-| Bluetooth ([files/bluetooth](files/bluetooth)) | music playback works | pairing, music playback and headset microphone work |
+| Bluetooth ([files/bluetooth](files/bluetooth)) | music playback works | pairing and music playback work; headset microphone does not |
 
 Not set up at either level: CPU frequency scaling and the hardware clock. SMS and
 calls are untested.
