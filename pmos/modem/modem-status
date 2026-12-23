@@ -193,7 +193,7 @@ class Window(Adw.ApplicationWindow):
         self.led('sms', reg, 'Can send and receive' if reg else 'Not available')
         volte = s.get('volte')
         self.led('calls', reg and (cs or volte),
-                 'Ready (no sound yet)' if reg and (cs or volte)
+                 'Ready' if reg and (cs or volte)
                  else 'Calls do not arrive on 4G/5G without VoLTE' if reg else 'Not available', warn=reg)
         for k in ('2g', '3g', '4g'):
             self.led(k, s.get(k), 'In use' if s.get(k) else 'Not in use')
