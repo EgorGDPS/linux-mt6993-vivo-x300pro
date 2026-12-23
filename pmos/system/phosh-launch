@@ -1,0 +1,5 @@
+#!/bin/sh
+export WLR_RENDERER=gles2
+export PAN_MESA_DEBUG=noafbc,nocrc
+export XDG_CURRENT_DESKTOP=Phosh:GNOME
+exec /usr/bin/phosh-session >/tmp/phosh-session.log 2>&1

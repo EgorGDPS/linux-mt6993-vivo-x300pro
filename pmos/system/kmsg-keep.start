@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep the kernel log of the last 5 boots, to diagnose reboots. Delete this file to stop.
+d=/var/log/kmsg-keep; mkdir -p $d
+for i in 4 3 2 1; do [ -f $d/$i.log ] && mv $d/$i.log $d/$((i+1)).log; done
+setsid sh -c "cat /dev/kmsg | head -c 20000000 > $d/1.log" >/dev/null 2>&1 </dev/null &
+setsid sh -c "while sleep 2; do sync $d/1.log; done" >/dev/null 2>&1 </dev/null &

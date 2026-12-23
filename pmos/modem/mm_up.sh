@@ -10,7 +10,7 @@ apk info -e modemmanager >/dev/null || apk add modemmanager 2>&1 | tail -3
 if ! cmp -s "$NEW" /usr/sbin/ModemManager; then cp "$NEW" /usr/sbin/ModemManager.new && mv /usr/sbin/ModemManager.new /usr/sbin/ModemManager; fi
 strings /usr/sbin/ModemManager 2>/dev/null | grep -qm1 mt6993-dpmaif || grep -q mt6993-dpmaif /usr/sbin/ModemManager || { echo "daemon lacks the plugin"; exit 1; }
 # NetworkManager keeps the daemon running through D-Bus; have it up, with the new binary, before the modem
-rm -f syslog.txt; [ -S /dev/log ] || busybox syslogd -O /root/modem/syslog.txt -s 30000 -b 1
+for i in 3 2 1; do [ -f syslog.$i.txt ] && mv syslog.$i.txt syslog.$((i+1)).txt; done; [ -S /dev/log ] || { [ -f syslog.txt ] && mv syslog.txt syslog.1.txt; }; [ -S /dev/log ] || busybox syslogd -O /root/modem/syslog.txt -s 30000 -b 1
 for p in $(pidof ModemManager); do kill $p; done
 for i in $(seq 30); do sleep 0.3; mmcli -G DEBUG >/dev/null 2>&1 && break; done
 ./md_start.sh >/dev/null || exit 1

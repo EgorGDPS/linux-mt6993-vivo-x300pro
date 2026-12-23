@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (MT6993) SGM37864 Flashlight & AW86938S Haptic Motor"
+
+depend() {
+    need localmount
+    before greetd
+}
+
+start() {
+    ebegin "Loading SGM37864 flashlight & AW86938S haptic drivers"
+    for m in sgm37864_torch ff-memless aw86938s_haptic; do
+        mod=$(printf "%s" "$m" | tr "-" "_")
+        lsmod | grep -q "^${mod} " || insmod "/usr/local/lib/mt6993/${m}.ko" || { eend 1; return 1; }
+    done
+    chgrp video /sys/class/leds/white:torch/brightness 2>/dev/null || true
+    chmod 0664 /sys/class/leds/white:torch/brightness 2>/dev/null || true
+    eend 0
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || true
+ip link set usb0 up 2>/dev/null || true
+ip route replace default via 172.16.42.2 dev usb0 metric 1000 2>/dev/null || true

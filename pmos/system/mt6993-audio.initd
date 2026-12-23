@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (MT6993) Stereo Speaker Audio Driver"
+
+depend() {
+    need localmount
+    before greetd
+}
+
+start() {
+    ebegin "Loading MT6993 stereo speaker audio driver"
+    for m in soundcore snd snd-timer snd-pcm mt6993_spk_audio; do
+        mod=$(printf "%s" "$m" | tr "-" "_")
+        lsmod | grep -q "^${mod} " || insmod "/usr/local/lib/mt6993/${m}.ko" || { eend 1; return 1; }
+    done
+    eend 0
+}

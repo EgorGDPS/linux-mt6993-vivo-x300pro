@@ -1,0 +1,11 @@
+#!/bin/sh
+HBM=/sys/bus/platform/devices/3e730000.display-flush/hbm
+[ -w "$HBM" ] || exit 1
+cur=$(cat "$HBM" 2>/dev/null || echo 0)
+if [ "$cur" = "1" ]; then
+  echo 0 > "$HBM"
+  command -v notify-send >/dev/null && notify-send -i weather-clear "Sun Mode OFF" "Brightness slider capped at normal maximum"
+else
+  echo 1 > "$HBM"
+  command -v notify-send >/dev/null && notify-send -i weather-clear "Sun Mode ON" "Brightness slider unlocked up to 16383"
+fi

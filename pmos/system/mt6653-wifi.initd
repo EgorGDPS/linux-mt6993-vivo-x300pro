@@ -1,0 +1,56 @@
+#!/sbin/openrc-run
+
+description="MT6653 Wi-Fi (gen4m) driver loader for Vivo X300 Pro (PD2502)"
+
+depend() {
+    need localmount
+    before networkmanager net
+}
+
+start() {
+    ebegin "Loading MT6653 Wi-Fi driver"
+    if [ -d /sys/class/net/wlan0 ]; then
+        echo "0xff:0x03" > /proc/net/wlan/dbgLevel 2>/dev/null || true
+        ip link set wlan0 up 2>/dev/null || true
+        eend 0
+        return 0
+    fi
+
+    if [ -e /sys/bus/pci/devices/0000:01:00.0/driver ]; then
+        ewarn "0000:01:00.0 already bound, skipping"
+        eend 1
+        return 1
+    fi
+
+    if [ -e /dev/kvm ]; then
+        EMI=0xe5000000
+    else
+        EMI=$(python3 -c "import struct; d=open(\"/sys/firmware/devicetree/base/reserved-memory/wifi@eb800000/reg\",\"rb\").read(); v=struct.unpack(\">4I\",d); b=((v[0]<<32)|v[1])-0x1700000; assert b in (0xe9000000, 0xea000000); print(hex(b))") || {
+            eerror "Invalid MT6653 EMI layout"
+            eend 1
+            return 1
+        }
+    fi
+
+    lsmod | grep -q "^rfkill " || insmod /usr/local/lib/mt6653/rfkill.ko || { eend 1; return 1; }
+    lsmod | grep -q "^cfg80211 " || insmod /usr/local/lib/mt6653/cfg80211.ko || { eend 1; return 1; }
+    insmod /usr/local/lib/mt6653/wlan_drv_gen4m_6993_6653.ko \
+        radio=1 mt6653_emi="$EMI" vivo_mps=1 vivo_l1ss_select=1 \
+        vivo_mbu=1 drain_fwdl=1 vivo_wfdma=1 pd2502_platcfg=1 preserve_idle=1 || {
+        eend 1
+        return 1
+    }
+
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        [ -d /sys/class/net/wlan0 ] && break
+        sleep 0.2
+    done
+    ip link set wlan0 up 2>/dev/null || true
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping MT6653 Wi-Fi interface"
+    ip link set wlan0 down 2>/dev/null || true
+    eend 0
+}

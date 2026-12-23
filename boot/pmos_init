@@ -1,0 +1,76 @@
+#!/pmos/bin/busybox sh
+BB=/pmos/bin/busybox
+export PATH=/pmos/bin:/bin:/sbin
+
+$BB mkdir -p /proc /sys /dev /sys/fs/pstore /newroot
+$BB mount -t proc proc /proc 2>/dev/null || true
+$BB mount -t sysfs sysfs /sys 2>/dev/null || true
+$BB mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+$BB mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+
+log() {
+    echo "pmos_init: $*" > /dev/kmsg 2>/dev/null || true
+    echo "pmos_init: $*" > /dev/pmsg0 2>/dev/null || true
+    echo ">>> $*" > /dev/tty0 2>/dev/null || true
+    echo ">>> $*" >> /tmp_pmos_init.log
+}
+
+log "Waiting for UFS rootfs partition (PARTNAME=pmos_root, fallback userdata)..."
+[ -s /sys/fs/pstore/console-ramoops-0 ] && $BB cp /sys/fs/pstore/console-ramoops-0 /pmos_last_ramoops.txt 2>/dev/null || true
+
+PMOSDEV=""
+UDDEV=""
+i=0
+while [ $i -lt 50 ]; do
+    for ue in /sys/class/block/sd*/uevent; do
+        [ -f "$ue" ] || continue
+        if $BB grep -q '^PARTNAME=pmos_root$' "$ue" 2>/dev/null; then
+            dn=$($BB sed -n 's/^DEVNAME=//p' "$ue" | $BB head -n 1)
+            if [ -n "$dn" ] && [ -b "/dev/$dn" ]; then
+                PMOSDEV="/dev/$dn"
+                break 2
+            fi
+        elif [ -z "$UDDEV" ] && $BB grep -q '^PARTNAME=userdata$' "$ue" 2>/dev/null; then
+            dn=$($BB sed -n 's/^DEVNAME=//p' "$ue" | $BB head -n 1)
+            if [ -n "$dn" ] && [ -b "/dev/$dn" ]; then
+                UDDEV="/dev/$dn"
+            fi
+        fi
+    done
+    if [ -n "$UDDEV" ] && [ $i -ge 2 ]; then
+        break
+    fi
+    i=$((i + 1))
+    $BB usleep 200000
+done
+
+UDDEV="${PMOSDEV:-$UDDEV}"
+
+if [ -n "$UDDEV" ] && $BB mount -t ext4 -o rw,noatime "$UDDEV" /newroot 2>>/tmp_pmos_init.log; then
+    $BB mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/root
+    $BB chmod 0755 /newroot
+    $BB chmod 1777 /newroot/tmp
+    [ -f /pmos_last_ramoops.txt ] && $BB mv /pmos_last_ramoops.txt /newroot/root/last_ramoops.txt 2>/dev/null || true
+    $BB cp /tmp_pmos_init.log /newroot/root/pmos_init.log 2>/dev/null || true
+    [ -c /newroot/dev/console ] || $BB mknod -m 600 /newroot/dev/console c 5 1 2>/dev/null || true
+    [ -c /newroot/dev/null ] || $BB mknod -m 666 /newroot/dev/null c 1 3 2>/dev/null || true
+    [ -c /newroot/dev/tty0 ] || $BB mknod -m 620 /newroot/dev/tty0 c 4 0 2>/dev/null || true
+    [ -c /newroot/dev/tty1 ] || $BB mknod -m 620 /newroot/dev/tty1 c 4 1 2>/dev/null || true
+    [ -e /newroot/sbin/init ] || $BB chroot /newroot /bin/busybox --install -s 2>>/tmp_pmos_init.log || true
+    if $BB chroot /newroot /bin/sh -c 'test -x /sbin/init && /sbin/openrc --version >/dev/null 2>&1'; then
+        $BB umount /sys/fs/pstore 2>/dev/null || true
+        log "Switching root to postmarketOS on $UDDEV..."
+        $BB mount --move /proc /newroot/proc 2>/dev/null || true
+        $BB mount --move /sys /newroot/sys 2>/dev/null || true
+        $BB mount --move /dev /newroot/dev 2>/dev/null || true
+        exec $BB switch_root /newroot /sbin/init
+    fi
+    log "ERROR: chroot openrc/init pre-flight failed on $UDDEV"
+else
+    log "ERROR: userdata ($UDDEV) mount failed"
+fi
+
+log "Falling back to /sbin/mainline_init (see /tmp_pmos_init.log)"
+$BB umount /sys/fs/pstore /newroot 2>/dev/null || true
+$BB umount /dev /sys /proc 2>/dev/null || true
+exec /sbin/mainline_init

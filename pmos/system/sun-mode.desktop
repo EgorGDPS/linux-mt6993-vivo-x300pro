@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sun Mode
+Comment=Toggle OLED High Brightness Mode (HBM)
+Exec=/usr/local/bin/sun-mode-toggle
+Icon=weather-clear
+Terminal=false
+Categories=Utility;Settings;

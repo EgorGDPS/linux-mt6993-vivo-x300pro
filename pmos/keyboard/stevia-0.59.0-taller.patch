@@ -1,0 +1,14 @@
+Stevia on-screen keyboard: 52 mm instead of 40 mm high in portrait on the PD2502.
+For Stevia 0.59.0 (https://gitlab.gnome.org/World/Phosh/stevia), GPL-3.0-or-later like the original.
+
+--- a/src/pos-size-manager.c	2026-11-14 18:57:53.000000000 +0300
++++ b/src/pos-size-manager.c	2026-12-22 13:17:12.000000000 +0300
+@@ -67,7 +67,7 @@
+ 
+ /* Portrait */
+ #define MIN_PORTRAIT_RATIO 0.4
+-#define TARGET_PORTRAIT_PHYS_HEIGHT 40 /* mm */
++#define TARGET_PORTRAIT_PHYS_HEIGHT 52 /* mm */
+ #define TARGET_PORTRAIT_BOTTOM_DEAD_ZONE 8 /* mm */
+ 
+ /* Landscape */

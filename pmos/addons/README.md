@@ -1,0 +1,47 @@
+# PD2502 add-ons for v0.2
+
+Wi-Fi, Bluetooth, sound, vibration, torch, sensors, SMS and phone calls for the
+**vivo X300 Pro (PD2502) only**, for the kernel in `boot41-7.4.img` or one built with
+`scripts/build.sh` (`7.4.0-rc7-mt6993-mainline`), with postmarketOS edge and Phosh.
+
+> Unofficial, no warranty, at your own risk. Running the modem uses your SIM card and can cost money.
+
+It has only been used on one phone.
+
+## Install
+On the phone, as root, in the unpacked folder:
+
+    apk add modemmanager iio-sensor-proxy alsa-utils py3-gobject3 libadwaita chatty calls \
+        python3 erofs-utils e2fsprogs-extra
+    ./install.sh
+    ./get-phone-files.sh
+    for s in kmod-sets local mt6993-audio mt6993-periph mt6993-sensors mt6653-wifi mt6653-bluetooth; do
+        rc-update add $s default
+    done
+
+`install.sh` keeps a copy of every file it replaces. `get-phone-files.sh` takes the files that
+cannot be shared from **your own phone** (use `--slot b` if stock Android is in slot B): Wi-Fi and
+Bluetooth firmware, vivo's speaker tuning, the modem's calibration. It only reads the partitions.
+Never share the calibration copies in `/root/modem/fs`.
+
+Restart the phone. The desktop user must be called `user` with id 1000, as on the test phone.
+
+## Use
+- **Modem:** open the "Modem" app and press Start. It does not start by itself.
+- **SMS:** Chatty.
+- **Calls:** choose 2G/3G in the Modem app first, then use Calls. On 4G/5G calls end at once.
+- **Rotation and automatic brightness:** switch them on in Phosh. Keep suspend off.
+
+A fix for hangups that did not reach the other side is included, but has not been tried in a
+call yet. If in doubt, make sure the other side hangs up too.
+
+## Source
+- Modules, services and programs: https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro, branch
+  `linux-7.4`; `scripts/build.sh` builds them. The other `.ko` files come from the kernel source
+  of the release.
+- Wi-Fi: MediaTek's `gen4m` driver from OnePlus's public release at `2cc7f460` plus
+  `wifi/wlan-gen4m-mainline.patch`; BSD-2-Clause and GPL-2.0 files, "Dual BSD/GPL" as a module.
+- `ModemManager`: `ModemManager-2c0ecd73.tar.xz` of the release plus
+  `linux-mt6993/modem/modemmanager/modemmanager-mtk-ccci.patch`, GPL-2.0-or-later.
+
+GPL-2.0 text: `GPL-2.0.txt`. The Wi-Fi driver's BSD notice: `BSD-2-Clause.txt`.

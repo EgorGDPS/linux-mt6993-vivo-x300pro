@@ -24,7 +24,9 @@ Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of th
 - **`files/arch/arm64/boot/dts/mediatek/mt6993-vivo-pd2502.dts`**: PD2502 16 GiB RAM map, GPUEB shared reserved-memory (`0xf3680000`), ramoops (`0xaec00000`), simple-framebuffer (`0xfd470000`, `1260x2800`), Goodix GT9916 SPI6 touchscreen, and enabled SoC peripherals (`&gpueb_mbox`, `&gpufreq`, `&gpu`, `&simplefb_flush`, `&ufs0`, `&usb0`)
 - **`files/drivers/input/touchscreen/goodix_berlin_core.c`**: Goodix Berlin THP mutual-capacitance frame touch support for the PD2502 GT9916 panel
 - **`files/drivers/mfd/mtk-spmi-pmic.c`**: PD2502 MT6661_3 touch LDO rail (`vtouch` 1.8V + `avddvtouch` 3.0V) bringup override
-- **`scripts/`**: `apply_tree.sh` (layers on top of `linux-mt6993`), `build_pmos_initramfs.sh`, `pack_boot_images.sh`, `pack_dt_table.py`
+- **`scripts/`**: `build.sh` (everything), `apply_tree.sh` (patches only), `pack_boot.py`, `get-phone-files.sh`. `build_pmos_initramfs.sh`, `pack_boot_images.sh` and `pack_dt_table.py` belong to the first bring-up and are not used by `build.sh`
+- **`configs/`, `boot/`**: kernel configuration and init files of the boot image
+- **`pmos/`**: services, programs and the add-on installer for postmarketOS
 
 All generic MT6993 SoC drivers (`mt6993.dtsi`, clocks, pinctrl, Panthor Mali-G1-Ultra GPU + CSF firmware, `mtk-mfg-pmdomain` GHPM/DVFS, `mt6993_simplefb_flush`, SPMI/PMIF, USB MTU3/eUSB2, earlycon, and kernel patches) live in [EgorGDPS/linux-mt6993](https://github.com/EgorGDPS/linux-mt6993).
 
@@ -36,19 +38,28 @@ Land shared changes in the generic repository first. From the root of this Vivo 
 
 `apply_tree.sh` accepts an explicit SoC checkout as its second argument. Without one, it checks for a sibling `linux-mt6993` checkout first, then uses the bundled subtree.
 
+One command builds everything the test phone runs, from a clean Linux 7.4-rc7:
+
 ```bash
-git clone --depth 1 --branch v7.4-rc7 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-mainline
-git clone --branch linux-7.4 https://github.com/EgorGDPS/linux-mt6993.git
 git clone --branch linux-7.4 https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro.git
-
-./linux-mt6993-vivo-x300pro/scripts/apply_tree.sh linux-mainline linux-mt6993
-
-make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-linux-mainline/scripts/kconfig/merge_config.sh -m -O linux-mainline \
-  linux-mainline/.config linux-mainline/arch/arm64/configs/mt6993.config
-make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-make -C linux-mainline ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image mediatek/mt6993-vivo-pd2502.dtb
+cd linux-mt6993-vivo-x300pro
+scripts/build.sh            # needs gcc-aarch64-linux-gnu, kernel build tools, cpio, curl
 ```
+
+- `build/out/boot.img`: kernel, init files and boot shim ([uniLoader](https://github.com/EgorGDPS/uniLoader-mt6993)) for the boot partition.
+- `build/out/addons/`: Wi-Fi, Bluetooth, sound, sensor and modem modules with their services
+  and an `install.sh`; see [pmos/addons](pmos/addons/README.md).
+
+It uses `configs/pd2502.config`, the exact configuration of the test phone's kernel. Use that
+file and not `defconfig` plus `mt6993.config`: those give a kernel for the generic tree, with
+another display driver and another init. Built with the same compiler (GCC 15.2.0), the kernel
+differs from the installed one only in the build time and build IDs.
+
+Some files belong to vivo or MediaTek and are not here. `scripts/get-phone-files.sh` takes
+them from your own phone, see [FIRMWARE.md](FIRMWARE.md).
+
+To only patch a kernel tree, use `scripts/apply_tree.sh <linux tree> [generic tree]`. Without the
+second argument it takes a sibling `linux-mt6993` checkout, then the bundled subtree.
 
 ## EL1, EL2 and KVM
 
