@@ -25,5 +25,5 @@ Mixer controls of the sound driver, for example `amixer -c0 cset name='...' 4`:
 - `Voice Call Mic Boost`: 0 to 4, 6 dB each, default 3. Speaker mode uses one step more.
 - `Voice Call Speaker Mic Extra`: 0 to 12 dB more in speaker mode, default 4.
 
-vivo's tuning for the earpiece is not included. Without it, the driver runs the earpiece
-on the music profile; that build has not been tried on the phone.
+The earpiece and speakers need vivo's tuning file from your own phone, see
+[FIRMWARE.md](../../FIRMWARE.md). Without it they stay off.

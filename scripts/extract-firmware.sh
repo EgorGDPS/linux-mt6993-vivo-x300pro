@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copy the MT6653 Wi-Fi and Bluetooth firmware from your own phone's stock Android.
+# Copy the Wi-Fi and Bluetooth firmware and the speaker tuning from your own phone's stock Android.
 # These files are MediaTek/vivo property and are not part of this repository.
 #
 #   ./extract-firmware.sh adb [output directory]              rooted or readable Android over adb
@@ -9,7 +9,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 FILES="BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin
 WIFI_MT6653_PATCH_MCU_dx5_2g2a_1_hdr.bin
 WIFI_RAM_CODE_MT6653_dx5_2g2a_1.bin
-WIFI_MT6653_PHY_RAM_CODE_dx5_2g2a_1.bin"
+WIFI_MT6653_PHY_RAM_CODE_dx5_2g2a_1.bin
+aw88460_acf_PD2502F_EX.bin"
 
 usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 
@@ -49,5 +50,6 @@ done
 [ $failed = 0 ] || exit 1
 echo
 echo "Now copy them to the phone:"
-echo "  ssh root@172.16.42.1 mkdir -p /lib/firmware/mediatek/mt6653"
-echo "  scp $OUT/*.bin root@172.16.42.1:/lib/firmware/mediatek/mt6653/"
+echo "  ssh root@172.16.42.1 mkdir -p /lib/firmware/mediatek/mt6653 /lib/firmware/vivo"
+echo "  scp $OUT/*MT6653*.bin root@172.16.42.1:/lib/firmware/mediatek/mt6653/"
+echo "  scp $OUT/aw88460_acf_PD2502F_EX.bin root@172.16.42.1:/lib/firmware/vivo/"

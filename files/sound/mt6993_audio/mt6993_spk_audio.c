@@ -6,6 +6,8 @@
 
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/firmware.h>
+#include <linux/unaligned.h>
 #include <linux/hrtimer.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
@@ -23,16 +25,6 @@
 #include <sound/pcm_params.h>
 #include <sound/tlv.h>
 
-#include "aw88460_pd2502_music.h"
-/*
- * vivo's earpiece tuning isn't distributed with this driver. Without it the earpiece
- * runs on the music profile.
- */
-#if __has_include("aw88460_pd2502_receiver.h")
-#include "aw88460_pd2502_receiver.h"
-#else
-#define aw88460_receiver_top_0x34 aw88460_music_top_0x34
-#endif
 
 #define DRV_NAME		"mt6993-spk-audio"
 
@@ -88,6 +80,19 @@
 #define AW88460_SYSCTRL_RCV	0xf2c0	/* same, receiver mode */
 #define AW88460_SYSCTRL_OFF	0xc303	/* PWDN | AMPPD | HMUTE | ULS_HMUTE */
 
+/*
+ * Tuning of the two amplifiers. It belongs to vivo and is read from the file on the phone's
+ * own stock system (scripts/extract-firmware.sh). Without it the amplifiers stay off:
+ * their power-on defaults aren't meant for these speakers.
+ */
+#define AW88460_ACF		"vivo/aw88460_acf_PD2502F_EX.bin"
+#define AW88460_MAX_REGS	80
+
+struct aw_profile {
+	int n;
+	struct { u8 reg; u16 val; } r[AW88460_MAX_REGS];
+};
+
 struct mt6993_spk {
 	struct platform_device *pdev;
 	struct snd_card *card;
@@ -112,6 +117,8 @@ struct mt6993_spk {
 	int volume;	/* 0..64 (64 = -4 dB max safe, 0 = mute) */
 	bool unmuted;
 	u16 aw_id[2];
+	struct aw_profile music[2], receiver;	/* top, bottom; top */
+	bool tuned;
 
 	/* capture */
 	struct snd_pcm_substream *mic_ss;
@@ -289,36 +296,92 @@ static void aw88460_apply_volume_locked(struct mt6993_spk *spk)
 	}
 }
 
+/*
+ * The file: "PD2502" header, then 0x60 byte entries from 0x7c on that start with the profile
+ * name and point to register blocks. An entry's own fields sit just before its name.
+ */
+#define ACF_NAMES	0x7c
+#define ACF_ENTRY	0x60
+#define ACF_REG_LIST	4		/* block type: register list */
+
+static bool acf_profile(const struct firmware *fw, const char *name, unsigned int amp,
+			struct aw_profile *p, u32 skip)
+{
+	const u8 *d = fw->data, *b;
+	u32 at, off, len, sum, n, i;
+
+	for (at = ACF_NAMES; at + ACF_ENTRY <= fw->size; at += ACF_ENTRY) {
+		if (strncmp(d + at, name, 16) || get_unaligned_le16(d + at - 0x18) != amp ||
+		    get_unaligned_le32(d + at - 0x10) != ACF_REG_LIST)
+			continue;
+		len = get_unaligned_le32(d + at - 0x0c);
+		off = get_unaligned_le32(d + at - 0x08);
+		if (len < 0x40 || off > fw->size || len > fw->size - off)
+			return false;
+		b = d + off;
+		for (sum = 0, i = 4; i < len; i++)
+			sum += b[i];
+		n = get_unaligned_le32(b + 0x3c);
+		if (sum != get_unaligned_le32(b) || n > (len - 0x40) / 4 || n > AW88460_MAX_REGS)
+			return false;
+		for (p->n = 0, i = 0; i < n; i++) {
+			u16 reg = get_unaligned_le16(b + 0x40 + i * 4);
+
+			if (reg > 0xff)
+				return false;
+			/* the driver switches the amplifier itself */
+			if (reg == AW88460_REG_SYSCTRL || (skip && (reg == 0x03 || reg == 0xff)))
+				continue;
+			p->r[p->n].reg = reg;
+			p->r[p->n++].val = get_unaligned_le16(b + 0x42 + i * 4);
+		}
+		return p->n > 0;
+	}
+	return false;
+}
+
+static void aw88460_read_tuning(struct mt6993_spk *spk)
+{
+	struct device *dev = &spk->pdev->dev;
+	const struct firmware *fw;
+
+	if (request_firmware(&fw, AW88460_ACF, dev)) {
+		dev_warn(dev, "no speaker tuning (%s): speakers and earpiece stay off\n",
+			 AW88460_ACF);
+		return;
+	}
+	spk->tuned = acf_profile(fw, "Music", 0, &spk->music[0], 0) &&
+		     acf_profile(fw, "Music", 1, &spk->music[1], 0) &&
+		     acf_profile(fw, "Receiver", 0, &spk->receiver, 1);
+	release_firmware(fw);
+	if (!spk->tuned)
+		dev_err(dev, "%s isn't usable: speakers and earpiece stay off\n", AW88460_ACF);
+}
+
+static void aw88460_write_profile(struct mt6993_spk *spk, u8 addr, const struct aw_profile *p)
+{
+	int i;
+
+	for (i = 0; i < p->n; i++)
+		aw88460_write16(spk, addr, p->r[i].reg, p->r[i].val);
+}
+
 static void aw88460_load_profile_locked(struct mt6993_spk *spk)
 {
-	size_t n;
+	int i;
 
-	if (spk->aw_id[0]) {
-		for (n = 0; n < ARRAY_SIZE(aw88460_music_top_0x34); n++)
-			aw88460_write16(spk, AW88460_ADDR_TOP,
-					aw88460_music_top_0x34[n].reg,
-					aw88460_music_top_0x34[n].val);
-	}
-	if (spk->aw_id[1]) {
-		for (n = 0; n < ARRAY_SIZE(aw88460_music_bot_0x35); n++)
-			aw88460_write16(spk, AW88460_ADDR_BOT,
-					aw88460_music_bot_0x35[n].reg,
-					aw88460_music_bot_0x35[n].val);
-	}
+	for (i = 0; i < 2; i++)
+		if (spk->aw_id[i])
+			aw88460_write_profile(spk, aw_addrs[i], &spk->music[i]);
 	aw88460_apply_volume_locked(spk);
 }
 
 static void aw88460_top_profile_locked(struct mt6993_spk *spk, bool rcv)
 {
-	const struct aw_reg_pair *t = rcv ? aw88460_receiver_top_0x34 : aw88460_music_top_0x34;
-	size_t n, num = rcv ? ARRAY_SIZE(aw88460_receiver_top_0x34) :
-			      ARRAY_SIZE(aw88460_music_top_0x34);
-
-	if (!spk->aw_id[0] || spk->rcv_profile == rcv)
+	if (!spk->aw_id[0] || !spk->tuned || spk->rcv_profile == rcv)
 		return;
 	aw88460_write16(spk, AW88460_ADDR_TOP, AW88460_REG_SYSCTRL, AW88460_SYSCTRL_OFF);
-	for (n = 0; n < num; n++)
-		aw88460_write16(spk, AW88460_ADDR_TOP, t[n].reg, t[n].val);
+	aw88460_write_profile(spk, AW88460_ADDR_TOP, rcv ? &spk->receiver : &spk->music[0]);
 	spk->rcv_profile = rcv;
 }
 
@@ -333,7 +396,7 @@ static void aw88460_power(struct mt6993_spk *spk, bool on)
 	rcv = spk->voice == VOICE_EARPIECE;
 	aw88460_top_profile_locked(spk, rcv);
 
-	if (spk->voice || (on && spk->unmuted)) {
+	if (spk->tuned && (spk->voice || (on && spk->unmuted))) {
 		aw88460_apply_volume_locked(spk);
 		for (i = 0; i < 2; i++) {
 			u16 v = !rcv ? AW88460_SYSCTRL_ON :
@@ -1608,6 +1671,8 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 	if (!spk->afe || !spk->sram || !spk->gpio || !spk->iic_wrap || !spk->i2c6)
 		return -ENOMEM;
 
+	aw88460_read_tuning(spk);
+
 	/* Release both AW88460 speaker resets (GPIO 134 = 0x34 top, GPIO 35 = 0x35 bottom) */
 	mutex_lock(&spk->i2c_lock);
 	mt6993_i2c6_init_hw(spk);
@@ -1680,7 +1745,8 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 	btv_attach(spk);
 
 	platform_set_drvdata(pdev, spk);
-	dev_info(dev, "ALSA stereo speaker card registered (Vivo Music profile loaded)\n");
+	dev_info(dev, "ALSA stereo speaker card registered (%s)\n",
+		 spk->tuned ? "vivo tuning loaded" : "no tuning, amplifiers off");
 	return 0;
 
 err_card:
@@ -1742,3 +1808,4 @@ module_exit(mt6993_spk_exit);
 
 MODULE_DESCRIPTION("Vivo X300 Pro MT6993 AFE + Dual AW88460 Stereo Speaker Driver");
 MODULE_LICENSE("GPL");
+MODULE_FIRMWARE(AW88460_ACF);

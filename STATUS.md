@@ -18,7 +18,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | 4G / 5G mobile data | through a patched ModemManager, see [modem](linux-mt6993/modem/README.md); not started at boot |
 | ✅ | SMS | sending and receiving, checked with Chatty |
 | ✅ | Rotation, compass, light sensor | screen rotation and automatic brightness work; compass and gyroscope give readings, see [files/sensors](files/sensors) |
-| ✅ | Speakers | test sound plays (EL2; not listened to at EL1) |
+| ✅ | Speakers | test sound plays (EL2; not listened to at EL1); needs the [tuning file from your phone](FIRMWARE.md) |
 | ✅ | Phone microphones | all three record; speech checked on the main one (EL2) |
 | ✅ | Bluetooth | pairing and music playback, see [files/bluetooth](files/bluetooth) |
 | ✅ | Vibration, torch | not tried by hand at EL1 |

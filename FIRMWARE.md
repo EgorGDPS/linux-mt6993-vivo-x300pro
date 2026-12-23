@@ -3,6 +3,31 @@
 Some files belong to MediaTek or vivo and cannot be shared here. Take them from your
 phone's stock Android.
 
+## On the phone, all at once
+
+From postmarketOS on the phone, as root (tested on the test phone):
+
+    apk add erofs-utils python3 e2fsprogs-extra
+    ./get-phone-files.sh             # --slot b if stock Android is in slot B
+
+The script is in `scripts/`, and also in the add-on package of the release. It only reads the
+partitions, and it keeps files you already have. `--dest <folder>` puts everything in a folder to
+look at first.
+
+| What | From | Why it is not here |
+|---|---|---|
+| Wi-Fi and Bluetooth firmware | `super`, `vendor/firmware` | MediaTek's, no licence to share it |
+| Speaker and earpiece tuning `aw88460_acf_PD2502F_EX.bin` | `super`, `vendor/firmware` | vivo's, no licence to share it |
+| Modem calibration `nvdata`, `nvcfg`, `protect1`, `protect2` | the partitions | private to your phone |
+| Bluetooth address and crystal trim | `nvdata` | private to your phone |
+
+**Never share the private ones**, and never write to those partitions.
+
+Without the speaker tuning the speakers and the earpiece stay off.
+
+The modem and sensor firmware need no copy: the phone's bootloader loads them. The patched
+bootloader for EL2/KVM is vivo's code and is not shared either; everything else works without it.
+
 ## Wi-Fi and Bluetooth firmware
 
 | File (in `/vendor/firmware/`) | For |
@@ -11,8 +36,9 @@ phone's stock Android.
 | `WIFI_MT6653_PATCH_MCU_dx5_2g2a_1_hdr.bin` | Wi-Fi |
 | `WIFI_RAM_CODE_MT6653_dx5_2g2a_1.bin` | Wi-Fi |
 | `WIFI_MT6653_PHY_RAM_CODE_dx5_2g2a_1.bin` | Wi-Fi |
+| `aw88460_acf_PD2502F_EX.bin` | speakers, earpiece |
 
-All of them go to `/lib/firmware/mediatek/mt6653/` on the phone.
+The tuning goes to `/lib/firmware/vivo/` on the phone, all others to `/lib/firmware/mediatek/mt6653/`.
 
 ### With the script
 
