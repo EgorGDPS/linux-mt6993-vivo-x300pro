@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# Put the extra modules matching the running kernel in place before they load.
+description="Select out-of-tree modules for this kernel"
+
+depend() {
+	need localmount
+	before local mt6653-wifi mt6993-audio mt6993-periph mt6993-modem
+}
+
+start() {
+	ebegin "Selecting modules for $(uname -r)"
+	set_dir=/var/lib/kmod-sets/$(uname -r)
+	if [ -d "$set_dir" ]; then
+		cp -a "$set_dir/." / && sync
+		eend $?
+	else
+		eend 1 "no module set for this kernel"
+	fi
+}

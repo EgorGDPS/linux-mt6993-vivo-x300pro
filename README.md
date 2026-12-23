@@ -3,6 +3,7 @@
 <p align="center"><img src="docs/pd2502-back.svg" alt="Illustration of the back of the vivo X300 Pro" width="260"></p>
 
 **What works and what does not: [STATUS.md](STATUS.md)**
+Wi-Fi driver: [wifi](wifi). Files to take from your phone: [FIRMWARE.md](FIRMWARE.md).
 
 > ⚠️ **Disclaimer:** This is an unofficial hobby port with no warranty. Flashing it, or changing the bootloader, can
 > lose data or leave the phone unable to start. You do it at your own risk. It is not affiliated with
@@ -11,9 +12,8 @@
 > **Branch `linux-7.4`: for Linux `v7.4-rc7` only.** Each kernel version has its own branch.
 > `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
 >
-> Ported from 7.3 and **boots on PD2502; GPU, Wi-Fi and 5G work. Still being tested.** The MediaTek vendor Wi-Fi driver used
-> on PD2502 is not part of this repository. Its changes for 7.4 and the PD2502 antenna table are in
-> `pmos/mt6653-experiment/wlan-7.4.patch`.
+> Ported from 7.3 and **boots on PD2502; GPU, Wi-Fi and 5G work. Still being tested.** The Wi-Fi
+> driver is built from [wifi](wifi).
 >
 > Linux 7.3 is retired (branch `linux-7.3`, unmaintained): all new work happens on 7.4.
 

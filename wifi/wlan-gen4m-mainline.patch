@@ -1,0 +1,5923 @@
+--- /dev/null
++++ b/compat/conninfra_compat.h
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Mainline compatibility shims for the MTK connectivity stack.
++ *
++ * Force-included into every translation unit of the connectivity tree
++ * (conninfra, connfem, common, wlan, bt, gps, fm) so that APIs removed or
++ * renamed in recent mainline kernels keep compiling.
++ *
++ * IMPORTANT: this header must not include any kernel header that pulls in
++ * <linux/printk.h>, otherwise the default pr_fmt() would be defined before a
++ * translation unit gets a chance to define its own, producing a
++ * "'pr_fmt' redefined" warning (fatal under -Werror).  Only <linux/types.h>
++ * (size_t) is safe here.
++ */
++#ifndef _MTK_CONNINFRA_COMPAT_H
++#define _MTK_CONNINFRA_COMPAT_H
++
++#include <linux/types.h>
++
++/* strncpy() was removed from mainline headers. */
++#ifndef strncpy
++static inline char *conninfra_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = '\0';
++	return dst;
++}
++#define strncpy conninfra_strncpy
++#endif
++
++/* strlcpy() was removed as well. */
++#ifndef strlcpy
++#define strlcpy(dst, src, n) strscpy((dst), (src), (n))
++#endif
++
++/* del_timer()/del_timer_sync() renamed to timer_delete()/timer_delete_sync(). */
++#ifndef del_timer
++#define del_timer(timer) timer_delete(timer)
++#endif
++#ifndef del_timer_sync
++#define del_timer_sync(timer) timer_delete_sync(timer)
++#endif
++
++/* from_timer() was removed in favour of container_of(). */
++#ifndef from_timer
++#define from_timer(var, callback_timer, timer_fieldname) \
++	container_of(callback_timer, typeof(*var), timer_fieldname)
++#endif
++
++/* alarm_start_relative() folded into alarm_start_timer(). */
++#ifndef alarm_start_relative
++#define alarm_start_relative(alarm, expires) \
++	alarm_start_timer((alarm), (expires), true)
++#endif
++
++#endif /* _MTK_CONNINFRA_COMPAT_H */
+--- /dev/null
++++ b/compat/include/asm/unaligned.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Mainline moved the unaligned accessors from <asm/unaligned.h> to
++ * <linux/unaligned.h>.  Keep the old include working for the downstream
++ * connectivity sources.
++ */
++#ifndef _MTK_COMPAT_ASM_UNALIGNED_H
++#define _MTK_COMPAT_ASM_UNALIGNED_H
++
++#include <linux/unaligned.h>
++
++#endif /* _MTK_COMPAT_ASM_UNALIGNED_H */
+--- /dev/null
++++ b/compat/include/linux/of_gpio.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Mainline shim for the removed <linux/of_gpio.h> legacy integer-GPIO API.
++ *
++ * The connectivity PMIC code only uses the legacy API to read (for debug
++ * logging) the MT6376 PMIC_EN/FAULTB pins.  The legacy integer GPIO API has
++ * been removed from mainline, so provide inert fallbacks that make the code
++ * take the "GPIO not available" path.  The pins are driven through pinctrl
++ * states elsewhere, so functionality is unaffected.
++ */
++#ifndef _MTK_CONNINFRA_OF_GPIO_H
++#define _MTK_CONNINFRA_OF_GPIO_H
++
++#include <linux/of.h>
++#include <linux/types.h>
++/* mainline still provides gpio_is_valid()/gpio_get_value() through the
++ * legacy gpiolib shim, so only of_get_named_gpio() needs a fallback.  Pull
++ * the real declarations in first to avoid clashing with the legacy inline
++ * definitions. */
++#include <linux/gpio.h>
++
++static inline int conninfra_of_get_named_gpio(struct device_node *np,
++					      const char *propname, int index)
++{
++	return -1;
++}
++#define of_get_named_gpio conninfra_of_get_named_gpio
++
++#endif /* _MTK_CONNINFRA_OF_GPIO_H */
+--- /dev/null
++++ b/compat/include/linux/soc/mediatek/devapc_public.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Minimal devapc_public.h for the mainline connectivity port.
++ *
++ * The vendor DEVAPC (device access permission control) framework is not part
++ * of mainline; connectivity only registers a debug-dump callback on access
++ * violations.  The callback registration is stubbed in
++ * connadp/common/mtk_compat.c.
++ */
++#ifndef __DEVAPC_PUBLIC_H__
++#define __DEVAPC_PUBLIC_H__
++
++#include <linux/types.h>
++#include <linux/list.h>
++
++enum infra_subsys_id {
++	INFRA_SUBSYS_MD = 0,
++	INFRA_SUBSYS_CONN,
++	INFRA_SUBSYS_PCIE,
++	INFRA_SUBSYS_ADSP,
++	INFRA_SUBSYS_GCE,
++	INFRA_SUBSYS_APMCU,
++	INFRA_SUBSYS_GZ,
++	DEVAPC_SUBSYS_CLKMGR,
++	DEVAPC_SUBSYS_CLKM,
++	DEVAPC_SUBSYS_TEST,
++	DEVAPC_SUBSYS_HFRP,
++	DEVAPC_SUBSYS_RESERVED,
++};
++
++enum devapc_type {
++	DEVAPC_TYPE_INFRA = 0,
++	DEVAPC_TYPE_INFRA1,
++	DEVAPC_TYPE_PERI_PAR,
++	DEVAPC_TYPE_VLP,
++	DEVAPC_TYPE_ADSP,
++	DEVAPC_TYPE_MMINFRA,
++	DEVAPC_TYPE_MMUP,
++	DEVAPC_TYPE_GPU,
++	DEVAPC_TYPE_GPU1,
++	DEVAPC_TYPE_MAX,
++};
++
++enum devapc_cb_status {
++	DEVAPC_OK = 0,
++	DEVAPC_NOT_KE,
++};
++
++struct devapc_vio_callbacks {
++	struct list_head list;
++	enum infra_subsys_id id;
++	void (*debug_dump)(void);
++	enum devapc_cb_status (*debug_dump_adv)(uint32_t vio_addr);
++};
++
++void register_devapc_vio_callback(struct devapc_vio_callbacks *viocb);
++
++#endif  /* __DEVAPC_PUBLIC_H__ */
+--- /dev/null
++++ b/compat/include/mtk_disp_notify.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Minimal mtk_disp_notify.h for the mainline connectivity port.
++ * The display blank notifier is stubbed in connadp/common/mtk_compat.c so
++ * that the Wi-Fi power-save hooks do not depend on the downstream
++ * mediatek_v2 DRM driver.
++ */
++#ifndef _MTK_DISP_NOTIFY_H_
++#define _MTK_DISP_NOTIFY_H_
++
++#include <linux/notifier.h>
++
++#define MTK_DISP_EARLY_EVENT_BLANK 0x00
++#define MTK_DISP_EVENT_BLANK 0x01
++#define MTK_DISP_BLANK_UNBLANK 0x00
++#define MTK_DISP_BLANK_POWERDOWN 0x01
++
++int mtk_disp_notifier_register(const char *source, struct notifier_block *nb);
++int mtk_disp_notifier_unregister(struct notifier_block *nb);
++
++#endif /* _MTK_DISP_NOTIFY_H_ */
+--- /dev/null
++++ b/compat/include/mtk_low_battery_throttling.h
+@@ -0,0 +1,90 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ * Author: Samuel Hsieh <samuel.hsieh@mediatek.com>
++ */
++
++#ifndef __MTK_LOW_BATTERY_THROTTLING_H__
++#define __MTK_LOW_BATTERY_THROTTLING_H__
++
++enum LOW_BATTERY_LEVEL_TAG {
++	LOW_BATTERY_LEVEL_0 = 0,
++	LOW_BATTERY_LEVEL_1 = 1,
++	LOW_BATTERY_LEVEL_2 = 2,
++	LOW_BATTERY_LEVEL_3 = 3,
++	LOW_BATTERY_LEVEL_4 = 4,
++	LOW_BATTERY_LEVEL_5 = 5,
++	LOW_BATTERY_LEVEL_NUM
++};
++
++enum LOW_BATTERY_PRIO_TAG {
++	LOW_BATTERY_PRIO_CPU_B = 0,
++	LOW_BATTERY_PRIO_CPU_L = 1,
++	LOW_BATTERY_PRIO_GPU = 2,
++	LOW_BATTERY_PRIO_MD = 3,
++	LOW_BATTERY_PRIO_MD5 = 4,
++	LOW_BATTERY_PRIO_FLASHLIGHT = 5,
++	LOW_BATTERY_PRIO_VIDEO = 6,
++	LOW_BATTERY_PRIO_WIFI = 7,
++	LOW_BATTERY_PRIO_BACKLIGHT = 8,
++	LOW_BATTERY_PRIO_DLPT = 9,
++	LOW_BATTERY_PRIO_UFS = 10,
++	LOW_BATTERY_PRIO_UT = 15
++};
++
++enum LOW_BATTERY_USER_TAG {
++	LBAT_INTR_1 = 0,
++	LVSYS_INTR = 1,
++	PPB = 2,
++	UT = 3,
++	LBAT_INTR_2 = 4,
++	HPT = 5,
++	USER_ENABLE = 6,
++	LOW_BATTERY_USER_NUM
++};
++
++enum LOW_BATTERY_INTR_TAG {
++	INTR_1 = 0,
++	INTR_2 = 1,
++	INTR_MAX_NUM
++};
++
++/* boot type definitions */
++enum boot_mode_t {
++	NORMAL_BOOT = 0,
++	META_BOOT = 1,
++	RECOVERY_BOOT = 2,
++	SW_REBOOT = 3,
++	FACTORY_BOOT = 4,
++	ADVMETA_BOOT = 5,
++	ATE_FACTORY_BOOT = 6,
++	ALARM_BOOT = 7,
++	KERNEL_POWER_OFF_CHARGING_BOOT = 8,
++	LOW_POWER_OFF_CHARGING_BOOT = 9,
++	DONGLE_BOOT = 10,
++	UNKNOWN_BOOT
++};
++
++struct lbat_mbrain {
++	enum LOW_BATTERY_USER_TAG user;
++	unsigned int thd_volt;
++	unsigned int level;
++	int soc;
++	int bat_temp;
++	unsigned int temp_stage;
++};
++
++typedef void (*low_battery_callback)(enum LOW_BATTERY_LEVEL_TAG tag, void *data);
++typedef void (*low_battery_mbrain_callback)(struct lbat_mbrain lbat_mbrain);
++
++
++#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
++int register_low_battery_notify(low_battery_callback lb_cb,
++				enum LOW_BATTERY_PRIO_TAG prio_val, void *data);
++int register_low_battery_mbrain_cb(low_battery_mbrain_callback lb_mbrain_cb);
++int lbat_set_ppb_mode(unsigned int mode);
++int lbat_set_hpt_mode(unsigned int enable);
++int lbat_set_user_enable(unsigned int enable);
++#endif
++
++#endif /* __MTK_LOW_BATTERY_THROTTLING_H__ */
+--- /dev/null
++++ b/compat/include/pcie-mediatek-gen3.h
+@@ -0,0 +1,65 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2020 MediaTek Inc.
++ */
++
++#ifndef __MTK_PCIE_MEDIATEK_GEN3_H__
++#define __MTK_PCIE_MEDIATEK_GEN3_H__
++
++#include <linux/pci.h>
++
++enum pcie_port_number {
++	PCIE_PORT_NUM_0,
++	PCIE_PORT_NUM_1
++};
++
++enum pin_state {
++	PCIE_PINMUX_INIT,
++	PCIE_PINMUX_DEFAULT,
++	PCIE_PINMUX_SLEEP,
++	PCIE_PINMUX_PD,
++	PCIE_PINMUX_HIZ
++};
++
++enum cplto_range {
++	R0_50MS = 0,
++	R1_50US_100US,
++	R2_1MS_10MS,
++	R5_16MS_55MS
++};
++
++enum hs_feature_id {
++	PCIE_RPM_CTRL = 1, PCIE_TAG_CTRL = 2
++};
++
++enum mtk_pcie_suspend_link_state {
++	LINK_STATE_L2 = 0,
++	LINK_STATE_PCIPM_L12,
++	LINK_STATE_ASPM_L12
++};
++
++/*
++ * struct handshake_info - PCIe RC handshake protocol with EP
++ */
++struct handshake_info {
++	int feature_id;
++	int data_size;
++	u8 data[64];
++};
++
++bool mtk_pcie_in_use(int port);
++int mtk_pcie_ep_set_info(int port, struct handshake_info *params);
++int mtk_pcie_probe_port(int port);
++int mtk_pcie_remove_port(int port);
++int mtk_pcie_disable_refclk(int port);
++int mtk_pcie_soft_off(struct pci_bus *bus);
++int mtk_pcie_soft_on(struct pci_bus *bus);
++int mtk_msi_unmask_to_other_mcu(struct irq_data *data, u32 group);
++u32 mtk_pcie_dump_link_info(int port);
++int mtk_pcie_disable_data_trans(int port);
++int mtk_pcie_hw_control_vote(int port, bool hw_mode_en, u8 who);
++int mtk_pcie_pinmux_select(int port_num, enum pin_state state);
++int mtk_pcie_enable_cfg_dump(int port);
++int mtk_pcie_disable_cfg_dump(int port);
++
++#endif
+--- /dev/null
++++ b/compat/include/soc/oplus/system/oplus_project.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Minimal OPLUS project compatibility header for the mainline connectivity
++ * port.  The OPLUS project/CDT services are Android-specific and not present
++ * in mainline; connectivity code only consumes a few getters that select
++ * board variants.  On mainline the variant is described entirely by device
++ * tree, so these return neutral values.
++ */
++#ifndef _MTK_CONNINFRA_OPLUS_PROJECT_H
++#define _MTK_CONNINFRA_OPLUS_PROJECT_H
++
++#include <linux/types.h>
++
++static inline unsigned int get_PCB_Version(void) { return 0; }
++static inline unsigned int get_project(void) { return 0; }
++static inline unsigned int get_prj(void) { return 0; }
++static inline unsigned int is_project(int project) { return 0; }
++static inline unsigned int get_eng_version(void) { return 0; }
++static inline unsigned int get_cdt_version(void) { return 0; }
++static inline unsigned int get_Oplus_Boot_Mode(void) { return 0; }
++
++#endif /* _MTK_CONNINFRA_OPLUS_PROJECT_H */
+--- /dev/null
++++ b/compat/include/wlan_crypto_compat.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The vendor gen4m Wi-Fi driver ships its own small software crypto library
++ * (wpa_supp/src/crypto).  Several of its symbol names now collide with the
++ * mainline crypto/sha1.h and crypto/sha2.h APIs, which are pulled into the
++ * same translation units via <linux/bpf.h>.
++ *
++ * Pull the mainline declarations first (so the renames below do not affect
++ * them) and then rename the vendor symbols to a private namespace.
++ */
++#ifndef _MTK_WLAN_CRYPTO_COMPAT_H
++#define _MTK_WLAN_CRYPTO_COMPAT_H
++
++#include <crypto/sha1.h>
++#include <crypto/sha2.h>
++
++#define hmac_sha1	mtk_hmac_sha1
++#define hmac_sha256	mtk_hmac_sha256
++#define hmac_sha384	mtk_hmac_sha384
++#define hmac_sha512	mtk_hmac_sha512
++#define sha384_init	mtk_sha384_init
++#define sha512_init	mtk_sha512_init
++
++/* Vendor software AES collides with mainline lib/crypto/aes.c. */
++#define aes_encrypt	mtk_aes_encrypt
++#define aes_decrypt	mtk_aes_decrypt
++
++#endif /* _MTK_WLAN_CRYPTO_COMPAT_H */
+--- /dev/null
++++ b/connadp/Kbuild
+@@ -0,0 +1,27 @@
++# Mainline out-of-tree build for the built-in connectivity adapter
++# (connectivity_build_in_adapter + wmt_build_in_adapter + power throttling),
++# taken from kernel_device_modules-6.6.
++
++ccflags-y += -Wno-missing-prototypes
++ccflags-y += -Wno-missing-declarations
++ccflags-y += -Wno-unused-function
++ccflags-y += -Wno-unused-variable
++
++ccflags-y += -I$(src)/common
++ccflags-y += -I$(src)/power_throttling
++ccflags-y += -I$(src)/../compat/include
++ccflags-y += -I$(src)/../connadp/common
++ccflags-y += -I$(srctree)/drivers/mmc/core
++ccflags-y += -I$(srctree)/
++ccflags-y += -I$(srctree)/drivers/misc/mediatek/include
++ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/mt-plat
++ccflags-y += -include $(src)/../compat/conninfra_compat.h
++
++obj-y += connadp.o
++connadp-objs := common/connectivity_build_in_adapter.o
++connadp-objs += common/wmt_build_in_adapter.o
++connadp-objs += power_throttling/adapter.o
++connadp-objs += power_throttling/core.o
++connadp-objs += common/mtk_compat.o
++# mtk_pcie_* are now provided in-kernel by the ported vendor PCIe host driver
++# (drivers/pci/controller/pcie-mediatek-gen3.c).
+--- /dev/null
++++ b/connadp/common/conn_dbg.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2023 MediaTek Inc.
++ */
++
++#ifndef CONN_DBG_H
++#define CONN_DBG_H
++
++enum conn_dbg_log_type {
++	CONN_DBG_LOG_TYPE_HW_ERR = 0,
++	CONN_DBG_LOG_TYPE_NUM
++};
++
++/* Use this function if you want to add log everytime */
++int conn_dbg_add_log(enum conn_dbg_log_type type, const char *buf);
++
++/* Use this function if you want to add log only once. */
++#define conn_dbg_add_log_once(_type, _buf) \
++do { \
++	static int _print;\
++\
++	if (_print == 0)\
++		conn_dbg_add_log(_type, _buf);\
++	else {\
++		pr_info("%s type %d, log: [%s]. have been added %d times.",\
++			__func__, _type, _buf, _print);\
++	} \
++	_print++;\
++\
++} while (0) \
++
++#endif /* CONN_DBG_H */
+--- /dev/null
++++ b/connadp/common/connectivity_build_in_adapter.c
+@@ -0,0 +1,353 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#ifdef DFT_TAG
++#undef DFT_TAG
++#endif
++#define DFT_TAG "[CONNADP]"
++#include "connectivity_build_in_adapter.h"
++
++#include <linux/sched/cputime.h>
++#include <linux/sched/debug.h>
++
++/*device tree mode*/
++#ifdef CONFIG_OF
++#include <linux/of.h>
++#include <linux/of_irq.h>
++#include <linux/irqreturn.h>
++#include <linux/of_address.h>
++#endif
++
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/trace_events.h>
++#include <linux/notifier.h>
++
++#include <linux/interrupt.h>
++#ifdef CONFIG_MTK_MT6306_GPIO_SUPPORT
++#include <mtk_6306_gpio.h>
++#endif
++
++#ifdef CONNADP_HAS_CLOCK_BUF_CTRL
++#include <mtk_clkbuf_ctl.h>
++#endif
++
++/* MMC */
++#include <linux/mmc/card.h>
++#include <linux/mmc/host.h>
++#include <sdio_ops.h>
++#include <asm/stacktrace.h>
++
++
++#ifdef CONFIG_ARCH_MT6570
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_ARCH_MT6755
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6757
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6763
++#define CPU_BOOST y
++#endif
++
++#ifdef CPU_BOOST
++#include "mtk_ppm_api.h"
++#endif
++
++#ifndef TASK_STATE_TO_CHAR_STR
++#define TASK_STATE_TO_CHAR_STR "RSDTtXZxKWPNn"
++#endif
++
++/* conninfra init/deinit notifier */
++static BLOCKING_NOTIFIER_HEAD(conn_state_notifier_list);
++static DEFINE_MUTEX(conn_state_notify_mutex);
++struct connsys_state_info g_connsys_state_info;
++
++void connectivity_export_show_stack(struct task_struct *tsk, unsigned long *sp)
++{
++	sched_show_task(tsk);
++}
++EXPORT_SYMBOL(connectivity_export_show_stack);
++
++void connectivity_export_tracing_record_cmdline(struct task_struct *tsk)
++{
++#ifdef CONFIG_TRACING
++#ifdef CFG_CONNADP_BUILD_IN
++	tracing_record_cmdline(tsk);
++#else
++	pr_info("%s not support in connadp.ko\n", __func__);
++#endif
++#endif
++}
++EXPORT_SYMBOL(connectivity_export_tracing_record_cmdline);
++
++void connectivity_export_conap_scp_init(unsigned int chip_info, phys_addr_t emi_phy_addr)
++{
++	pr_info("[%s] [%x][%pa] [%x][%pa]", __func__,
++				chip_info, &emi_phy_addr,
++				g_connsys_state_info.chip_info, &g_connsys_state_info.emi_phy_addr);
++
++	mutex_lock(&conn_state_notify_mutex);
++	g_connsys_state_info.chip_info = chip_info;
++	g_connsys_state_info.emi_phy_addr = emi_phy_addr;
++
++	blocking_notifier_call_chain(&conn_state_notifier_list, 1, &g_connsys_state_info);
++
++	mutex_unlock(&conn_state_notify_mutex);
++}
++EXPORT_SYMBOL(connectivity_export_conap_scp_init);
++
++
++void connectivity_export_conap_scp_deinit(void)
++{
++
++	mutex_lock(&conn_state_notify_mutex);
++	blocking_notifier_call_chain(&conn_state_notifier_list, 0, NULL);
++	mutex_unlock(&conn_state_notify_mutex);
++}
++EXPORT_SYMBOL(connectivity_export_conap_scp_deinit);
++
++void connectivity_export_conap_scp_state_change(enum conn_event_type type)
++{
++	pr_info("[%s] type=[%d]", __func__, type);
++	mutex_lock(&conn_state_notify_mutex);
++	blocking_notifier_call_chain(&conn_state_notifier_list, type, NULL);
++	mutex_unlock(&conn_state_notify_mutex);
++}
++EXPORT_SYMBOL(connectivity_export_conap_scp_state_change);
++
++/* DFD support */
++static int (*g_conap_scp_cmd_handler)(uint8_t drv_type, uint32_t cmd, uint32_t param);
++
++void connectivity_register_cmd_handler(int (*cmd_hdlr)(uint8_t drv_type, uint32_t cmd, uint32_t param))
++{
++	g_conap_scp_cmd_handler = cmd_hdlr;
++}
++EXPORT_SYMBOL(connectivity_register_cmd_handler);
++
++void connectivity_unregister_cmd_handler(void)
++{
++	g_conap_scp_cmd_handler = NULL;
++}
++EXPORT_SYMBOL(connectivity_unregister_cmd_handler);
++
++void connectivity_export_conap_scp_trigger_cmd(enum conn_hif_dbg_drv_type drv_type,
++						enum conn_hif_dbg_cmd cmd, int param)
++{
++#if 0
++	if (g_conap_scp_cmd_handler)
++		(*g_conap_scp_cmd_handler)(drv_type, cmd, param);
++#endif
++}
++EXPORT_SYMBOL(connectivity_export_conap_scp_trigger_cmd);
++
++
++/* ++ DFD support ++ */
++struct conap_dfd_handler g_conap_scp_dfd_handler;
++void connectivity_register_dfd_handler(struct conap_dfd_handler *hdlr)
++{
++	if (hdlr == NULL)
++		return;
++	memcpy(&g_conap_scp_dfd_handler, hdlr, sizeof(struct conap_dfd_handler));
++}
++EXPORT_SYMBOL(connectivity_register_dfd_handler);
++
++void connectivity_unregister_dfd_handler(void)
++{
++	memcpy(&g_conap_scp_dfd_handler, 0, sizeof(struct conap_dfd_handler));
++}
++EXPORT_SYMBOL(connectivity_unregister_dfd_handler);
++
++int connectivity_export_conap_scp_trigger_dfd_cmd(uint8_t drv_type,
++					uint32_t reserved_param0, uint32_t reserved_param1)
++{
++	if (g_conap_scp_dfd_handler.cmd_hdlr)
++		return (*g_conap_scp_dfd_handler.cmd_hdlr)(drv_type, reserved_param0, reserved_param1);
++	return 0;
++}
++EXPORT_SYMBOL(connectivity_export_conap_scp_trigger_dfd_cmd);
++
++int connectivity_export_conap_scp_clr_dfd_buffer(void)
++{
++	if (g_conap_scp_dfd_handler.clr_buf_hdlr)
++		return (*g_conap_scp_dfd_handler.clr_buf_hdlr)();
++	return 0;
++}
++EXPORT_SYMBOL(connectivity_export_conap_scp_clr_dfd_buffer);
++
++int connectivity_export_conap_get_dfd_value_info(phys_addr_t *addr, uint32_t *size)
++{
++	if (g_conap_scp_dfd_handler.clr_buf_hdlr)
++		return (*g_conap_scp_dfd_handler.clr_buf_hdlr)();
++	return 0;
++}
++EXPORT_SYMBOL(connectivity_export_conap_get_dfd_value_info);
++/* -- DFD support -- */
++
++void connectivity_register_state_notifier(struct notifier_block *nb)
++{
++	mutex_lock(&conn_state_notify_mutex);
++	blocking_notifier_chain_register(&conn_state_notifier_list, nb);
++
++	pr_debug("[CONNADP] register conn_state notify callback..chip=[%x]\n",
++				g_connsys_state_info.chip_info);
++
++	if (g_connsys_state_info.chip_info != 0)
++		nb->notifier_call(nb, 1, NULL);
++	mutex_unlock(&conn_state_notify_mutex);
++}
++EXPORT_SYMBOL(connectivity_register_state_notifier);
++
++void connectivity_unregister_state_notifier(struct notifier_block *nb)
++{
++	mutex_lock(&conn_state_notify_mutex);
++	blocking_notifier_chain_unregister(&conn_state_notifier_list, nb);
++	mutex_unlock(&conn_state_notify_mutex);
++}
++EXPORT_SYMBOL(connectivity_unregister_state_notifier);
++
++#ifdef CPU_BOOST
++bool connectivity_export_spm_resource_req(unsigned int user,
++					  unsigned int req_mask)
++{
++	return spm_resource_req(user, req_mask);
++}
++EXPORT_SYMBOL(connectivity_export_spm_resource_req);
++
++void connectivity_export_mt_ppm_sysboost_freq(enum ppm_sysboost_user user,
++					      unsigned int freq)
++{
++	mt_ppm_sysboost_freq(user, freq);
++}
++EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_freq);
++
++void connectivity_export_mt_ppm_sysboost_core(enum ppm_sysboost_user user,
++					      unsigned int core_num)
++{
++	mt_ppm_sysboost_core(user, core_num);
++}
++EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_core);
++
++void connectivity_export_mt_ppm_sysboost_set_core_limit(
++				enum ppm_sysboost_user user,
++				unsigned int cluster,
++				int min_core, int max_core)
++{
++	mt_ppm_sysboost_set_core_limit(user, cluster, min_core, max_core);
++}
++EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_set_core_limit);
++
++void connectivity_export_mt_ppm_sysboost_set_freq_limit(
++				enum ppm_sysboost_user user,
++				unsigned int cluster,
++				int min_freq, int max_freq)
++{
++	mt_ppm_sysboost_set_freq_limit(user, cluster, min_freq, max_freq);
++}
++EXPORT_SYMBOL(connectivity_export_mt_ppm_sysboost_set_freq_limit);
++#endif
++
++/*******************************************************************************
++ * Clock Buffer Control
++ ******************************************************************************/
++#ifdef CONNADP_HAS_CLOCK_BUF_CTRL
++void connectivity_export_clk_buf_ctrl(enum clk_buf_id id, bool onoff)
++{
++	clk_buf_ctrl(id, onoff);
++}
++EXPORT_SYMBOL(connectivity_export_clk_buf_ctrl);
++#endif
++
++/*******************************************************************************
++ * MT6306 I2C-based GPIO Expander
++ ******************************************************************************/
++#ifdef CONFIG_MTK_MT6306_GPIO_SUPPORT
++void connectivity_export_mt6306_set_gpio_out(unsigned long pin,
++					unsigned long output)
++{
++	mt6306_set_gpio_out(MT6306_GPIO_01, MT6306_GPIO_OUT_LOW);
++}
++EXPORT_SYMBOL(connectivity_export_mt6306_set_gpio_out);
++
++void connectivity_export_mt6306_set_gpio_dir(unsigned long pin,
++					unsigned long dir)
++{
++	mt6306_set_gpio_dir(MT6306_GPIO_01, MT6306_GPIO_DIR_OUT);
++}
++EXPORT_SYMBOL(connectivity_export_mt6306_set_gpio_dir);
++#endif
++
++/*******************************************************************************
++ * MMC
++ ******************************************************************************/
++int connectivity_export_mmc_io_rw_direct(struct mmc_card *card,
++				int write, unsigned int fn,
++				unsigned int addr, u8 in, u8 *out)
++{
++	/* TODO: porting this function if sdio is used */
++	/* return mmc_io_rw_direct(card, write, fn, addr, in, out); */
++	return 0;
++}
++EXPORT_SYMBOL(connectivity_export_mmc_io_rw_direct);
++
++/******************************************************************************
++ * GPIO dump information
++ ******************************************************************************/
++#ifndef CONFIG_MTK_GPIO
++void __weak gpio_dump_regs_range(int start, int end)
++{
++	pr_info(DFT_TAG "[W]%s: is not define!\n", __func__);
++}
++#endif
++#ifndef CONFIG_MTK_GPIO
++void connectivity_export_dump_gpio_info(int start, int end)
++{
++	gpio_dump_regs_range(start, end);
++}
++EXPORT_SYMBOL(connectivity_export_dump_gpio_info);
++#endif
++
++void connectivity_export_dump_thread_state(const char *name)
++{
++	static const char stat_nam[] = TASK_STATE_TO_CHAR_STR;
++	struct task_struct *p;
++
++	if (name == NULL || strlen(name) > 255) {
++		pr_info("invalid name:%p or thread name too long\n", name);
++		return;
++	}
++
++	pr_info("start to show debug info of %s\n", name);
++
++	rcu_read_lock();
++	for_each_process(p) {
++		unsigned long state;
++
++		if (strncmp(p->comm, name, strlen(name)) != 0)
++			continue;
++		state = READ_ONCE(p->__state);
++		if (state)
++			state = __ffs(state) + 1;
++		pr_info("%d:%-15.15s %c", p->pid, p->comm,
++			state < sizeof(stat_nam) - 1 ? stat_nam[state] : '?');
++		pr_info("cpu=%d on_cpu=%d ", task_cpu(p), p->on_cpu);
++		sched_show_task(p);
++
++		break;
++	}
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL(connectivity_export_dump_thread_state);
++
++int connectivity_export_gpio_get_tristate_input(unsigned int pin)
++{
++	return 0;
++}
++EXPORT_SYMBOL(connectivity_export_gpio_get_tristate_input);
++
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/connadp/common/connectivity_build_in_adapter.h
+@@ -0,0 +1,293 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#ifndef CONNECTIVITY_BUILD_IN_ADAPTER_H
++#define CONNECTIVITY_BUILD_IN_ADAPTER_H
++
++#include <linux/kernel.h>
++#include <linux/sched.h>
++#include <linux/mm.h>
++#include <linux/dma-mapping.h>
++#include <linux/sched/clock.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/sched/debug.h>
++//#include <mtk-clkbuf-bridge.h>
++#include <linux/notifier.h>
++
++/*******************************************************************************
++ * Clock Buffer Control
++ *
++ * The Connsys adaptation layer must provide Clock Buffer Control support
++ * should it be available from the platform.
++ * Therefore CONNADP_HAS_CLOCK_BUF_CTRL is defined based on platform chip, and
++ * is used to decide if adaptation has support on Clock Buffer Control.
++ *
++ * Each WMT platform file must still define its own CONSYS_CLOCK_BUF_CTRL to
++ * decide if it is a co-clock'd platform.
++ * It is possible that the Clock Buffer Control is available on the platform,
++ * but is not used by Connsys.
++ *
++ * For Kernel-4,4, definition of CONNADP_HAS_CLOCK_BUF_CTRL must align with:
++ *	drivers/misc/mediatek/base/power/include/mtk_clkbuf_ctl.h
++ *
++ * Platform that wishes to use Clock Buffer Control, please be sure to #include
++ * the header file above.
++ ******************************************************************************/
++#if defined(CONFIG_MACH_MT6735) || \
++	defined(CONFIG_MACH_MT6735M) || \
++	defined(CONFIG_MACH_MT6753) || \
++	defined(CONFIG_MACH_MT6739) || \
++	defined(CONFIG_MACH_MT6755) || \
++	defined(CONFIG_MACH_MT6757) || \
++	defined(CONFIG_MACH_MT6758) || \
++	defined(CONFIG_MACH_MT6759) || \
++	defined(CONFIG_MACH_MT6763) || \
++	defined(CONFIG_MACH_MT6775) || \
++	defined(CONFIG_MACH_MT6797) || \
++	defined(CONFIG_MACH_MT6799) || \
++	defined(CONFIG_MACH_MT6580) || \
++	defined(CONFIG_MACH_MT6765) || \
++	defined(CONFIG_MACH_MT6761) || \
++	defined(CONFIG_MACH_MT3967) || \
++	defined(CONFIG_MACH_MT6771) || \
++	defined(CONFIG_MACH_KIBOPLUS) || \
++	defined(CONFIG_MACH_ELBRUS)
++#define CONNADP_HAS_CLOCK_BUF_CTRL
++#define KERNEL_clk_buf_ctrl connectivity_export_clk_buf_ctrl
++void connectivity_export_clk_buf_ctrl(enum clk_buf_id id, bool onoff);
++#endif
++
++/*******************************************************************************
++ * PMIC
++ * Caller please be sure to #include:
++ *	drivers/misc/mediatek/include/mt-plat/upmu_common.h
++ ******************************************************************************/
++#define KERNEL_pmic_config_interface \
++	connectivity_export_pmic_config_interface
++#define KERNEL_pmic_read_interface \
++	connectivity_export_pmic_read_interface
++#define KERNEL_pmic_set_register_value \
++	connectivity_export_pmic_set_register_value
++#define KERNEL_pmic_get_register_value \
++	connectivity_export_pmic_get_register_value
++#define KERNEL_upmu_set_reg_value \
++	connectivity_export_upmu_set_reg_value
++
++void connectivity_export_pmic_config_interface(unsigned int RegNum,
++						unsigned int val,
++						unsigned int MASK,
++						unsigned int SHIFT);
++void connectivity_export_pmic_read_interface(unsigned int RegNum,
++						unsigned int *val,
++						unsigned int MASK,
++						unsigned int SHIFT);
++void connectivity_export_pmic_set_register_value(int flagname,
++						unsigned int val);
++unsigned short connectivity_export_pmic_get_register_value(int flagname);
++void connectivity_export_upmu_set_reg_value(unsigned int reg,
++						unsigned int reg_val);
++
++/*******************************************************************************
++ * MMC
++ * Caller please be sure to #include:
++ *	<linux/mmc/host.h>
++ *	<linux/mmc/card.h>
++ *	drivers/mmc/core/sdio_ops.h
++ ******************************************************************************/
++#define KERNEL_mmc_io_rw_direct connectivity_export_mmc_io_rw_direct
++struct mmc_card;
++int connectivity_export_mmc_io_rw_direct(struct mmc_card *card, int write,
++						unsigned int fn,
++						unsigned int addr,
++						u8 in, u8 *out);
++
++/*******************************************************************************
++ * MT6306 I2C-based GPIO Expander
++ ******************************************************************************/
++#ifdef CONFIG_MTK_MT6306_GPIO_SUPPORT
++#define KERNEL_mt6306_set_gpio_out connectivity_export_mt6306_set_gpio_out
++#define KERNEL_mt6306_set_gpio_dir connectivity_export_mt6306_set_gpio_dir
++void connectivity_export_mt6306_set_gpio_out(unsigned long pin,
++						unsigned long output);
++void connectivity_export_mt6306_set_gpio_dir(unsigned long pin,
++						unsigned long dir);
++#endif
++
++
++#ifdef CONFIG_ARCH_MT6570
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_ARCH_MT6755
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6757
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6758
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6763
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6799
++#define CPU_BOOST y
++#endif
++#ifdef CONFIG_MACH_MT6739
++#define CPU_BOOST y
++#endif
++#ifdef CPU_BOOST
++#include "mtk_ppm_api.h"
++#include "mtk_spm_resource_req.h"
++#endif
++
++#define KERNEL_show_stack connectivity_export_show_stack
++#define KERNEL_tracing_record_cmdline connectivity_export_tracing_record_cmdline
++#define KERNEL_dump_thread_state connectivity_export_dump_thread_state
++
++#ifdef CPU_BOOST
++#define KERNEL_mt_ppm_sysboost_freq connectivity_export_mt_ppm_sysboost_freq
++#define KERNEL_mt_ppm_sysboost_core connectivity_export_mt_ppm_sysboost_core
++#define KERNEL_mt_ppm_sysboost_set_core_limit \
++		connectivity_export_mt_ppm_sysboost_set_core_limit
++#define KERNEL_mt_ppm_sysboost_set_freq_limit \
++		connectivity_export_mt_ppm_sysboost_set_freq_limit
++#define KERNEL_spm_resource_req  connectivity_export_spm_resource_req
++#else
++#define KERNEL_mt_ppm_sysboost_freq
++#define KERNEL_mt_ppm_sysboost_core
++#define KERNEL_mt_ppm_sysboost_set_core_limit
++#define KERNEL_mt_ppm_sysboost_set_freq_limit
++#define KERNEL_spm_resource_req
++#endif
++extern void tracing_record_cmdline(struct task_struct *tsk);
++#ifdef CPU_BOOST
++extern void mt_ppm_sysboost_freq(enum ppm_sysboost_user user,
++				 unsigned int freq);
++extern void mt_ppm_sysboost_core(enum ppm_sysboost_user user,
++				 unsigned int core_num);
++extern void mt_ppm_sysboost_set_core_limit(enum ppm_sysboost_user user,
++					   unsigned int cluster,
++					   int min_core, int max_core);
++extern void mt_ppm_sysboost_set_freq_limit(enum ppm_sysboost_user user,
++					   unsigned int cluster,
++					   int min_freq, int max_freq);
++extern bool spm_resource_req(unsigned int user, unsigned int req_mask);
++#endif
++
++#ifdef CONFIG_ARM64
++extern void __flush_dcache_area(void *addr, size_t len);
++#else
++extern void v7_flush_kern_dcache_area(void *addr, size_t len);
++#endif
++
++void connectivity_export_show_stack(struct task_struct *tsk, unsigned long *sp);
++void connectivity_export_dump_thread_state(const char *name);
++void connectivity_export_tracing_record_cmdline(struct task_struct *tsk);
++
++
++struct connsys_state_info {
++	unsigned int chip_info;
++	phys_addr_t emi_phy_addr;
++};
++enum conn_event_type {
++	conn_pwr_off = 0,
++	conn_pwr_on = 1,
++	conn_wifi_on = 2,
++	conn_wifi_off = 3,
++	conn_bt_on = 4,
++	conn_bt_off = 5,
++};
++void connectivity_export_conap_scp_init(unsigned int chip_info, phys_addr_t emi_phy_addr);
++void connectivity_export_conap_scp_deinit(void);
++
++void connectivity_register_state_notifier(struct notifier_block *nb);
++void connectivity_unregister_state_notifier(struct notifier_block *nb);
++void connectivity_export_conap_scp_state_change(enum conn_event_type type);
++
++/* HIF debug */
++void connectivity_register_cmd_handler(int (*cmd_hdlr)(uint8_t drv_type, uint32_t cmd, uint32_t param));
++void connectivity_unregister_cmd_handler(void);
++
++enum conn_hif_dbg_drv_type {
++	CONN_HIF_DBG_WF = 0,
++	CONN_HIF_DBG_BT = 1,
++};
++enum conn_hif_dbg_cmd {
++	CONN_HIF_DBG_CMD_PCLOG = 0,
++	CONN_HIF_DBG_CMD_PCIE = 1,
++	CONN_HIF_DBG_CMD_UART = 2,
++};
++void connectivity_export_conap_scp_trigger_cmd(enum conn_hif_dbg_drv_type drv_type,
++						enum conn_hif_dbg_cmd cmd, int param);
++
++/* ++ DFD support ++ */
++struct conap_dfd_handler {
++	int (*cmd_hdlr) (uint8_t drv_type, uint32_t cmd, uint32_t param);
++	int (*clr_buf_hdlr) (void);
++	int (*get_dfd_value_info) (phys_addr_t *addr, uint32_t *size);
++};
++void connectivity_register_dfd_handler(struct conap_dfd_handler *hdlr);
++void connectivity_unregister_dfd_handler(void);
++#define CONAP_SCP_DFD_DRV_WF	0x1
++#define CONAP_SCP_DFD_DRV_BT	0x2
++
++int connectivity_export_conap_scp_trigger_dfd_cmd(uint8_t drv_type,
++					uint32_t reserved_param0, uint32_t reserved_param1);
++
++int connectivity_export_conap_scp_clr_dfd_buffer(void);
++int connectivity_export_conap_get_dfd_value_info(phys_addr_t *addr, uint32_t *size);
++/* -- DFD support -- */
++
++#ifdef CPU_BOOST
++void connectivity_export_mt_ppm_sysboost_freq(enum ppm_sysboost_user user,
++					      unsigned int freq);
++void connectivity_export_mt_ppm_sysboost_core(enum ppm_sysboost_user user,
++					      unsigned int core_num);
++void connectivity_export_mt_ppm_sysboost_set_core_limit(
++				enum ppm_sysboost_user user,
++				unsigned int cluster,
++				int min_core, int max_core);
++void connectivity_export_mt_ppm_sysboost_set_freq_limit(
++				enum ppm_sysboost_user user,
++				unsigned int cluster,
++				int min_freq, int max_freq);
++bool connectivity_export_spm_resource_req(unsigned int user,
++				unsigned int req_mask);
++#endif
++
++/*********************************************
++ * copy from
++ * kernel-3.18/include/linux/ftrace_event.h
++ * kernel-4.4/include/linux/trace_events.h
++ *
++ * event_trace_printk()
++ *********************************************/
++#ifndef CONFIG_MACH_MT6739
++#define KERNEL_event_trace_printk(ip, fmt, args...)               \
++do {                                                              \
++	__trace_printk_check_format(fmt, ##args);                 \
++	KERNEL_tracing_record_cmdline(current);                   \
++	if (__builtin_constant_p(fmt)) {                          \
++		static const char *trace_printk_fmt __used        \
++		__section("__trace_printk_fmt") =                   \
++		__builtin_constant_p(fmt) ? fmt : NULL;           \
++		__trace_bprintk(ip, trace_printk_fmt, ##args);    \
++	} else                                                    \
++		__trace_printk(ip, fmt, ##args);                  \
++} while (0)
++#endif
++/******************************************************************************
++ * GPIO dump information
++ ******************************************************************************/
++#ifndef CONFIG_MTK_GPIO
++#define KERNEL_gpio_dump_regs_range connectivity_export_dump_gpio_info
++extern void gpio_dump_regs_range(int start, int end);
++void connectivity_export_dump_gpio_info(int start, int end);
++#endif
++
++int connectivity_export_gpio_get_tristate_input(unsigned int pin);
++
++#endif /* CONNECTIVITY_BUILD_IN_ADAPTER_H */
+--- /dev/null
++++ b/connadp/common/mtk_compat.c
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Minimal MTK platform compatibility stubs for the mainline connectivity port.
++ * These replace Android/MediaTek services that basic Wi-Fi operation does not
++ * need on mainline.
++ */
++#include <linux/notifier.h>
++#include <linux/module.h>
++#include <linux/types.h>
++
++/*
++ * Display notifier stubs.  The downstream Wi-Fi/conninfra code registers fb
++ * notifiers for display blank events.  When mediatek_v2 is enabled the real
++ * driver provides these symbols, so only define fallbacks for the non-v2
++ * mainline DRM configuration.
++ */
++#include "mtk_disp_notify.h"
++
++#if !defined(CONFIG_DRM_MEDIATEK_V2)
++static BLOCKING_NOTIFIER_HEAD(disp_notifier_list);
++
++int mtk_disp_notifier_register(const char *source, struct notifier_block *nb)
++{
++	return blocking_notifier_chain_register(&disp_notifier_list, nb);
++}
++EXPORT_SYMBOL(mtk_disp_notifier_register);
++
++int mtk_disp_notifier_unregister(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_unregister(&disp_notifier_list, nb);
++}
++EXPORT_SYMBOL(mtk_disp_notifier_unregister);
++#endif /* !CONFIG_DRM_MEDIATEK_V2 */
++
++/* Minimal EMI MPU stubs used by the downstream gen4m plat_priv.c. */
++struct emimpu_region_t {
++	unsigned long long start;
++	unsigned long long end;
++	unsigned int rg_num;
++	bool lock;
++	unsigned int *apc;
++};
++
++int mtk_emimpu_init_region(struct emimpu_region_t *rg_info, unsigned int rg_num)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_emimpu_init_region);
++
++int mtk_emimpu_set_addr(struct emimpu_region_t *rg_info,
++			unsigned long long start, unsigned long long end)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_emimpu_set_addr);
++
++int mtk_emimpu_set_apc(struct emimpu_region_t *rg_info,
++		       unsigned int d_num, unsigned int apc)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_emimpu_set_apc);
++
++int mtk_emimpu_lock_region(struct emimpu_region_t *rg_info, bool lock)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_emimpu_lock_region);
++
++int mtk_emimpu_set_protection(struct emimpu_region_t *rg_info)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_emimpu_set_protection);
++
++int mtk_emimpu_free_region(struct emimpu_region_t *rg_info)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_emimpu_free_region);
++
++/* DEVAPC is not part of mainline; the violation callback is unused. */
++#include <linux/soc/mediatek/devapc_public.h>
++
++static struct devapc_vio_callbacks devapc_noop_vio_cb;
++
++void register_devapc_vio_callback(struct devapc_vio_callbacks *viocb)
++{
++	/* no-op: mainline has no DEVAPC framework */
++}
++EXPORT_SYMBOL(register_devapc_vio_callback);
++
++/*
++ * WEXT event stub.  Mainline builds without CONFIG_CFG80211_WEXT do not link
++ * wireless_send_event(); the vendor gen4m still references it from its legacy
++ * WEXT paths.  A no-op is enough for normal cfg80211 userspace.
++ */
++#include <linux/netdevice.h>
++#include <net/iw_handler.h>
++
++void wireless_send_event(struct net_device *dev, unsigned int cmd,
++			 union iwreq_data *wrqu, const char *extra)
++{
++}
++EXPORT_SYMBOL(wireless_send_event);
+--- /dev/null
++++ b/connadp/common/mtk_pcie_stub.c
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Minimal PCIe helper stubs for the mainline connectivity port.
++ *
++ * The vendor Wi-Fi driver expects a set of MediaTek PCIe host-controller
++ * helpers (mtk_pcie_*) that are exported by the vendor pcie-mediatek-gen3
++ * driver.  Mainline's pcie-mediatek-gen3 driver does not provide them yet, so
++ * provide inert fallbacks that let the driver load and probe.  Replace this
++ * file once those helpers are ported.
++ */
++#include <linux/module.h>
++#include <linux/types.h>
++#include <linux/pci.h>
++
++int mtk_pcie_probe_port(int port)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_probe_port);
++
++int mtk_pcie_remove_port(int port)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_remove_port);
++
++int mtk_pcie_soft_off(struct pci_bus *bus)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_soft_off);
++
++int mtk_pcie_soft_on(struct pci_bus *bus)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_soft_on);
++
++u32 mtk_pcie_dump_link_info(int port)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_dump_link_info);
++
++int mtk_pcie_disable_data_trans(int port)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_disable_data_trans);
++
++int mtk_pcie_hw_control_vote(int port, bool hw_mode_en, u8 who)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_hw_control_vote);
++
++int mtk_pcie_pinmux_select(int port_num, int state)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_pinmux_select);
++
++int mtk_pcie_enable_cfg_dump(int port)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_enable_cfg_dump);
++
++int mtk_pcie_disable_cfg_dump(int port)
++{
++	return 0;
++}
++EXPORT_SYMBOL(mtk_pcie_disable_cfg_dump);
+--- /dev/null
++++ b/connadp/common/wmt_build_in_adapter.c
+@@ -0,0 +1,594 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++#include <linux/kernel.h>
++
++#include "wmt_build_in_adapter.h"
++#include <linux/string.h>
++#include <linux/printk.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/proc_fs.h>
++#include <linux/ctype.h>
++#include <linux/cdev.h>
++#include <linux/sched/clock.h>
++#include <linux/sysfs.h>
++#include "conn_dbg.h"
++
++/*device tree mode*/
++#ifdef CONFIG_OF
++#include <linux/of.h>
++#include <linux/of_irq.h>
++#include <linux/irqreturn.h>
++#include <linux/of_address.h>
++#endif
++
++#include <linux/interrupt.h>
++#include <linux/ratelimit.h>
++
++#define CONNADP_LOG_LOUD    4
++#define CONNADP_LOG_DBG     3
++#define CONNADP_LOG_INFO    2
++#define CONNADP_LOG_WARN    1
++#define CONNADP_LOG_ERR     0
++
++/*******************************************************************************
++ * Connsys adaptation layer logging utility
++ ******************************************************************************/
++static unsigned int gConnAdpDbgLvl = CONNADP_LOG_INFO;
++
++#define CONNADP_LOUD_FUNC(fmt, arg...) \
++do { \
++	if (gConnAdpDbgLvl >= CONNADP_LOG_LOUD) \
++		pr_info("[L]%s:"  fmt, __func__, ##arg); \
++} while (0)
++#define CONNADP_DBG_FUNC(fmt, arg...) \
++do { \
++	if (gConnAdpDbgLvl >= CONNADP_LOG_DBG) \
++		pr_info("[D]%s:"  fmt, __func__, ##arg); \
++} while (0)
++#define CONNADP_INFO_FUNC(fmt, arg...)  \
++do { \
++	if (gConnAdpDbgLvl >= CONNADP_LOG_INFO) \
++		pr_info("[I]%s:"  fmt, __func__, ##arg); \
++} while (0)
++#define CONNADP_WARN_FUNC(fmt, arg...) \
++do { \
++	if (gConnAdpDbgLvl >= CONNADP_LOG_WARN) \
++		pr_info("[W]%s:"  fmt, __func__, ##arg); \
++} while (0)
++#define CONNADP_ERR_FUNC(fmt, arg...) \
++do { \
++	if (gConnAdpDbgLvl >= CONNADP_LOG_ERR) \
++		pr_info("[E]%s(%d):"  fmt, __func__, __LINE__, ##arg); \
++} while (0)
++
++/* device node related macro */
++#define CONN_DBG_DEV_NUM 1
++#define CONN_DBG_DRVIER_NAME "conn_dbg_drv"
++#define CONN_DBG_DEVICE_NAME "conn_dbg_dev"
++#define CONN_DBG_DEV_MAJOR 156
++
++struct conn_dbg_record {
++	char *log;
++	u64 num;
++	u64 first_sec;
++	unsigned long first_nsec;
++	u64 last_sec;
++	unsigned long last_nsec;
++	struct conn_dbg_record *next;
++};
++
++/* device node related */
++static int gConnDbgMajor = CONN_DBG_DEV_MAJOR;
++static struct class *pConnDbgClass;
++static struct device *pConnDbgDev;
++static struct cdev gConnDbgdev;
++
++/*******************************************************************************
++ * Bridging from platform -> wmt_drv.ko
++ ******************************************************************************/
++static struct wmt_platform_bridge bridge;
++static struct wmt_platform_dbg_bridge g_dbg_bridge;
++
++#define CONN_DBG_LOG_BUF_SIZE PAGE_SIZE
++#define CONN_DBG_MAX_LOG_LEN 128
++#define CONN_DBG_MAX_REC_NUM 128
++static spinlock_t conn_dbg_log_lock;
++static struct conn_dbg_record *g_conn_dbg_record_p;
++static int conn_dbg_record_num;
++
++static void conn_dbg_dump_log(char *buf)
++{
++	struct conn_dbg_record *rec;
++	char temp[64];
++	unsigned long flag;
++
++	buf[0] = '\0';
++	buf[CONN_DBG_LOG_BUF_SIZE - 1] = '\0';
++	spin_lock_irqsave(&conn_dbg_log_lock, flag);
++	rec = g_conn_dbg_record_p;
++	while(rec != NULL) {
++		if (snprintf(temp, sizeof(temp), "[%llu.%06lu~%llu.%06lu][%llu]",
++			rec->first_sec, rec->first_nsec,
++			rec->last_sec, rec->last_nsec, rec->num) > 0) {
++			strncat(buf, temp, CONN_DBG_LOG_BUF_SIZE - strlen(buf) - 1);
++			strncat(buf, rec->log, CONN_DBG_LOG_BUF_SIZE - strlen(buf) - 1);
++			strncat(buf, "\n", CONN_DBG_LOG_BUF_SIZE - strlen(buf) - 1);
++		}
++		rec = rec->next;
++	}
++	spin_unlock_irqrestore(&conn_dbg_log_lock, flag);
++	buf[CONN_DBG_LOG_BUF_SIZE - 1] = '\0';
++}
++
++static ssize_t hw_monitor_show(
++	struct kobject *kobj,
++	struct kobj_attribute *attr,
++	char *buf)
++{
++	conn_dbg_dump_log(buf);
++	return strlen(buf);
++}
++
++static struct kobject *conn_kobj;
++static struct kobj_attribute hw_monitor_attr
++	= __ATTR(hw_monitor, 0664, hw_monitor_show, NULL);
++
++static void conn_dbg_get_local_time(u64 *sec, unsigned long *nsec)
++{
++	if (sec != NULL && nsec != NULL) {
++		*sec = local_clock();
++		*nsec = do_div(*sec, 1000000000)/1000;
++	} else
++		pr_info("The input parameters error when get local time\n");
++}
++
++int conn_dbg_add_log(enum conn_dbg_log_type type, const char *buf)
++{
++	unsigned long flag;
++	u64 sec;
++	unsigned long nsec;
++	struct conn_dbg_record *rec, *last = NULL;
++	int ret = 0;
++	unsigned int len;
++	char *envp[] = { "ATTR=hw_monitor", NULL };
++	int notify = 0;
++
++	if (type >= CONN_DBG_LOG_TYPE_NUM || buf == NULL ||
++		strnlen(buf, CONN_DBG_MAX_LOG_LEN) == 0) {
++		pr_notice("%s type %d or buf %p is invalid\n", __func__, type, buf);
++		return -1;
++	}
++
++	pr_info("%s type = %d, log = %s\n", __func__, type, buf);
++	conn_dbg_get_local_time(&sec, &nsec);
++
++	spin_lock_irqsave(&conn_dbg_log_lock, flag);
++	/* search for an existing record */
++	rec = g_conn_dbg_record_p;
++	while (rec != NULL && rec->log != NULL) {
++		if (strncmp(rec->log, buf, CONN_DBG_MAX_LOG_LEN) == 0)
++			break;
++		last = rec;
++		rec = rec->next;
++	}
++
++	/* create a new record for a new log */
++	if (rec == NULL) {
++		if (conn_dbg_record_num >= CONN_DBG_MAX_REC_NUM) {
++			pr_notice("%s number of log record is over maximum.\n", __func__);
++			ret = -3;
++			goto exit;
++		}
++		rec = kmalloc(sizeof(struct conn_dbg_record), GFP_ATOMIC);
++		if (rec == NULL) {
++			ret = -4;
++			pr_notice("%s failed to allocate record\n", __func__);
++			goto exit;
++		}
++
++		len = strnlen(buf, CONN_DBG_MAX_LOG_LEN);
++		rec->log = kmalloc(len + 1, GFP_ATOMIC);
++		if (rec->log == NULL) {
++			kfree(rec);
++			ret = -5;
++			pr_notice("%s failed to allocate log buffer\n", __func__);
++			goto exit;
++		}
++		strncpy(rec->log, buf, len);
++		rec->log[len] = '\0';
++		rec->num = 0;
++		rec->first_sec = sec;
++		rec->first_nsec = nsec;
++		rec->next = NULL;
++		if (last != NULL)
++			last->next = rec;
++		else
++			g_conn_dbg_record_p = rec;
++		conn_dbg_record_num++;
++	}
++	rec->num++;
++	rec->last_sec = sec;
++	rec->last_nsec = nsec;
++	notify = 1;
++
++exit:
++	spin_unlock_irqrestore(&conn_dbg_log_lock, flag);
++	if (notify && pConnDbgDev) {
++		ret = kobject_uevent_env(&(pConnDbgDev->kobj), KOBJ_CHANGE, envp);
++		pr_info("%s kobject_uevent_env ret = %d\n", __func__, ret);
++	}
++	return ret;
++}
++EXPORT_SYMBOL(conn_dbg_add_log);
++
++static int conn_dbg_log_init(void)
++{
++	int ret;
++
++	spin_lock_init(&conn_dbg_log_lock);
++
++	conn_kobj = kobject_create_and_add("conn", NULL);
++	kobject_get(conn_kobj);
++	kobject_uevent(conn_kobj, KOBJ_ADD);
++
++	ret = sysfs_create_file(conn_kobj, &hw_monitor_attr.attr);
++	if (ret)
++		pr_notice("%s sysfs_create_file failed. (%d)\n", __func__, ret);
++
++	return ret;
++}
++
++static void conn_dbg_log_deinit(void)
++{
++	struct conn_dbg_record *rec;
++	unsigned long flag;
++
++	spin_lock_irqsave(&conn_dbg_log_lock, flag);
++	rec = g_conn_dbg_record_p;
++	while (rec != NULL) {
++		g_conn_dbg_record_p = rec->next;
++		if (rec->log != NULL)
++			kfree(rec->log);
++		kfree(rec);
++		rec = g_conn_dbg_record_p;
++	}
++	conn_dbg_record_num = 0;
++	spin_unlock_irqrestore(&conn_dbg_log_lock, flag);
++
++	sysfs_remove_file(conn_kobj, &hw_monitor_attr.attr);
++	kobject_put(conn_kobj);
++	conn_kobj = NULL;
++}
++
++ssize_t conn_dbg_dev_write(struct file *filp, const char __user *buffer,
++				size_t count, loff_t *f_pos)
++{
++	if (g_dbg_bridge.write_cb)
++		return g_dbg_bridge.write_cb(filp, buffer, count, f_pos);
++
++	return 0;
++}
++
++ssize_t conn_dbg_dev_read(struct file *filp, char __user *buffer,
++				size_t count, loff_t *f_pos)
++{
++	ssize_t ret = 0;
++
++	if (g_dbg_bridge.read_cb)
++		ret = g_dbg_bridge.read_cb(filp, buffer, count, f_pos);
++
++	return ret;
++}
++
++static const struct file_operations gConnDbgDevFops = {
++	.read = conn_dbg_dev_read,
++	.write = conn_dbg_dev_write,
++};
++
++static int conn_dbg_dev_init(void)
++{
++	dev_t dev_id = MKDEV(gConnDbgMajor, 0);
++	int ret = 0;
++
++	ret = register_chrdev_region(dev_id, CONN_DBG_DEV_NUM, CONN_DBG_DRVIER_NAME);
++	if (ret) {
++		pr_info("%s fail to register chrdev.(%d)\n", __func__, ret);
++		return -1;
++	}
++
++	cdev_init(&gConnDbgdev, &gConnDbgDevFops);
++	gConnDbgdev.owner = THIS_MODULE;
++
++	ret = cdev_add(&gConnDbgdev, dev_id, CONN_DBG_DEV_NUM);
++	if (ret) {
++		pr_info("cdev_add() fails (%d)\n", ret);
++		goto err1;
++	}
++
++	pConnDbgClass = class_create(CONN_DBG_DEVICE_NAME);
++	if (IS_ERR(pConnDbgClass)) {
++		pr_info("class create fail, error code(%ld)\n", PTR_ERR(pConnDbgClass));
++		goto err2;
++	}
++
++	pConnDbgDev = device_create(pConnDbgClass, NULL, dev_id, NULL, CONN_DBG_DEVICE_NAME);
++	if (IS_ERR(pConnDbgDev)) {
++		pr_info("device create fail, error code(%ld)\n", PTR_ERR(pConnDbgDev));
++		goto err3;
++	}
++
++	return 0;
++err3:
++
++	pr_info("[%s] err3", __func__);
++	if (pConnDbgClass) {
++		class_destroy(pConnDbgClass);
++		pConnDbgClass = NULL;
++	}
++err2:
++	pr_info("[%s] err2", __func__);
++	cdev_del(&gConnDbgdev);
++
++err1:
++	pr_info("[%s] err1", __func__);
++	unregister_chrdev_region(dev_id, CONN_DBG_DEV_NUM);
++
++	return -1;
++}
++
++static int conn_dbg_dev_deinit(void)
++{
++	dev_t dev_id = MKDEV(gConnDbgMajor, 0);
++
++	if (pConnDbgDev) {
++		device_destroy(pConnDbgClass, dev_id);
++		pConnDbgDev = NULL;
++	}
++
++	if (pConnDbgClass) {
++		class_destroy(pConnDbgClass);
++		pConnDbgClass = NULL;
++	}
++
++	cdev_del(&gConnDbgdev);
++	unregister_chrdev_region(dev_id, CONN_DBG_DEV_NUM);
++
++	return 0;
++}
++
++void wmt_export_platform_bridge_register(struct wmt_platform_bridge *cb)
++{
++	if (unlikely(!cb))
++		return;
++	bridge.thermal_query_cb = cb->thermal_query_cb;
++	bridge.trigger_assert_cb = cb->trigger_assert_cb;
++	bridge.clock_fail_dump_cb = cb->clock_fail_dump_cb;
++	bridge.conninfra_reg_readable_cb = cb->conninfra_reg_readable_cb;
++	bridge.conninfra_reg_is_bus_hang_cb = cb->conninfra_reg_is_bus_hang_cb;
++
++	CONNADP_INFO_FUNC("\n");
++}
++EXPORT_SYMBOL(wmt_export_platform_bridge_register);
++
++void wmt_export_platform_bridge_unregister(void)
++{
++	memset(&bridge, 0, sizeof(struct wmt_platform_bridge));
++	CONNADP_INFO_FUNC("\n");
++}
++EXPORT_SYMBOL(wmt_export_platform_bridge_unregister);
++
++void wmt_export_platform_dbg_bridge_register(const struct wmt_platform_dbg_bridge *cb)
++{
++	if (unlikely(!cb))
++		return;
++	if (cb->write_cb != NULL && cb->read_cb != NULL) {
++		conn_dbg_dev_init();
++		g_dbg_bridge.write_cb = cb->write_cb;
++		g_dbg_bridge.read_cb = cb->read_cb;
++	}
++	conn_dbg_log_init();
++}
++EXPORT_SYMBOL(wmt_export_platform_dbg_bridge_register);
++
++void wmt_export_platform_dbg_bridge_unregister(void)
++{
++	if (g_dbg_bridge.write_cb && g_dbg_bridge.read_cb)
++		conn_dbg_dev_deinit();
++	memset(&g_dbg_bridge, 0, sizeof(struct wmt_platform_dbg_bridge));
++	conn_dbg_log_deinit();
++}
++EXPORT_SYMBOL(wmt_export_platform_dbg_bridge_unregister);
++
++int mtk_wcn_cmb_stub_query_ctrl(void)
++{
++	CONNADP_DBG_FUNC("\n");
++	if (unlikely(!bridge.thermal_query_cb)) {
++		CONNADP_WARN_FUNC("Thermal query not registered\n");
++		return -1;
++	} else
++		return bridge.thermal_query_cb();
++}
++EXPORT_SYMBOL(mtk_wcn_cmb_stub_query_ctrl);
++
++int mtk_wcn_cmb_stub_trigger_assert(void)
++{
++	CONNADP_DBG_FUNC("\n");
++	/* dump backtrace for checking assert reason */
++	dump_stack();
++	if (unlikely(!bridge.trigger_assert_cb)) {
++		CONNADP_WARN_FUNC("Trigger assert not registered\n");
++		return -1;
++	} else
++		return bridge.trigger_assert_cb();
++}
++
++void mtk_wcn_cmb_stub_clock_fail_dump(void)
++{
++	CONNADP_DBG_FUNC("\n");
++	if (unlikely(!bridge.clock_fail_dump_cb))
++		CONNADP_WARN_FUNC("Clock fail dump not registered\n");
++	else
++		bridge.clock_fail_dump_cb();
++}
++
++int mtk_wcn_conninfra_reg_readable(void)
++{
++	static DEFINE_RATELIMIT_STATE(_rs, 5*HZ, 1);
++
++	if (unlikely(!bridge.conninfra_reg_readable_cb)) {
++		if (__ratelimit(&_rs))
++			CONNADP_WARN_FUNC("reg_readable not registered\n");
++		return -1;
++	} else
++		return bridge.conninfra_reg_readable_cb();
++}
++
++int mtk_wcn_conninfra_is_bus_hang(void)
++{
++	static DEFINE_RATELIMIT_STATE(_rs, 5*HZ, 1);
++
++	if (unlikely(!bridge.conninfra_reg_is_bus_hang_cb)) {
++		if (__ratelimit(&_rs))
++			CONNADP_WARN_FUNC("is_bus_hang not registered\n");
++		return -1;
++	} else
++		return bridge.conninfra_reg_is_bus_hang_cb();
++}
++
++/*******************************************************************************
++ * SDIO integration with platform MMC driver
++ ******************************************************************************/
++static void mtk_wcn_cmb_sdio_request_eirq(msdc_sdio_irq_handler_t irq_handler,
++					  void *data);
++static void mtk_wcn_cmb_sdio_enable_eirq(void);
++static void mtk_wcn_cmb_sdio_disable_eirq(void);
++static void mtk_wcn_cmb_sdio_register_pm(pm_callback_t pm_cb, void *data);
++
++struct sdio_ops mt_sdio_ops[4] = {
++	{NULL, NULL, NULL, NULL},
++	{NULL, NULL, NULL, NULL},
++	{mtk_wcn_cmb_sdio_request_eirq, mtk_wcn_cmb_sdio_enable_eirq,
++		mtk_wcn_cmb_sdio_disable_eirq, mtk_wcn_cmb_sdio_register_pm},
++	{mtk_wcn_cmb_sdio_request_eirq, mtk_wcn_cmb_sdio_enable_eirq,
++		mtk_wcn_cmb_sdio_disable_eirq, mtk_wcn_cmb_sdio_register_pm}
++};
++
++static atomic_t sdio_claim_irq_enable_flag;
++static atomic_t irq_enable_flag;
++
++static msdc_sdio_irq_handler_t mtk_wcn_cmb_sdio_eirq_handler;
++static void *mtk_wcn_cmb_sdio_eirq_data;
++
++unsigned int wifi_irq = 0xffffffff;
++EXPORT_SYMBOL(wifi_irq);
++
++pm_callback_t mtk_wcn_cmb_sdio_pm_cb;
++EXPORT_SYMBOL(mtk_wcn_cmb_sdio_pm_cb);
++
++void *mtk_wcn_cmb_sdio_pm_data;
++EXPORT_SYMBOL(mtk_wcn_cmb_sdio_pm_data);
++
++static int _mtk_wcn_sdio_irq_flag_set(int flag)
++{
++	if (flag != 0)
++		atomic_set(&sdio_claim_irq_enable_flag, 1);
++	else
++		atomic_set(&sdio_claim_irq_enable_flag, 0);
++
++	CONNADP_DBG_FUNC("sdio_claim_irq_enable_flag:%d\n",
++			atomic_read(&sdio_claim_irq_enable_flag));
++
++	return atomic_read(&sdio_claim_irq_enable_flag);
++}
++
++int wmt_export_mtk_wcn_sdio_irq_flag_set(int flag)
++{
++	return _mtk_wcn_sdio_irq_flag_set(flag);
++}
++EXPORT_SYMBOL(wmt_export_mtk_wcn_sdio_irq_flag_set);
++
++static irqreturn_t mtk_wcn_cmb_sdio_eirq_handler_stub(int irq, void *data)
++{
++	if ((mtk_wcn_cmb_sdio_eirq_handler != NULL) &&
++	    (atomic_read(&sdio_claim_irq_enable_flag) != 0))
++		mtk_wcn_cmb_sdio_eirq_handler(mtk_wcn_cmb_sdio_eirq_data);
++	return IRQ_HANDLED;
++}
++
++static void mtk_wcn_cmb_sdio_request_eirq(msdc_sdio_irq_handler_t irq_handler,
++					  void *data)
++{
++#ifdef CONFIG_OF
++	struct device_node *node;
++	int ret = -EINVAL;
++
++	CONNADP_INFO_FUNC("enter\n");
++	_mtk_wcn_sdio_irq_flag_set(0);
++	atomic_set(&irq_enable_flag, 1);
++	mtk_wcn_cmb_sdio_eirq_data = data;
++	mtk_wcn_cmb_sdio_eirq_handler = irq_handler;
++
++	node = (struct device_node *)of_find_compatible_node(NULL, NULL,
++					"mediatek,connectivity-combo");
++	if (node) {
++		wifi_irq = irq_of_parse_and_map(node, 0);/* get wifi eint num */
++		ret = request_irq(wifi_irq, mtk_wcn_cmb_sdio_eirq_handler_stub,
++				IRQF_TRIGGER_LOW, "WIFI-eint", NULL);
++		CONNADP_DBG_FUNC("WIFI EINT irq %d !!\n", wifi_irq);
++
++		if (ret)
++			CONNADP_WARN_FUNC("WIFI EINT LINE NOT AVAILABLE!!\n");
++		else
++			mtk_wcn_cmb_sdio_disable_eirq();/*state:power off*/
++	} else
++		CONNADP_WARN_FUNC("can't find connectivity compatible node\n");
++
++	CONNADP_INFO_FUNC("exit\n");
++#else
++	CONNADP_ERR_FUNC("not implemented\n");
++#endif
++}
++
++static void mtk_wcn_cmb_sdio_register_pm(pm_callback_t pm_cb, void *data)
++{
++	CONNADP_DBG_FUNC("cmb_sdio_register_pm (0x%p, 0x%p)\n", pm_cb, data);
++	/* register pm change callback */
++	mtk_wcn_cmb_sdio_pm_cb = pm_cb;
++	mtk_wcn_cmb_sdio_pm_data = data;
++}
++
++static void mtk_wcn_cmb_sdio_enable_eirq(void)
++{
++	if (atomic_read(&irq_enable_flag))
++		CONNADP_DBG_FUNC("wifi eint has been enabled\n");
++	else {
++		atomic_set(&irq_enable_flag, 1);
++		if (wifi_irq != 0xfffffff) {
++			enable_irq(wifi_irq);
++			CONNADP_DBG_FUNC(" enable WIFI EINT %d!\n", wifi_irq);
++		}
++	}
++}
++
++static void mtk_wcn_cmb_sdio_disable_eirq(void)
++{
++	if (!atomic_read(&irq_enable_flag))
++		CONNADP_DBG_FUNC("wifi eint has been disabled!\n");
++	else {
++		if (wifi_irq != 0xfffffff) {
++			disable_irq_nosync(wifi_irq);
++			CONNADP_DBG_FUNC("disable WIFI EINT %d!\n", wifi_irq);
++		}
++		atomic_set(&irq_enable_flag, 0);
++	}
++}
++
++void wmt_export_mtk_wcn_cmb_sdio_disable_eirq(void)
++{
++	mtk_wcn_cmb_sdio_disable_eirq();
++}
++EXPORT_SYMBOL(wmt_export_mtk_wcn_cmb_sdio_disable_eirq);
+--- /dev/null
++++ b/connadp/common/wmt_build_in_adapter.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#ifndef WMT_BUILD_IN_ADAPTER_H
++#define WMT_BUILD_IN_ADAPTER_H
++
++#include <mtk_wcn_cmb_stub.h>
++#include <linux/types.h>
++#include <linux/fs.h>
++
++/*******************************************************************************
++ * Bridging from platform -> wmt_drv.ko
++ ******************************************************************************/
++typedef int (*wmt_bridge_thermal_query_cb)(void);
++typedef int (*wmt_bridge_trigger_assert_cb)(void);
++typedef void (*wmt_bridge_connsys_clock_fail_dump_cb)(void);
++
++typedef int (*wmt_bridge_conninfra_reg_readable)(void);
++typedef int (*wmt_bridge_conninfra_reg_is_bus_hang)(void);
++
++typedef ssize_t (*wmt_bridge_debug_write_cb)(struct file *, const char __user *, size_t, loff_t *);
++typedef ssize_t (*wmt_bridge_debug_read_cb)(struct file *, char __user *, size_t, loff_t *);
++
++
++struct wmt_platform_bridge {
++	wmt_bridge_thermal_query_cb thermal_query_cb;
++	wmt_bridge_trigger_assert_cb trigger_assert_cb;
++	wmt_bridge_connsys_clock_fail_dump_cb clock_fail_dump_cb;
++
++	/* for CONNAC 2 */
++	wmt_bridge_conninfra_reg_readable conninfra_reg_readable_cb;
++	wmt_bridge_conninfra_reg_is_bus_hang conninfra_reg_is_bus_hang_cb;
++};
++
++void wmt_export_platform_bridge_register(struct wmt_platform_bridge *cb);
++void wmt_export_platform_bridge_unregister(void);
++
++struct wmt_platform_dbg_bridge {
++	ssize_t (*write_cb)(struct file *filep, const char __user *buffer, size_t count,
++						loff_t *f_pos);
++	ssize_t (*read_cb)(struct file *filep, char __user *buffer, size_t count, loff_t *f_pos);
++};
++void wmt_export_platform_dbg_bridge_register(const struct wmt_platform_dbg_bridge *cb);
++void wmt_export_platform_dbg_bridge_unregister(void);
++
++/*******************************************************************************
++ * SDIO integration with platform MMC driver
++ ******************************************************************************/
++extern unsigned int wifi_irq;
++extern pm_callback_t mtk_wcn_cmb_sdio_pm_cb;
++extern void *mtk_wcn_cmb_sdio_pm_data;
++
++void wmt_export_mtk_wcn_cmb_sdio_disable_eirq(void);
++int wmt_export_mtk_wcn_sdio_irq_flag_set(int flag);
++
++#endif /* WMT_BUILD_IN_ADAPTER_H */
+--- /dev/null
++++ b/connadp/power_throttling/adapter.c
+@@ -0,0 +1,624 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#include <linux/types.h>
++#include <linux/string.h>
++#include <linux/printk.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/proc_fs.h>
++#include <linux/ctype.h>
++#include <linux/cdev.h>
++#include <linux/uaccess.h>
++#include <linux/kernel.h>
++#include <linux/sched.h>
++#include <linux/sched/clock.h>
++#if IS_ENABLED(CONFIG_COMPAT)
++#include <linux/compat.h>
++#endif
++#include "conn_power_throttling.h"
++#include <mtk_low_battery_throttling.h>
++
++/* termal related macro */
++#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
++#define CONN_PWR_LOW_BATTERY_ENABLE
++#endif
++#define CONN_PWR_INVALID_TEMP (-888)
++#define CONN_PWR_MAX_TEMP_HIGH  110
++#if IS_ENABLED(CONFIG_CONN_PWR_DEBUG)
++#define CONN_PWR_MAX_TEMP_LOW    0
++#else
++#define CONN_PWR_MAX_TEMP_LOW    60
++#endif
++
++/* device node related macro */
++#define CONN_PWR_DEV_NUM 1
++#define CONN_PWR_DRVIER_NAME "conn_pwr_drv"
++#define CONN_PWR_DEVICE_NAME "conn_pwr_dev"
++#define CONN_PWR_DEV_MAJOR 155
++#define CONN_PWR_DEV_IOC_MAGIC 0xc2
++#define CONN_PWR_IOCTL_SET_MAX_TEMP  _IOW(CONN_PWR_DEV_IOC_MAGIC, 0, int)
++#define CONN_PWR_IOCTL_GET_DRV_LEVEL _IOR(CONN_PWR_DEV_IOC_MAGIC, 1, int)
++#define CONN_PWR_IOCTL_GET_PLAT_LEVEL _IOR(CONN_PWR_DEV_IOC_MAGIC, 2, int)
++#define CONN_PWR_SWITCH_LEVEL_MIN_SEC 30
++#define CONN_PWR_SWITCH_LEVEL_GPS_MIN_SEC 5
++#define CONN_CUSTOMER_SET_LEVEL_SUCCESS 0
++#define CONN_CUSTOMER_SET_LEVEL_FAILED -1
++
++static struct conn_pwr_plat_info g_plat_info;
++static CONN_PWR_EVENT_CB g_event_cb_tbl[CONN_PWR_DRV_MAX];
++static int g_drv_status_tbl[CONN_PWR_DRV_MAX];
++#ifdef CONN_PWR_LOW_BATTERY_ENABLE
++static int g_low_battery_level = LOW_BATTERY_LEVEL_0;
++static int g_low_battery_level_cb = LOW_BATTERY_LEVEL_0;
++#else
++static int g_low_battery_level = 0;
++#endif
++static int g_max_temp = CONN_PWR_MAX_TEMP_HIGH;
++static int g_connsys_temp = CONN_PWR_INVALID_TEMP;
++static unsigned int g_customer_level;
++static unsigned long long g_radio_last_updated_time[CONN_PWR_DRV_MAX];
++static int g_thermal_level;
++
++/* device node related */
++static int gConnPwrMajor = CONN_PWR_DEV_MAJOR;
++static struct class *pConnPwrClass;
++static struct device *pConnPwrDev;
++static struct cdev gConnPwrdev;
++#if IS_ENABLED(CONFIG_CONN_PWR_DEBUG)
++extern ssize_t conn_pwr_dev_write(struct file *filp, const char __user *buffer, size_t count,
++					loff_t *f_pos);
++#endif
++static long conn_pwr_dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
++#if IS_ENABLED(CONFIG_COMPAT)
++static long conn_pwr_dev_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
++#endif
++const struct file_operations gConnPwrDevFops = {
++#if IS_ENABLED(CONFIG_CONN_PWR_DEBUG)
++	.write = conn_pwr_dev_write,
++#endif
++	.unlocked_ioctl = conn_pwr_dev_unlocked_ioctl,
++#if IS_ENABLED(CONFIG_COMPAT)
++	.compat_ioctl = conn_pwr_dev_compat_ioctl,
++#endif
++};
++
++void conn_pwr_get_local_time(unsigned long long *sec, unsigned long *usec)
++{
++	if (sec != NULL && usec != NULL) {
++		*sec = local_clock();
++		*usec = do_div(*sec, 1000000000)/1000;
++	} else
++		pr_info("The input parameters error when get local time\n");
++}
++
++int conn_pwr_enable(int enable)
++{
++	conn_pwr_core_enable(enable);
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_enable);
++
++int conn_pwr_send_msg(enum conn_pwr_drv_type drv, enum conn_pwr_msg_type msg, void *data)
++{
++	struct conn_pwr_update_info info;
++
++	if (drv < 0 || drv >= CONN_PWR_DRV_MAX || msg < 0 || msg > CONN_PWR_MSG_MAX) {
++		pr_info("%s, invalid parameter. drv (%d), msg(%d)", __func__, drv, msg);
++		return -1;
++	}
++
++	if (msg == CONN_PWR_MSG_TEMP_TOO_HIGH) {
++		if (data != NULL) {
++			g_connsys_temp = *((int *)data);
++			pr_info("%s drv:%d, msg: %d, temp: %d\n", __func__, drv, msg,
++				*((int *)data));
++		}
++		info.reason = CONN_PWR_ARB_TEMP_CHECK;
++		info.drv = drv;
++		conn_pwr_arbitrate(&info);
++	} else if (msg == CONN_PWR_MSG_TEMP_RECOVERY) {
++		if (data != NULL) {
++			g_connsys_temp = *((int *)data);
++			pr_info("%s drv:%d, msg: %d, temp: %d\n", __func__, drv, msg,
++				*((int *)data));
++		}
++		info.reason = CONN_PWR_ARB_TEMP_CHECK;
++		info.drv = drv;
++		conn_pwr_arbitrate(&info);
++	} else if (msg == CONN_PWR_MSG_GET_TEMP && data != NULL) {
++		struct conn_pwr_event_max_temp *d = (struct conn_pwr_event_max_temp *)data;
++
++		conn_pwr_get_thermal(d);
++		pr_info("%s drv:%d, msg: %d, max: %d, recovery: %d\n", __func__, drv, msg,
++			d->max_temp, d->recovery_temp);
++	}
++
++	if (data == NULL)
++		pr_info("%s drv:%d, msg: %d\n", __func__, drv, msg);
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_send_msg);
++
++int conn_pwr_set_max_temp(unsigned long arg)
++{
++	struct conn_pwr_update_info info;
++
++	if (g_max_temp == arg || arg > CONN_PWR_MAX_TEMP_HIGH || arg < CONN_PWR_MAX_TEMP_LOW) {
++		pr_info("%s, max temp is not updated. old(%d), new(%lu)", __func__,
++			g_max_temp, arg);
++		return 0;
++	}
++
++	pr_info("%s, max temp is adjusted to %lu from %d\n", __func__, arg, g_max_temp);
++	g_max_temp = arg;
++
++	info.reason = CONN_PWR_ARB_THERMAL;
++	conn_pwr_arbitrate(&info);
++
++	return 0;
++}
++
++int conn_pwr_set_battery_level(int level)
++{
++	struct conn_pwr_update_info info;
++
++	if (level < LOW_BATTERY_LEVEL_0 || level >= LOW_BATTERY_LEVEL_NUM) {
++		pr_info("invalid level %d\n", level);
++		return -1;
++	}
++	g_low_battery_level = level;
++	info.reason = CONN_PWR_ARB_LOW_BATTERY;
++	conn_pwr_arbitrate(&info);
++	return 0;
++}
++
++int conn_pwr_set_thermal_level(int level)
++{
++	struct conn_pwr_update_info info;
++
++	pr_info("%s level = %d\n", __func__, level);
++	if (level < CONN_PWR_THER_LV_0 || level >= CONN_PWR_THER_LV_MAX) {
++		pr_info("invalid level %d\n", level);
++		return -1;
++	}
++	g_thermal_level = level;
++	info.reason = CONN_PWR_ARB_THERMAL_LEVEL;
++	conn_pwr_arbitrate(&info);
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_set_thermal_level);
++
++static long conn_pwr_dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	int ret = 0;
++
++	pr_info("[%s] cmd (%d),arg (%ld)\n", __func__, cmd, arg);
++
++	switch (cmd) {
++	case CONN_PWR_IOCTL_SET_MAX_TEMP:
++		ret = conn_pwr_set_max_temp(arg);
++		break;
++	case CONN_PWR_IOCTL_GET_DRV_LEVEL:
++		conn_pwr_get_drv_level(arg, (enum conn_pwr_low_battery_level *)&ret);
++		break;
++	case CONN_PWR_IOCTL_GET_PLAT_LEVEL:
++		conn_pwr_get_platform_level(arg, (int *)&ret);
++		break;
++	default:
++		break;
++	}
++	return ret;
++}
++
++#if IS_ENABLED(CONFIG_COMPAT)
++static long conn_pwr_dev_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	pr_info("[%s] cmd (%d)\n", __func__, cmd);
++	return conn_pwr_dev_unlocked_ioctl(filp, cmd, arg);
++}
++#endif
++
++#ifdef CONN_PWR_LOW_BATTERY_ENABLE
++static void delay_work_func(struct work_struct *work)
++{
++
++	if (!work) {
++		pr_notice("%s work is NULL\n", __func__);
++		return;
++	}
++
++	conn_pwr_set_battery_level(g_low_battery_level_cb);
++
++	kvfree(work);
++}
++
++static void conn_pwr_delay_work(unsigned int val)
++{
++	struct work_struct *work;
++
++	work = kmalloc(sizeof(struct work_struct), GFP_ATOMIC);
++	if (!work)
++		return;
++
++	g_low_battery_level_cb = val;
++
++	INIT_WORK(work, delay_work_func);
++	schedule_work(work);
++}
++
++static void conn_pwr_low_battery_cb(enum LOW_BATTERY_LEVEL_TAG level, void *data)
++{
++	conn_pwr_delay_work(level);
++}
++#endif
++
++int conn_pwr_get_plat_level(enum conn_pwr_plat_type type, int *data)
++{
++	if (data == NULL) {
++		pr_info("%s: data is NULL.\n", __func__);
++		return -1;
++	}
++
++	if (type == CONN_PWR_PLAT_LOW_BATTERY)
++		*data = g_low_battery_level;
++	else if (type == CONN_PWR_PLAT_THERMAL)
++		*data = g_max_temp;
++	else if (type == CONN_PWR_PLAT_CUSTOMER)
++		*data = g_customer_level;
++	else if (type == CONN_PWR_PLAT_THERMAL_LEVEL)
++		*data = g_thermal_level;
++	else {
++		pr_info("type %d is out of range.\n", type);
++		return -2;
++	}
++
++	return 0;
++}
++
++int conn_pwr_set_customer_level(enum conn_pwr_drv_type type, enum conn_pwr_low_battery_level level)
++{
++	struct conn_pwr_update_info info;
++	int i;
++	int updated = 0;
++	unsigned long long sec;
++	unsigned long usec;
++	int ret = CONN_CUSTOMER_SET_LEVEL_SUCCESS;
++	unsigned int inactive_time = 0;
++
++	if (type < CONN_PRW_DRV_ALL || type >= CONN_PWR_DRV_MAX || level < CONN_PWR_THR_LV_0 ||
++		level >= CONN_PWR_THR_LV_MAX) {
++		pr_info("%s, invalid parameter, type = %d, level = %d\n", __func__, type, level);
++		return CONN_CUSTOMER_SET_LEVEL_FAILED;
++	}
++
++	conn_pwr_get_local_time(&sec, &usec);
++
++	if (type == CONN_PRW_DRV_ALL) {
++		for (i = 0; i < CONN_PWR_DRV_MAX; i++) {
++			if (i == CONN_PWR_DRV_GPS)
++				inactive_time = CONN_PWR_SWITCH_LEVEL_GPS_MIN_SEC;
++			else
++				inactive_time = CONN_PWR_SWITCH_LEVEL_MIN_SEC;
++
++			if (sec > (g_radio_last_updated_time[i] + inactive_time) ||
++				g_radio_last_updated_time[i] > sec) {
++				updated = 1;
++			} else {
++				updated = 0;
++				break;
++			}
++		}
++
++		if (updated) {
++			CONN_PWR_SET_CUSTOMER_POWER_LEVEL(g_customer_level, CONN_PWR_DRV_BT, level);
++			CONN_PWR_SET_CUSTOMER_POWER_LEVEL(g_customer_level, CONN_PWR_DRV_FM, level);
++			CONN_PWR_SET_CUSTOMER_POWER_LEVEL(g_customer_level, CONN_PWR_DRV_GPS,
++							  level);
++			CONN_PWR_SET_CUSTOMER_POWER_LEVEL(g_customer_level, CONN_PWR_DRV_WIFI,
++							  level);
++			g_radio_last_updated_time[CONN_PWR_DRV_BT] = sec;
++			g_radio_last_updated_time[CONN_PWR_DRV_FM] = sec;
++			g_radio_last_updated_time[CONN_PWR_DRV_GPS] = sec;
++			g_radio_last_updated_time[CONN_PWR_DRV_WIFI] = sec;
++		}
++	} else {
++		if (type == CONN_PWR_DRV_GPS)
++			inactive_time = CONN_PWR_SWITCH_LEVEL_GPS_MIN_SEC;
++		else
++			inactive_time = CONN_PWR_SWITCH_LEVEL_MIN_SEC;
++
++		if (sec > (g_radio_last_updated_time[type] + inactive_time) ||
++				g_radio_last_updated_time[type] > sec) {
++			g_radio_last_updated_time[type] = sec;
++			updated = 1;
++		}
++
++		if (updated)
++			CONN_PWR_SET_CUSTOMER_POWER_LEVEL(g_customer_level, type, level);
++	}
++
++	if (updated) {
++		info.reason = CONN_PWR_ARB_CUSTOMER;
++		info.drv = type;
++		conn_pwr_arbitrate(&info);
++	}
++
++	pr_info("%s, type = %d, level = %d, customer_level = %d, updated = %d\n", __func__,
++		type, level, g_customer_level, updated);
++
++	if (updated == 0) {
++		pr_info("%s, Set Level failed within %d, %llu (%llu, %llu, %llu, %llu)\n", __func__,
++			CONN_PWR_SWITCH_LEVEL_MIN_SEC, sec,
++			g_radio_last_updated_time[CONN_PWR_DRV_BT],
++			g_radio_last_updated_time[CONN_PWR_DRV_FM],
++			g_radio_last_updated_time[CONN_PWR_DRV_GPS],
++			g_radio_last_updated_time[CONN_PWR_DRV_WIFI]);
++		ret = CONN_CUSTOMER_SET_LEVEL_FAILED;
++	}
++
++	return ret;
++}
++EXPORT_SYMBOL(conn_pwr_set_customer_level);
++
++int conn_pwr_get_chip_id(void)
++{
++	return g_plat_info.chip_id;
++}
++
++int conn_pwr_get_adie_id(void)
++{
++	return g_plat_info.adie_id;
++}
++
++int conn_pwr_get_temp(int *temp, int cached)
++{
++	int ret = 0;
++
++	if ((g_connsys_temp == CONN_PWR_INVALID_TEMP || cached == 0) && g_plat_info.get_temp) {
++		ret = (*g_plat_info.get_temp)(temp);
++		if (ret == 0)
++			g_connsys_temp = *temp;
++	} else if (cached > 0 && g_connsys_temp != CONN_PWR_INVALID_TEMP) {
++		*temp = g_connsys_temp;
++	} else {
++		ret = -1;
++		pr_info("%s, get_temp is NULL/n", __func__);
++	}
++	pr_info("%s, ret = %d, temp = %d, cached = %d\n", __func__, ret, *temp, cached);
++
++	return ret;
++}
++
++int conn_pwr_notify_event(enum conn_pwr_drv_type drv, enum conn_pwr_event_type event, void *data)
++{
++	int ret;
++	struct conn_pwr_event_max_temp *d;
++
++	if (drv < 0 || drv >= CONN_PWR_DRV_MAX || event < 0 || event >= CONN_PWR_EVENT_MAX) {
++		pr_info("drv %d or event %d is out of range.\n", drv, event);
++		return -1;
++	}
++
++	if (g_event_cb_tbl[drv] == NULL) {
++		pr_info("event %d cb is not registered.\n", drv);
++		return -2;
++	}
++
++	ret = (*g_event_cb_tbl[drv])(event, data);
++	if (event == CONN_PWR_EVENT_MAX_TEMP && data != NULL) {
++		d = (struct conn_pwr_event_max_temp *)data;
++		pr_info("%s, drv = %d, max_t = %d, rcv_t = %d, ret = %d\n", __func__,
++			drv, d->max_temp, d->recovery_temp, ret);
++	} else if (event != CONN_PWR_EVENT_LEVEL) {
++		pr_info("invalid. event = %d, data = %lx\n", event,
++				(unsigned long)data);
++		return -3;
++	}
++	return ret;
++}
++
++int conn_pwr_get_drv_status(enum conn_pwr_drv_type type)
++{
++	if (type < 0 || type >= CONN_PWR_DRV_MAX) {
++		pr_info("type %d is out of range.\n", type);
++		return -1;
++	}
++
++	return g_drv_status_tbl[type];
++}
++
++static int conn_pwr_set_drv_status(enum conn_pwr_drv_type type, enum conn_pwr_drv_status status)
++{
++	struct conn_pwr_update_info info;
++
++	pr_info("%s, type = %d, status = %x\n", __func__, type, status);
++
++	if (type < 0 || type >= CONN_PWR_DRV_MAX) {
++		pr_info("type %d is out of range.\n", type);
++		return -1;
++	}
++
++	if (status != CONN_PWR_DRV_STATUS_OFF && status != CONN_PWR_DRV_STATUS_ON) {
++		pr_info("status %d is invalid.\n", status);
++		return -2;
++	}
++
++	if (g_drv_status_tbl[type] == status) {
++		pr_info("status is not changed.\n");
++		return 0;
++	}
++
++	g_drv_status_tbl[type] = status;
++	info.reason = CONN_PWR_ARB_SUBSYS_ON_OFF;
++	info.drv = type;
++	info.status = status;
++
++	conn_pwr_arbitrate(&info);
++
++	return 0;
++}
++
++int conn_pwr_drv_pre_on(enum conn_pwr_drv_type type, enum conn_pwr_low_battery_level *level)
++{
++	int ret;
++
++	ret = conn_pwr_set_drv_status(type, CONN_PWR_DRV_STATUS_ON);
++	if (ret == 0)
++		ret = conn_pwr_get_drv_level(type, level);
++	pr_info("%s, ret = %d, type = %d, level = %d\n", __func__, ret, type, *level);
++
++	return ret;
++}
++EXPORT_SYMBOL(conn_pwr_drv_pre_on);
++
++int conn_pwr_drv_post_off(enum conn_pwr_drv_type type)
++{
++	pr_info("%s type = %d", __func__, type);
++	return conn_pwr_set_drv_status(type, CONN_PWR_DRV_STATUS_OFF);
++}
++EXPORT_SYMBOL(conn_pwr_drv_post_off);
++
++int conn_pwr_register_event_cb(enum conn_pwr_drv_type type,
++				CONN_PWR_EVENT_CB cb)
++{
++	pr_info("%s, type = %d, cb = %p\n", __func__, type, cb);
++
++	if (type < 0 || type >= CONN_PWR_DRV_MAX) {
++		pr_info("type %d is out of range.\n", type);
++		return -1;
++	}
++	g_event_cb_tbl[type] = cb;
++
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_register_event_cb);
++
++static int conn_pwr_dev_init(void)
++{
++	dev_t dev_id = MKDEV(gConnPwrMajor, 0);
++	int ret = 0;
++
++	ret = register_chrdev_region(dev_id, CONN_PWR_DEV_NUM,
++						CONN_PWR_DRVIER_NAME);
++	if (ret) {
++		pr_info("fail to register chrdev.(%d)\n", ret);
++		return -1;
++	}
++
++	cdev_init(&gConnPwrdev, &gConnPwrDevFops);
++	gConnPwrdev.owner = THIS_MODULE;
++
++	ret = cdev_add(&gConnPwrdev, dev_id, CONN_PWR_DEV_NUM);
++	if (ret) {
++		pr_info("cdev_add() fails (%d)\n", ret);
++		goto err1;
++	}
++
++	pConnPwrClass = class_create(CONN_PWR_DEVICE_NAME);
++	if (IS_ERR(pConnPwrClass)) {
++		pr_info("class create fail, error code(%ld)\n",
++						PTR_ERR(pConnPwrClass));
++		goto err2;
++	}
++
++	pConnPwrDev = device_create(pConnPwrClass, NULL, dev_id,
++						NULL, CONN_PWR_DEVICE_NAME);
++	if (IS_ERR(pConnPwrDev)) {
++		pr_info("device create fail, error code(%ld)\n",
++						PTR_ERR(pConnPwrDev));
++		goto err3;
++	}
++
++	return 0;
++err3:
++
++	pr_info("[%s] err3", __func__);
++	if (pConnPwrClass) {
++		class_destroy(pConnPwrClass);
++		pConnPwrClass = NULL;
++	}
++err2:
++	pr_info("[%s] err2", __func__);
++	cdev_del(&gConnPwrdev);
++
++err1:
++	pr_info("[%s] err1", __func__);
++	unregister_chrdev_region(dev_id, CONN_PWR_DEV_NUM);
++
++	return -1;
++}
++
++static int conn_pwr_dev_deinit(void)
++{
++	dev_t dev_id = MKDEV(gConnPwrMajor, 0);
++
++	if (pConnPwrDev) {
++		device_destroy(pConnPwrClass, dev_id);
++		pConnPwrDev = NULL;
++	}
++
++	if (pConnPwrClass) {
++		class_destroy(pConnPwrClass);
++		pConnPwrClass = NULL;
++	}
++
++	cdev_del(&gConnPwrdev);
++	unregister_chrdev_region(dev_id, CONN_PWR_DEV_NUM);
++
++	return 0;
++}
++
++int conn_pwr_init(struct conn_pwr_plat_info *data)
++{
++	pr_info("%s\n", __func__);
++	if (data == NULL) {
++		pr_info("data is NULL\n");
++		return -1;
++	}
++
++	if (data->chip_id == 0 || data->get_temp == NULL) {
++		pr_info("%s, init data is invalid: chip_id = %d, get_temp = %p\n",
++			__func__, data->chip_id, data->get_temp);
++		return -2;
++	}
++
++	memcpy(&g_plat_info, data, sizeof(struct conn_pwr_plat_info));
++	memset(g_event_cb_tbl, 0, sizeof(g_event_cb_tbl));
++	memset(g_drv_status_tbl, 0, sizeof(g_drv_status_tbl));
++
++	conn_pwr_core_init();
++
++#ifdef CONN_PWR_LOW_BATTERY_ENABLE
++	register_low_battery_notify(&conn_pwr_low_battery_cb, LOW_BATTERY_PRIO_WIFI, NULL);
++#endif
++	conn_pwr_dev_init();
++
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_init);
++
++int conn_pwr_deinit(void)
++{
++	pr_info("%s", __func__);
++	conn_pwr_dev_deinit();
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_deinit);
++
++int conn_pwr_resume(void)
++{
++	conn_pwr_core_resume();
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_resume);
++
++int conn_pwr_suspend(void)
++{
++	conn_pwr_core_suspend();
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_suspend);
+--- /dev/null
++++ b/connadp/power_throttling/conn_power_throttling.h
+@@ -0,0 +1,157 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#define CONN_PWR_SET_CUSTOMER_POWER_LEVEL(value, index, lv) \
++((value) = (((lv) << ((index) * 8)) | ((value) & ~(0xFF << ((index) * 8)))))
++
++#define CONN_PWR_GET_CUSTOMER_POWER_LEVEL(value, index) ((value >> (index * 8)) & 0xFF)
++
++struct conn_pwr_plat_info {
++	int chip_id;		/* platform chip id */
++	int adie_id;		/* a die chip id */
++	int (*get_temp)(int *temp); /* callback for getting connsys temperature */
++};
++
++enum conn_pwr_drv_type {
++	CONN_PRW_DRV_ALL = -1,
++	CONN_PWR_DRV_BT = 0,
++	CONN_PWR_DRV_FM = 1,
++	CONN_PWR_DRV_GPS = 2,
++	CONN_PWR_DRV_WIFI = 3,
++	CONN_PWR_DRV_MAX
++};
++
++enum conn_pwr_drv_status {
++	CONN_PWR_DRV_STATUS_OFF = 0,
++	CONN_PWR_DRV_STATUS_ON = 1,
++	CONN_PWR_DRV_STATUS_MAX
++};
++
++enum conn_pwr_plat_type {
++	CONN_PWR_PLAT_LOW_BATTERY = 0,
++	CONN_PWR_PLAT_THERMAL = 1,
++	CONN_PWR_PLAT_CUSTOMER = 2,
++	CONN_PWR_PLAT_THERMAL_LEVEL = 3,
++	CONN_PWR_PLAT_MAX
++};
++
++enum conn_pwr_msg_type {
++	CONN_PWR_MSG_TEMP_TOO_HIGH = 0,
++	CONN_PWR_MSG_TEMP_RECOVERY = 1,
++	CONN_PWR_MSG_GET_TEMP = 2,
++	CONN_PWR_MSG_MAX
++};
++
++enum conn_pwr_low_battery_level {
++	CONN_PWR_THR_LV_0 = 0,
++	CONN_PWR_THR_LV_1 = 1,
++	CONN_PWR_THR_LV_2 = 2,
++	CONN_PWR_THR_LV_3 = 3,
++	CONN_PWR_THR_LV_4 = 4,
++	CONN_PWR_THR_LV_5 = 5,
++	CONN_PWR_THR_LV_MAX
++};
++
++enum conn_pwr_thermal_level {
++	CONN_PWR_THER_LV_0 = 0,
++	CONN_PWR_THER_LV_1 = 1,
++	CONN_PWR_THER_LV_2 = 2,
++	CONN_PWR_THER_LV_3 = 3,
++	CONN_PWR_THER_LV_4 = 4,
++	CONN_PWR_THER_LV_5 = 5,
++	CONN_PWR_THER_LV_MAX
++};
++
++enum conn_pwr_arb_reason {
++	CONN_PWR_ARB_SUBSYS_ON_OFF = 0,
++	CONN_PWR_ARB_LOW_BATTERY = 1,
++	CONN_PWR_ARB_THERMAL = 2,
++	CONN_PWR_ARB_CUSTOMER = 3,
++	CONN_PWR_ARB_TEMP_CHECK = 4,
++	CONN_PWR_ARB_THERMAL_LEVEL = 5,
++	CONN_PWR_ARB_MAX
++};
++
++struct conn_pwr_update_info {
++	enum conn_pwr_arb_reason reason;
++	enum conn_pwr_drv_type   drv;
++	enum conn_pwr_drv_status status;
++};
++
++enum conn_pwr_event_type {
++	CONN_PWR_EVENT_LEVEL = 0,
++	CONN_PWR_EVENT_MAX_TEMP = 1,
++	CONN_PWR_EVENT_MAX
++};
++
++struct conn_pwr_event_max_temp {
++	int max_temp;
++	int recovery_temp;
++};
++
++typedef int (*CONN_PWR_EVENT_CB)(enum conn_pwr_event_type type, void *data);
++
++/* called by conn_pwr_core */
++int conn_pwr_get_chip_id(void);
++int conn_pwr_get_adie_id(void);
++int conn_pwr_get_temp(int *temp, int cached);
++int conn_pwr_get_plat_level(enum conn_pwr_plat_type type, int *data);
++int conn_pwr_get_drv_status(enum conn_pwr_drv_type type);
++int conn_pwr_notify_event(enum conn_pwr_drv_type drv, enum conn_pwr_event_type event, void *data);
++
++/* called by customer */
++int conn_pwr_set_customer_level(enum conn_pwr_drv_type type, enum conn_pwr_low_battery_level level);
++
++/* called by conn_pwr_adapter */
++int conn_pwr_get_drv_level(enum conn_pwr_drv_type type, enum conn_pwr_low_battery_level *level);
++
++/* called by conn_pwr_adapter */
++int conn_pwr_get_platform_level(enum conn_pwr_plat_type type, int *level);
++
++/* called by conn_pwr_adapter */
++int conn_pwr_get_thermal(struct conn_pwr_event_max_temp *temp);
++
++/* called by conn_pwr_adapter */
++int conn_pwr_arbitrate(struct conn_pwr_update_info *info);
++
++/* called by subsys driver */
++int conn_pwr_register_event_cb(enum conn_pwr_drv_type type,
++				CONN_PWR_EVENT_CB cb);
++
++/* called by subsys driver */
++int conn_pwr_send_msg(enum conn_pwr_drv_type drv, enum conn_pwr_msg_type msg, void *data);
++
++/* called by adapter */
++int conn_pwr_core_init(void);
++int conn_pwr_core_resume(void);
++int conn_pwr_core_suspend(void);
++
++/* called by adapter */
++int conn_pwr_core_enable(int enable);
++
++/* called by WMT/conninfra */
++int conn_pwr_init(struct conn_pwr_plat_info *data);
++int conn_pwr_deinit(void);
++int conn_pwr_resume(void);
++int conn_pwr_suspend(void);
++
++/* called by subsys before function on */
++int conn_pwr_drv_pre_on(enum conn_pwr_drv_type type, enum conn_pwr_low_battery_level *level);
++
++/* called by subsys after function off */
++int conn_pwr_drv_post_off(enum conn_pwr_drv_type type);
++
++/* called by subsys to report min. level required */
++int conn_pwr_report_level_required(enum conn_pwr_drv_type type,
++					enum conn_pwr_low_battery_level level);
++
++/* called by enable/disable */
++int conn_pwr_enable(int enable);
++
++/* called by UT */
++int conn_pwr_set_max_temp(unsigned long arg);
++int conn_pwr_set_battery_level(int level);
++int conn_pwr_set_thermal_level(int level);
++
+--- /dev/null
++++ b/connadp/power_throttling/core.c
+@@ -0,0 +1,350 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (c) 2019 MediaTek Inc.
++ */
++
++#include <linux/types.h>
++#include <linux/string.h>
++#include <linux/printk.h>
++#include <linux/spinlock.h>
++#include "conn_power_throttling.h"
++#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
++#include <mtk_low_battery_throttling.h>
++#endif
++
++static unsigned int g_enable = 1;
++static unsigned int g_radio_pwr_level[CONN_PWR_DRV_MAX];
++static unsigned int g_platform_pwr_level[CONN_PWR_PLAT_MAX];
++static struct conn_pwr_event_max_temp g_thermal_info;
++static unsigned int g_last_temp;
++spinlock_t pwr_core_lock;
++
++#define CONN_PWR_THERMAL_RECOVERY_INTERVAL 10
++#define CONN_PWR_THERMAL_HIGHER_INTERVAL 10
++#define CONN_PWR_THERMAL_HIGHEST_INTERVAL 20
++#define CONN_PWR_CONNSYS_MAX_THERMAL 100
++
++int conn_pwr_core_init(void)
++{
++	pr_info("%s\n", __func__);
++
++	memset(g_radio_pwr_level, CONN_PWR_THR_LV_0, sizeof(g_radio_pwr_level));
++	memset(g_platform_pwr_level, CONN_PWR_THR_LV_0, sizeof(g_platform_pwr_level));
++	g_thermal_info.max_temp = CONN_PWR_CONNSYS_MAX_THERMAL;
++	g_thermal_info.recovery_temp =
++		CONN_PWR_CONNSYS_MAX_THERMAL - CONN_PWR_THERMAL_RECOVERY_INTERVAL;
++
++	spin_lock_init(&pwr_core_lock);
++
++	return 0;
++}
++
++int conn_pwr_core_enable(int enable)
++{
++	int i, default_lv = 0;
++
++	if (enable) {
++		g_enable = 1;
++	} else {
++		for (i = 0; i < CONN_PWR_DRV_MAX; i++) {
++			if (conn_pwr_get_drv_status(i) == CONN_PWR_DRV_STATUS_ON &&
++				g_radio_pwr_level[i] != default_lv) {
++				conn_pwr_notify_event(i, CONN_PWR_EVENT_LEVEL, &default_lv);
++			}
++			g_radio_pwr_level[i] = default_lv;
++		}
++		g_enable = 0;
++	}
++
++	pr_info("%s\n enable = %d", __func__, enable);
++
++	return 0;
++}
++
++int conn_pwr_core_resume(void)
++{
++	pr_info("%s low_battery=%d, thermal=%d, customer=0x%08x\n", __func__,
++			g_platform_pwr_level[CONN_PWR_PLAT_LOW_BATTERY],
++			g_platform_pwr_level[CONN_PWR_PLAT_THERMAL],
++			g_platform_pwr_level[CONN_PWR_PLAT_CUSTOMER]);
++	pr_info("%s bt=%d, FM=%d, GPS=%d, Wi-Fi=%d\n", __func__, g_radio_pwr_level[0],
++			g_radio_pwr_level[1], g_radio_pwr_level[2], g_radio_pwr_level[3]);
++
++	return 0;
++}
++
++int conn_pwr_core_suspend(void)
++{
++	return 0;
++}
++
++int conn_pwr_get_low_battery_level(struct conn_pwr_update_info *info)
++{
++	int ret = CONN_PWR_THR_LV_0;
++	int low_battery_power_level = 0;
++
++	if (conn_pwr_get_plat_level(CONN_PWR_PLAT_LOW_BATTERY, &low_battery_power_level) != 0) {
++		pr_info("%s conn_pwr cant get battery level\n", __func__);
++		return ret;
++	}
++
++#if IS_ENABLED(CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING)
++	if (conn_pwr_get_drv_status(CONN_PWR_DRV_WIFI) == CONN_PWR_DRV_STATUS_ON ||
++		(info->reason == CONN_PWR_ARB_SUBSYS_ON_OFF &&
++		 info->drv == CONN_PWR_DRV_WIFI && info->status == CONN_PWR_DRV_STATUS_ON)) {
++		switch (low_battery_power_level) {
++		case LOW_BATTERY_LEVEL_0:
++		case LOW_BATTERY_LEVEL_1:
++		case LOW_BATTERY_LEVEL_2:
++			break;
++		case LOW_BATTERY_LEVEL_3:
++			ret = CONN_PWR_THR_LV_1;
++			break;
++		default:
++			ret = CONN_PWR_THR_LV_1;
++			break;
++		}
++	}
++#endif
++
++	return ret;
++}
++
++int conn_pwr_get_thermal_level(struct conn_pwr_update_info *info, int current_temp)
++{
++	int ret = CONN_PWR_THR_LV_0;
++	int thermal_max_level = 0;
++	int thermal_level = 0;
++
++	if (conn_pwr_get_plat_level(CONN_PWR_PLAT_THERMAL, &thermal_max_level) != 0) {
++		pr_info("%s conn_pwr cant get max temp\n", __func__);
++		return ret;
++	}
++
++	if (conn_pwr_get_plat_level(CONN_PWR_PLAT_THERMAL_LEVEL, &thermal_level) != 0) {
++		pr_info("%s conn_pwr cant get thermal level\n", __func__);
++		return ret;
++	}
++
++	/* if host thermal set level directly, we will ignore max_temp and recovery_temp */
++	if (info->reason == CONN_PWR_ARB_THERMAL_LEVEL) {
++		pr_info("%s host thermal set level, level = %d\n", __func__, thermal_level);
++		return thermal_level;
++	}
++
++	g_thermal_info.max_temp = thermal_max_level;
++	g_thermal_info.recovery_temp = thermal_max_level - CONN_PWR_THERMAL_RECOVERY_INTERVAL;
++
++	if (current_temp > thermal_max_level) {
++		pr_info("%s update param = %d, %d, %d\n", __func__,
++				current_temp, thermal_max_level, g_last_temp);
++		if (current_temp < (thermal_max_level + CONN_PWR_THERMAL_HIGHER_INTERVAL) ||
++			g_radio_pwr_level[CONN_PWR_DRV_WIFI] < CONN_PWR_THR_LV_2 ||
++			(g_radio_pwr_level[CONN_PWR_DRV_WIFI] < CONN_PWR_THR_LV_4 &&
++			 current_temp <= g_last_temp)) {
++			ret = CONN_PWR_THR_LV_2;
++		} else if (current_temp < (thermal_max_level + CONN_PWR_THERMAL_HIGHEST_INTERVAL) ||
++			g_radio_pwr_level[CONN_PWR_DRV_WIFI] < CONN_PWR_THR_LV_4 ||
++			(g_radio_pwr_level[CONN_PWR_DRV_WIFI] < CONN_PWR_THR_LV_5 &&
++			 current_temp <= g_last_temp)) {
++			ret = CONN_PWR_THR_LV_4;
++		} else {
++			ret = CONN_PWR_THR_LV_5;
++		}
++		g_last_temp = current_temp;
++	} else if (current_temp < (thermal_max_level - CONN_PWR_THERMAL_RECOVERY_INTERVAL)) {
++		pr_info("%s recovery param = %d, %d, %d\n", __func__,
++				current_temp, thermal_max_level, g_last_temp);
++		ret = CONN_PWR_THR_LV_0;
++		g_last_temp = current_temp;
++	} else {
++		ret = g_radio_pwr_level[CONN_PWR_DRV_WIFI];
++	}
++
++	return ret;
++}
++
++int conn_pwr_set_level(struct conn_pwr_update_info *info, int radio_power_level[], int current_temp)
++{
++	int customer_level = 0;
++	int radio_value = 0;
++	int i;
++
++	switch (info->reason) {
++	case CONN_PWR_ARB_SUBSYS_ON_OFF:
++		if (info->drv == CONN_PWR_DRV_WIFI) {
++			g_platform_pwr_level[CONN_PWR_PLAT_LOW_BATTERY] =
++				conn_pwr_get_low_battery_level(info);
++		}
++		break;
++	case CONN_PWR_ARB_LOW_BATTERY:
++		g_platform_pwr_level[CONN_PWR_PLAT_LOW_BATTERY] =
++			conn_pwr_get_low_battery_level(info);
++		break;
++	case CONN_PWR_ARB_THERMAL:
++	case CONN_PWR_ARB_TEMP_CHECK:
++	case CONN_PWR_ARB_THERMAL_LEVEL:
++		g_platform_pwr_level[CONN_PWR_PLAT_THERMAL] =
++			conn_pwr_get_thermal_level(info, current_temp);
++		break;
++	default:
++		break;
++	}
++
++	if (conn_pwr_get_plat_level(CONN_PWR_PLAT_CUSTOMER, &customer_level) != 0)
++		customer_level = 0;
++
++	g_platform_pwr_level[CONN_PWR_PLAT_CUSTOMER] = customer_level;
++
++	for (i = 0; i < CONN_PWR_DRV_MAX; i++) {
++		radio_power_level[i] = g_platform_pwr_level[CONN_PWR_PLAT_LOW_BATTERY];
++		if (i == CONN_PWR_DRV_WIFI &&
++			(radio_power_level[i] < g_platform_pwr_level[CONN_PWR_PLAT_THERMAL]))
++			radio_power_level[i] = g_platform_pwr_level[CONN_PWR_PLAT_THERMAL];
++
++		radio_value =
++			CONN_PWR_GET_CUSTOMER_POWER_LEVEL(
++				g_platform_pwr_level[CONN_PWR_PLAT_CUSTOMER], i);
++		if (radio_power_level[i] < radio_value && radio_value < CONN_PWR_THR_LV_MAX)
++			radio_power_level[i] = radio_value;
++	}
++
++	return 0;
++}
++
++int conn_pwr_get_drv_level(enum conn_pwr_drv_type type, enum conn_pwr_low_battery_level *level)
++{
++	if (level != NULL && type < CONN_PWR_DRV_MAX && type >= 0) {
++		*level = g_radio_pwr_level[type];
++		return 0;
++	} else {
++		return -1;
++	}
++}
++EXPORT_SYMBOL(conn_pwr_get_drv_level);
++
++int conn_pwr_get_platform_level(enum conn_pwr_plat_type type, int *level)
++{
++	if (level != NULL && type < CONN_PWR_PLAT_MAX && type >= 0) {
++		*level = g_platform_pwr_level[type];
++		return 0;
++	} else {
++		return -1;
++	}
++}
++EXPORT_SYMBOL(conn_pwr_get_platform_level);
++
++int conn_pwr_get_thermal(struct conn_pwr_event_max_temp *temp)
++{
++	if (temp == NULL)
++		return -1;
++
++	temp->max_temp = g_thermal_info.max_temp;
++	temp->recovery_temp = g_thermal_info.recovery_temp;
++
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_get_thermal);
++
++static int conn_pwr_is_adie_support(void)
++{
++	int adie_id;
++
++	adie_id = conn_pwr_get_adie_id();
++	if (adie_id == 0x6637 || adie_id == 0x6686)
++		return 1;
++
++	pr_info("%s no support 0x%x", __func__, adie_id);
++	return 0;
++}
++
++int conn_pwr_arbitrate(struct conn_pwr_update_info *info)
++{
++	int radio_power_level[CONN_PWR_DRV_MAX] = {CONN_PWR_THR_LV_0};
++	int i;
++	int current_temp = 0;
++	unsigned long flag;
++
++	if (!g_enable) {
++		pr_info("%s disable\n", __func__);
++		return 0;
++	}
++
++	if (info == NULL)
++		return -1;
++
++	if (conn_pwr_is_adie_support() == 0)
++		return 0;
++
++	if (info->reason == CONN_PWR_ARB_SUBSYS_ON_OFF) {
++		if (info->drv == CONN_PWR_DRV_WIFI) {
++			int battery_lv = 0;
++
++			if (conn_pwr_get_plat_level(CONN_PWR_PLAT_LOW_BATTERY, &battery_lv) != 0) {
++				pr_info("%s conn_pwr cant get battery level\n", __func__);
++				battery_lv = 0;
++			}
++			if (battery_lv == 0) {
++				pr_info("%s reason=%d, low battery level is 0\n", __func__,
++						info->reason);
++				return 0;
++			}
++		} else {
++			pr_info("%s reason=%d, no need updated\n", __func__, info->reason);
++			return 0;
++		}
++	}
++
++	if (info->reason == CONN_PWR_ARB_THERMAL)
++		conn_pwr_get_temp(&current_temp, 0);
++	else if (info->reason == CONN_PWR_ARB_TEMP_CHECK)
++		conn_pwr_get_temp(&current_temp, 1);
++
++	spin_lock_irqsave(&pwr_core_lock, flag);
++	conn_pwr_set_level(info, radio_power_level, current_temp);
++
++	if (info->reason == CONN_PWR_ARB_SUBSYS_ON_OFF) {
++		for (i = 0; i < CONN_PWR_DRV_MAX; i++) {
++			if (info->drv != i &&
++				conn_pwr_get_drv_status(i) == CONN_PWR_DRV_STATUS_ON &&
++				g_radio_pwr_level[i] != radio_power_level[i])
++				conn_pwr_notify_event(i, CONN_PWR_EVENT_LEVEL,
++					&radio_power_level[i]);
++
++			g_radio_pwr_level[i] = radio_power_level[i];
++		}
++	} else {
++		for (i = 0; i < CONN_PWR_DRV_MAX; i++) {
++			if (conn_pwr_get_drv_status(i) == CONN_PWR_DRV_STATUS_ON &&
++				g_radio_pwr_level[i] != radio_power_level[i])
++				conn_pwr_notify_event(i, CONN_PWR_EVENT_LEVEL,
++					&radio_power_level[i]);
++
++			g_radio_pwr_level[i] = radio_power_level[i];
++		}
++
++		if ((info->reason == CONN_PWR_ARB_THERMAL ||
++			info->reason == CONN_PWR_ARB_TEMP_CHECK) &&
++			conn_pwr_get_drv_status(CONN_PWR_DRV_WIFI) == CONN_PWR_DRV_STATUS_ON)
++			conn_pwr_notify_event(CONN_PWR_DRV_WIFI,
++				CONN_PWR_EVENT_MAX_TEMP, &g_thermal_info);
++	}
++
++	pr_info("%s reason=%d, bt=%d, FM=%d, GPS=%d, Wi-Fi=%d, low_battery=%d, thermal=%d, customer=0x%08x\n", __func__,
++			info->reason, g_radio_pwr_level[0],
++		g_radio_pwr_level[1], g_radio_pwr_level[2], g_radio_pwr_level[3],
++		g_platform_pwr_level[CONN_PWR_PLAT_LOW_BATTERY],
++		g_platform_pwr_level[CONN_PWR_PLAT_THERMAL],
++		g_platform_pwr_level[CONN_PWR_PLAT_CUSTOMER]);
++
++	spin_unlock_irqrestore(&pwr_core_lock, flag);
++
++	return 0;
++}
++
++int conn_pwr_report_level_required(enum conn_pwr_drv_type type,
++					enum conn_pwr_low_battery_level level)
++{
++	return 0;
++}
++EXPORT_SYMBOL(conn_pwr_report_level_required);
+--- a/wlan/core/gen4m/Kbuild
++++ b/wlan/core/gen4m/Kbuild
+@@ -4,10 +4,24 @@
+ $(info MODULE_NAME $(MODULE_NAME))
+ $(info Segment: $(SEGMENT))
+ 
+-KO_CODE_PATH := $(if $(filter /%,$(src)),,$(srctree)/)$(src)
++KO_CODE_PATH := $(abspath $(src))
+ ifeq ($(SEGMENT), SP)
+     # build ko by connac version
+     include $(KO_CODE_PATH)/Kbuild.$(subst wlan_drv_gen4m_,,$(MODULE_NAME))
+ else
+     include $(KO_CODE_PATH)/Kbuild.main
+ endif
++# Mainline port: point at the local connectivity root (adapter + compat shims).
++CONNECTIVITY_ROOT := $(abspath $(KO_CODE_PATH)/../../..)
++ccflags-y += -I$(CONNECTIVITY_ROOT)/connadp/common
++ccflags-y += -I$(CONNECTIVITY_ROOT)/connadp/power_throttling
++ccflags-y += -I$(CONNECTIVITY_ROOT)/compat/include
++ccflags-y += -include $(CONNECTIVITY_ROOT)/compat/conninfra_compat.h
++ccflags-y += -include $(CONNECTIVITY_ROOT)/compat/include/wlan_crypto_compat.h
++ccflags-y += -Wno-missing-prototypes -Wno-missing-declarations
++ccflags-y += -Wno-unused-function -Wno-unused-variable
++# Vendor driver: do not fail the build on warnings.
++ccflags-y += -Wno-error
++ccflags-y += -DCFG_SUPPORT_WONDERTAP=0
++$(MODULE_NAME)-objs += pd2502.o
++$(MODULE_NAME)-objs := $(filter-out %/plat_priv.o,$($(MODULE_NAME)-objs))
+--- a/wlan/core/gen4m/Kbuild.6993_6653
++++ b/wlan/core/gen4m/Kbuild.6993_6653
+@@ -1,5 +1,5 @@
+ # Sources path
+-KO_CODE_PATH := $(if $(filter /%,$(src)),,$(srctree)/)$(src)
++KO_CODE_PATH := $(abspath $(src))
+ 
+ # KO specfied attributes
+ WLAN_CHIP_ID := 6653
+@@ -12,4 +12,6 @@
+ 
+ MODULE_NAME := wlan_drv_gen4m_6993_6653
+ CONFIG_WLAN_PLATFORM := mt6993
+-include $(KO_CODE_PATH)/Kbuild.main
+\ No newline at end of file
++include $(KO_CODE_PATH)/Kbuild.main
++# Mirror the PD2502 Android patch sequence on the single-radio host.
++CFLAGS_chips/common/fw_dl.o += -DCFG_ROM_PATCH_NO_SEM_CTRL=1
+--- a/wlan/core/gen4m/Kbuild.main
++++ b/wlan/core/gen4m/Kbuild.main
+@@ -5,7 +5,7 @@
+     LINUXINCLUDE := $(DEVCIE_MODULES_INCLUDE) $(LINUXINCLUDE)
+     TOP := $(srctree)/..
+ endif
+-KO_PATH := $(if $(filter /%,$(src)),,$(srctree)/)$(src)
++KO_PATH := $(abspath $(src))
+ 
+ ccflags-y :=
+ CFG_DIR ?= $(KO_CODE_PATH)/configs
+@@ -96,7 +96,7 @@
+     KBUILD_MODPOST_FAIL_ON_WARNINGS=y
+ endif
+ 
+-DRIVER_BUILD_DATE=$(shell date +%Y%m%d%H%M%S)
++DRIVER_BUILD_DATE := $(shell date -u -r $(KO_CODE_PATH)/Kbuild.main +%Y%m%d%H%M%S)
+ ccflags-y += -DDRIVER_BUILD_DATE='"$(DRIVER_BUILD_DATE)"'
+ # ---------------------------------------------------
+ # Compile Options
+@@ -191,11 +191,11 @@
+ 
+ #ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+ #CONNECTIVITY.WIFI.HARDWARE.POWER, 2022/06/30, add for mtk connectivity power monitor
+-ccflags-y += -DOPLUS_FEATURE_CONN_POWER_MONITOR
++
+ #endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+ 
+ #ifdef OPLUS_FEATURE_WIFI_SWITCH
+-ccflags-y += -DOPLUS_FEATURE_WIFI_SWITCH
++
+ #endif /* OPLUS_FEATURE_WIFI_SWITCH */
+ 
+ # -----------------------------------------------------------------------------
+@@ -4484,7 +4484,7 @@
+ 
+ #ifdef OPLUS_FEATURE_WIFI_HARDWARE_POWER
+ #CONNECTIVITY.WIFI.HARDWARE.POWER.26106 2023/06/01 , add for wake up package parse
+-OPLUS_WIFI_POWER += oplus_wifi_power/oplus_parse_package.o
++
+ #endif /* OPLUS_FEATURE_WIFI_HARDWARE_POWER */
+ 
+ # ---------------------------------------------------
+@@ -4536,12 +4536,12 @@
+ 
+ #ifdef OPLUS_FEATURE_WIFI_HARDWARE_POWER
+ #CONNECTIVITY.WIFI.HARDWARE.POWER.26106 2023/06/01 , add for wake up package parse
+-$(MODULE_NAME)-objs  += $(OPLUS_WIFI_POWER)
++
+ ccflags-y += -I$(KO_CODE_PATH)/oplus_wifi_power
+ #endif /* OPLUS_FEATURE_WIFI_HARDWARE_POWER */
+ 
+ #ifdef OPLUS_FEATURE_WIFI_PWR_LMT
+-ccflags-y += -DOPLUS_FEATURE_WIFI_PWR_LMT
++
+ #endif /* OPLUS_FEATURE_WIFI_PWR_LMT */
+ 
+ ifneq ($(findstring UT_TEST_MODE,$(MTK_COMBO_CHIP)),)
+--- a/wlan/core/gen4m/chips/common/fw_dl.c
++++ b/wlan/core/gen4m/chips/common/fw_dl.c
+@@ -615,7 +615,8 @@
+ 	uint8_t *pucStartPtr,
+ 	uint32_t u4Len)
+ {
+-	emi_mem_write(prAdapter->chip_info, u4DestAddr, pucStartPtr, u4Len);
++	if (emi_mem_write(prAdapter->chip_info, u4DestAddr, pucStartPtr, u4Len))
++		return WLAN_STATUS_FAILURE;
+ 	return WLAN_STATUS_SUCCESS;
+ }
+ 
+@@ -1153,6 +1154,13 @@
+ 	u_int8_t fgSkipCheckSeq = FALSE;
+ 	uint32_t u4Status;
+ 
++	bool release_infra;
++	extern bool pd2502_wake_for_patch(struct ADAPTER *, bool);
++	extern void pd2502_finish_trace(struct ADAPTER *, bool);
++	extern int pd2502_wait_download(void __iomem *);
++	extern int pd2502_check_patch(void __iomem *);
++	if (pd2502_check_patch(prAdapter->chip_info->CSRBaseAddress))
++		return WLAN_STATUS_FAILURE;
+ 	rCmd.ucCheckCrc = 0;
+ #if CFG_SUPPORT_WIFI_DL_BT_PATCH || CFG_SUPPORT_WIFI_DL_ZB_PATCH
+ 	rCmd.ucType = ucPatchType;
+@@ -1165,10 +1173,18 @@
+ 		fgSkipCheckSeq = TRUE;
+ #endif
+ 
++	if (pd2502_wait_download(prAdapter->chip_info->CSRBaseAddress))
++		return WLAN_STATUS_FAILURE;
++	release_infra = pd2502_wake_for_patch(prAdapter, true);
++	pd2502_finish_trace(prAdapter, true);
+ 	u4Status = wlanSendInitSetQueryCmd(prAdapter,
+ 		INIT_CMD_ID_PATCH_FINISH, &rCmd, sizeof(rCmd),
+ 		TRUE, fgSkipCheckSeq,
+ 		INIT_EVENT_ID_CMD_RESULT, &rEvent, sizeof(rEvent));
++	pd2502_finish_trace(prAdapter, false);
++	pd2502_check_patch(prAdapter->chip_info->CSRBaseAddress);
++	if (release_infra)
++		pd2502_wake_for_patch(prAdapter, false);
+ 	if (u4Status != WLAN_STATUS_SUCCESS)
+ 		goto exit;
+ 
+--- a/wlan/core/gen4m/chips/mt6653/connfem_mt6653.c
++++ b/wlan/core/gen4m/chips/mt6653/connfem_mt6653.c
+@@ -40,18 +40,19 @@
+ /*******************************************************************************
+  *			   P R I V A T E   D A T A
+  ******************************************************************************/
++/* vivo PD2502 (X300 Pro), stock dtbo entry "vc536421_qm45655_ps" */
+ static struct connfem_epaelna_flag_pair cfm_data_flags_cm_sku1[] = {
+-	{"fe-ant-cnt",		0x96},
++	{"fe-ant-cnt",		0x85},
+ 	{"fe-conn-dpdt-sp3t",	0x80},
+-	{"fe-conn-spdt",	0x98},
+-	{"fe-bt-wf-usage",	0x98},
++	{"fe-conn-spdt",	0x80},
++	{"fe-bt-wf-usage",	0x80},
+ 	{"fe-conn-spdt-2",	0x80},
+ 	{"",			0x00}
+ };
+ 
+ static struct connfem_epaelna_flag_pair cfm_data_flags_bt_sku1[] = {
+ 	{"efem-mode",	0x03},
+-	{"rx-mode",	0x34},
++	{"rx-mode",	0x20},
+ 	{"",		0x00}
+ };
+ 
+@@ -60,29 +61,30 @@
+ 	.fem = {
+ 		{
+ 			.info = {
+-				.vid = 0x03,
+-				.pid = 0x05,
++				.vid = 0x05,
++				.pid = 0x03,
+ 				.flag = 0x00000000,
+-				.name = "qm42655"
++				.name = "vc536421"
+ 			},
+ 			.ctrl_pin = {
+ 				.count = 4,
+ 				.id = {0x03, 0x02, 0x04, 0x0e}
+ 			},
+ 			.tt = {
+-				.logic_count = 15,
++				.logic_count = 16,
+ 				.logic = {
+ 					{0x00, 0x08},
+ 					{0x10, 0x00},
+ 					{0x11, 0x0a},
+ 					{0x12, 0x02},
+-					{0x20, 0x07},
+-					{0x21, 0x09},
+-					{0x22, 0x05},
+-					{0x23, 0x0b},
+-					{0x24, 0x03},
+-					{0x25, 0x0d},
+-					{0x26, 0x01},
++					{0x20, 0x0f},
++					{0x21, 0x07},
++					{0x22, 0x09},
++					{0x23, 0x05},
++					{0x24, 0x0b},
++					{0x25, 0x03},
++					{0x26, 0x0d},
++					{0x27, 0x01},
+ 					{0x9f, 0x0c},
+ 					{0x90, 0x04},
+ 					{0x91, 0x0e},
+@@ -100,11 +102,11 @@
+ 					{
+ 						.id = 0x01,
+ 						.op_count = 2,
+-						.op = {0x10, 0x11}
++						.op = {0x10, 0x12}
+ 					},
+ 					{
+ 						.id = 0x02,
+-						.op_count = 7,
++						.op_count = 8,
+ 						.op = {
+ 							0x20,
+ 							0x21,
+@@ -112,7 +114,8 @@
+ 							0x23,
+ 							0x24,
+ 							0x25,
+-							0x26
++							0x26,
++							0x27
+ 						}
+ 					}
+ 				}
+@@ -156,8 +159,8 @@
+ 					},
+ 					{
+ 						.id = 0x01,
+-						.op_count = 2,
+-						.op = {0x10, 0x11}
++						.op_count = 3,
++						.op = {0x10, 0x11, 0x12}
+ 					},
+ 					{
+ 						.id = 0x02,
+@@ -177,7 +180,7 @@
+ 	},
+ 
+ 	.layout_flag = 0x00000000,
+-	.layout_count = 5,
++	.layout_count = 4,
+ 	.layout = {
+ 		{
+ 			.fem_idx = 0,
+@@ -222,26 +225,11 @@
+ 				{16, 0x0c, 0},
+ 				{17, 0x01, 0}
+ 			}
+-		},
+-		{
+-			.fem_idx = 1,
+-			.bandpath = {0x00, 0x12, 0x60},
+-			.pin_count = 4,
+-			.pinmap = {
+-				{0, 0x0a, 0},
+-				{1, 0x0b, 0},
+-				{2, 0x0c, 0},
+-				{3, 0x01, 0}
+-			}
+ 		}
+ 	},
+ 
+ 	.spdt = {
+-		.pin_count = 2,
+-		.pinmap = {
+-			{12, 0x07, 0},
+-			{13, 0x09, 0}
+-		}
++		.pin_count = 0
+ 	}
+ };
+ 
+--- a/wlan/core/gen4m/chips/mt6653/mt6653.c
++++ b/wlan/core/gen4m/chips/mt6653/mt6653.c
+@@ -749,10 +749,10 @@
+ 	.tx_altx_data_idx = 5,
+ 	.rx_data_ring_num = 3,
+ 	.rx_evt_ring_num = 2,
+-	.rx_data_ring_size = 3072,
++	.rx_data_ring_size = 128,
+ #endif /* CFG_ENABLE_MAWD_MD_RING */
+ 	.rx_evt_ring_size = 128,
+-	.rx_data_ring_prealloc_size = 1024,
++	.rx_data_ring_prealloc_size = 128,
+ 	.fw_own_clear_addr = CONN_HOST_CSR_TOP_WF_BAND0_IRQ_STAT_ADDR,
+ 	.fw_own_clear_bit = CONN_HOST_CSR_TOP_WF_BAND0_IRQ_STAT_WF_B0_HOST_LPCR_FW_OWN_CLR_STAT_MASK,
+ #if (CFG_MTK_WIFI_DRV_OWN_INT_MODE == 1)
+@@ -769,7 +769,7 @@
+ #if (CFG_MTK_ANDROID_WMT == 1)
+ 	.u4DmaMask = 36,
+ #else /* !CFG_MTK_ANDROID_WMT */
+-	.u4DmaMask = 34,
++	.u4DmaMask = 32,
+ #endif /* !CFG_MTK_ANDROID_WMT */
+ 	.wfmda_host_tx_group = mt6653_wfmda_host_tx_group,
+ 	.wfmda_host_tx_group_len = ARRAY_SIZE(mt6653_wfmda_host_tx_group),
+@@ -992,7 +992,9 @@
+ 	.show_wfdma_wrapper_info = mt6653_show_wfdma_wrapper_info,
+ 	.dumpwfsyscpupcr = mt6653_dumpWfsyscpupcr,
+ 	.dumpBusStatus = mt6653_DumpBusStatus,
++#if CFG_SUPPORT_PCIE_ASPM
+ 	.dumpPcieStatus = mt6653DumpPcieDateFlowStatus,
++#endif
+ #if (CFG_MTK_WIFI_CONNV3_SUPPORT == 1)
+ 	.dumpPcieCr = mt6653_dumpPcieReg,
+ 	.checkDumpViaBt = mt6653_CheckDumpViaBt,
+@@ -1529,7 +1531,7 @@
+ #endif
+ 	ret = kalSnprintf(*(apucName + (*pucNameIdx)),
+ 			CFG_FW_NAME_MAX_LEN,
+-			"WIFI_RAM_CODE_MT%x_%s%s_%u.bin",
++			"mediatek/mt6653/WIFI_RAM_CODE_MT%x_%s%s_%u.bin",
+ 			MT6653_CHIP_ID,
+ 			aucTestmode,
+ 			aucFlavor,
+@@ -1607,7 +1609,7 @@
+ #endif
+ 	ret = kalSnprintf(apucName[(*pucNameIdx)],
+ 			CFG_FW_NAME_MAX_LEN,
+-			"WIFI_MT%x_PATCH_MCU_%s%s_%u_hdr.bin",
++			"mediatek/mt6653/WIFI_MT%x_PATCH_MCU_%s%s_%u_hdr.bin",
+ 			MT6653_CHIP_ID,
+ 			aucTestmode,
+ 			aucFlavor,
+@@ -1642,7 +1644,7 @@
+ 	/* Type 1. WIFI_MT6653_PHY_RAM_CODE_1_1_hdr.bin */
+ 	ret = kalSnprintf(apucName[(*pucNameIdx)],
+ 			  CFG_FW_NAME_MAX_LEN,
+-			  "WIFI_MT%x_PHY_RAM_CODE_%s_%u.bin",
++			  "mediatek/mt6653/WIFI_MT%x_PHY_RAM_CODE_%s_%u.bin",
+ 			  MT6653_CHIP_ID,
+ 			  aucFlavor,
+ 			  MT6653_ROM_VERSION);
+@@ -1667,7 +1669,7 @@
+ 	/* ex: WIFI_RAM_CODE_MT6653_2_1_idxlog.bin */
+ 	ret = kalSnprintf(apucName[0],
+ 			  CFG_FW_NAME_MAX_LEN,
+-			  "WIFI_RAM_CODE_MT%x_%s_%u_idxlog.bin",
++			  "mediatek/mt6653/WIFI_RAM_CODE_MT%x_%s_%u_idxlog.bin",
+ 			  MT6653_CHIP_ID,
+ 			  aucFlavor,
+ 			  MT6653_ROM_VERSION);
+@@ -2791,8 +2793,10 @@
+ 	prBusInfo = prChipInfo->bus_info;
+ 	prMsiInfo = &prBusInfo->pcie_msi_info;
+ 
+-	if (!prMsiInfo->fgMsiEnabled)
++	if (!prMsiInfo->fgMsiEnabled) {
++		HAL_MCR_WR(prAdapter, WF_WFDMA_EXT_WRAP_CSR_WFDMA_HOST_CONFIG_ADDR, 0);
+ 		return;
++	}
+ 
+ 	/* MSI only need to read int status once */
+ 	prAdapter->rWifiVar.u4HifIstLoopCount = 1;
+@@ -3057,6 +3061,11 @@
+ 	HAL_MCR_WR(prAdapter, u4Addr, u4Val);
+ }
+ 
++/* Vivo enables extended descriptor fields even with all addresses < 4 GiB.
++ * The PCI device keeps its existing 32-bit mask and restricted DMA pool. */
++static bool vivo_wfdma;
++module_param(vivo_wfdma, bool, 0400);
++
+ static void mt6653WfdmaControl(struct ADAPTER *prAdapter, u_int8_t fgEn)
+ {
+ 	struct GL_HIF_INFO *prHifInfo = &prAdapter->prGlueInfo->rHifInfo;
+@@ -3068,6 +3077,8 @@
+ 	u4Addr = WF_WFDMA_HOST_DMA0_WPDMA_GLO_CFG_ADDR;
+ 	/* default settings */
+ 	prGloCfg->word = 0x5030b850;
++	if (!vivo_wfdma)
++		prGloCfg->word |= WF_WFDMA_HOST_DMA0_WPDMA_GLO_CFG_FW_DWLD_Bypass_dmashdl_MASK;
+ 
+ 	if (fgEn) {
+ 		prGloCfg->word |=
+@@ -3075,11 +3086,14 @@
+ 			WF_WFDMA_HOST_DMA0_WPDMA_GLO_CFG_RX_DMA_EN_MASK;
+ 	}
+ 
+-	if (prBusInfo->u4DmaMask > 32) {
++	if (vivo_wfdma || prBusInfo->u4DmaMask > 32) {
+ 		prGloCfg->word |=
+ 			WF_WFDMA_HOST_DMA0_WPDMA_GLO_CFG_PDMA_ADDR_EXT_EN_MASK;
+ 	}
+ 
++	if (vivo_wfdma)
++		pr_info("gen4m: Vivo WFDMA config=%08x DMA mask=%u\n",
++			prGloCfg->word, prBusInfo->u4DmaMask);
+ 	HAL_MCR_WR(prAdapter, u4Addr, prGloCfg->word);
+ 	prHifInfo->GloCfg.word = prGloCfg->word;
+ }
+@@ -3389,6 +3403,7 @@
+ 	HAL_RMCR_RD(HIF_DBG, prAdapter, 0x740310F0, &u4ReadVal);
+ 	DBGLOG(HAL, DEBUG, "0x740310F0: 0x%08X\n", u4ReadVal);
+ 
++#if CFG_SUPPORT_PCIE_ASPM
+ 	if (pcie_vir_addr) {
+ 		u4ReadVal = readl(pcie_vir_addr + 0xc14);
+ 		DBGLOG(HAL, DEBUG, "0x16910c14: 0x%08X\n", u4ReadVal);
+@@ -3398,6 +3413,7 @@
+ 		DBGLOG(HAL, DEBUG, "0x16910c1c: 0x%08X\n", u4ReadVal);
+ 	} else
+ 		DBGLOG(HAL, ERROR, "0x16910000: ioremap fail\n");
++#endif
+ 
+ }
+ 
+@@ -3412,12 +3428,12 @@
+ #else
+ 	uint32_t u4IntMask = BITS(0, 7);
+ #endif
++	u_int8_t fgRet = FALSE;
+ #if CFG_MTK_WIFI_WFDMA_WB
+ 	struct GL_HIF_INFO *prHifInfo = &prAdapter->prGlueInfo->rHifInfo;
+ 	struct RTMP_DMABUF *prRingIntSta = &prHifInfo->rRingIntSta;
+ 	uint32_t u4Addr[4] = {0}, u4IntSta = 0, u4AfterVal;
+ 	uint32_t u4Vals[6] = {0};
+-	u_int8_t fgRet = FALSE;
+ 	uint32_t link_info = 0;
+ #endif /* CFG_MTK_WIFI_WFDMA_WB */
+ 
+@@ -3585,6 +3601,10 @@
+ #endif /* CFG_MTK_WIFI_PCIE_MSI_MASK_BY_MMIO_WRITE */
+ #endif
+ 
++/* Isolate the stock pre-patch handshake. No L2 transition on this host. */
++static bool stock_hint_probe;
++module_param(stock_hint_probe, bool, 0400);
++
+ static void mt6653InitPcieInt(struct GLUE_INFO *prGlueInfo)
+ {
+ 	uint32_t u4WrVal = 0x08021000, u4Val = 0;
+@@ -3604,8 +3624,10 @@
+ 	HAL_MCR_WR(prGlueInfo->prAdapter, 0x74030074, u4WrVal);
+ #endif
+ #if defined(_HIF_PCIE)
+-	mt6653_notify_fw_disable_SR(prGlueInfo->prAdapter);
++	if (!stock_hint_probe)
++		mt6653_notify_fw_disable_SR(prGlueInfo->prAdapter);
+ #endif
++#if CFG_SUPPORT_PCIE_ASPM
+ 	if (!pcie_vir_addr) {
+ 		DBGLOG(HAL, DEBUG, "pcie_vir_addr is null\n");
+ 		return;
+@@ -3619,6 +3641,7 @@
+ 	DBGLOG(HAL, DEBUG,
+ 	       "pcie_addr=0x%llx, write 0x74=[0x%08x], read 0x74=[0x%08x]\n",
+ 	       (uint64_t)pcie_vir_addr, u4WrVal, u4Val);
++#endif
+ }
+ 
+ static void mt6653PcieHwControlVote(
+@@ -3903,7 +3926,7 @@
+ 		       "PCIE link down 0x0=0x%08x\n", u4RegVal[0]);
+ 		/* block pcie to prevent access */
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-		mtk_pcie_disable_data_trans(0);
++		wlanUpdateBusAccessStatus(TRUE);
+ #endif
+ 		return FALSE;
+ 	}
+@@ -4013,22 +4036,11 @@
+ 		   MT6653_EMI_SIZE_ADDR,
+ 		   size);
+ 
+-	/* Get EMI2 Info */
++	HAL_MCR_WR(prAdapter, PCIE_MAC_IREG_AXI_PCIE_IF_CTRL_ADDR, 0x02040006);
++	/* The host has claimed the LK misc block separately. */
+ #if defined(_HIF_PCIE) || defined(_HIF_AXI)
+-	size = 0;
+-	if (prMemOps->getWifiMiscRsvEmi &&
+-		prAdapter->chip_info->rsvMemWiFiMisc) {
+-		prMem = prMemOps->getWifiMiscRsvEmi(prAdapter->chip_info, 0);
+-		if (prMem == NULL) {
+-			DBGLOG(NIC, DEBUG, "not support EMI2\n");
+-			return;
+-		}
+-		base = prMem->pa;
+-
+-		for (uIdx = 0; uIdx <
+-			prAdapter->chip_info->rsvMemWiFiMiscSize; uIdx++)
+-			size += prAdapter->chip_info->rsvMemWiFiMisc[uIdx].size;
+-	}
++	base += 0x1600000;
++	size = 0x9a100;
+ 	DBGLOG(HAL, DEBUG, "emi2 base: 0x%llx, size: 0x%x\n", base, size);
+ 
+ 	HAL_MCR_WR(prAdapter, SETUP_MCU_EMI2_BASE_ADDRESS,
+@@ -4249,6 +4261,83 @@
+ 	return FALSE;
+ }
+ 
++#include <pcie-mediatek-gen3.h>
++static bool hold_infra;
++module_param(hold_infra, bool, 0400);
++
++bool pd2502_wake_for_patch(struct ADAPTER *ad, bool acquire)
++{
++	void __iomem *bar = ad->chip_info->CSRBaseAddress;
++	u32 value = U32_MAX;
++
++	if (!hold_infra || !bar)
++		return false;
++	if (!(mtk_pcie_dump_link_info(0) & BIT(5)))
++		goto out;
++	/* Do not take ownership of an existing request. */
++	if (acquire) {
++		HAL_RMCR_RD(PLAT_DBG, ad, CONN_HOST_CSR_TOP_CONN_INFRA_WAKEPU_WF_ADDR,
++			   &value);
++		pr_info("gen4m: wake initial=%x\n", value);
++		if (value)
++			return false;
++	}
++	mt6653_force_conn_infra_on(ad, acquire ? TRUE : FALSE);
++	if (acquire)
++		usleep_range(5000, 5500);
++	value = U32_MAX;
++	if (mtk_pcie_dump_link_info(0) & BIT(5)) {
++		HAL_RMCR_RD(PLAT_DBG, ad, CONN_HOST_CSR_TOP_CONN_INFRA_WAKEPU_WF_ADDR,
++			   &value);
++	}
++out:
++	pr_info("gen4m: wake request=%u readback=%x\n", acquire, value);
++	/* Always drop a request that we attempted to acquire. */
++	return acquire;
++}
++
++/* Called only by the synchronous PATCH_FINISH diagnostic on PD2502. */
++static bool trace_clocks;
++module_param(trace_clocks, bool, 0400);
++
++void pd2502_trace_clocks(struct ADAPTER *ad, int us)
++{
++	void __iomem *bar = ad->chip_info->CSRBaseAddress;
++	u32 detect, ack, clk, tout, mcu, gals = U32_MAX;
++	u32 sleep = U32_MAX, freq = U32_MAX;
++	bool conn_ok, wf_ok = false;
++
++	if (!trace_clocks || !bar)
++		return;
++	/* Vendor test pulses only the detector clear bit. It requires HCLK
++	 * and LP_OSC activity before reading the connectivity IP version.
++	 */
++	conn_ok = mt6653_is_ap2conn_off_readable(ad);
++	detect = readl(bar + 0xd3000);
++	tout = readl(bar + 0xd3400);
++	mcu = readl(bar + 0xd362c);
++	/* The first two VLP status registers in the vendor CB debug plan. */
++	clk = readl(bar + 0x1f5000);
++	ack = readl(bar + 0x1f500c);
++	if (conn_ok && !(tout & GENMASK(9, 0)) && !(mcu & BIT(0))) {
++		gals = readl(bar + 0x17f304);
++		if (!(gals & BIT(26)))
++			wf_ok = mt6653_is_conn2wf_readable(ad);
++	}
++	if (wf_ok) {
++		sleep = readl(bar + 0xb0970);
++		freq = readl(bar + 0xb0978);
++		/* Read-only GALS and ULPOSC status, never change the PLL or mux. */
++		pr_info("gen4m: fabric %dus wf2conn=%08x conn2ap=%08x wfdma2conn=%08x dma2ap=%08x access=%08x ulposc=%08x/%08x\n",
++			us, readl(bar + 0x17f300), readl(bar + 0x17f318),
++			readl(bar + 0x17f324), readl(bar + 0x17f328),
++			readl(bar + 0x17f2a0), readl(bar + 0x1e0248),
++			readl(bar + 0x1e024c));
++	}
++	pr_info("gen4m: clocks %dus detect=%x conn=%u wf=%u timeout=%x/%x pll=%08x ready=%08x conn2wf=%08x sleep=%08x freq=%08x\n",
++		us, detect, conn_ok, wf_ok, tout, mcu, clk, ack, gals, sleep, freq);
++}
++
+ static u_int8_t mt6653_check_recovery_needed(struct ADAPTER *ad)
+ {
+ 	uint32_t u4Value = 0;
+@@ -4484,6 +4573,9 @@
+ 	return rStatus;
+ }
+ 
++static bool preserve_idle;
++module_param(preserve_idle, bool, 0400);
++
+ static uint32_t mt6653_mcu_init(struct ADAPTER *ad)
+ {
+ 	uint32_t u4Value = 0;
+@@ -4507,9 +4599,18 @@
+ 	HAL_MCR_WR(ad,
+ 		CB_INFRA_SLP_CTRL_CB_INFRA_SLP_PROT_SW_CTRL_ADDR, 0x0);
+ #if (CFG_MTK_ANDROID_WMT == 0) && (CFG_MTK_FPGA_PLATFORM == 0)
+-	rStatus = mt6653_mcu_reset(ad);
+-	if (rStatus != WLAN_STATUS_SUCCESS)
+-		goto dump;
++	if (preserve_idle) {
++		u32 rom = 0, idle = 0;
++		HAL_RMCR_RD(ONOFF_READ, ad, 0x7c05b160, &idle);
++		HAL_RMCR_RD(ONOFF_READ, ad, WF_TOP_CFG_ON_ROMCODE_INDEX_ADDR, &rom);
++		pr_info("gen4m: before probe sram=%08x rom=%08x\n", idle, rom);
++		if (idle != 0x1d1e || rom != 0x1d1e)
++			return WLAN_STATUS_FAILURE;
++	} else {
++		rStatus = mt6653_mcu_reset(ad);
++		if (rStatus != WLAN_STATUS_SUCCESS)
++			goto dump;
++	}
+ #endif
+ 
+ 	HAL_MCR_WR(ad,
+@@ -4526,6 +4627,22 @@
+ 	}
+ #endif
+ 
++	{
++		extern int pd2502_prepare_emi(void __iomem *);
++		if (pd2502_prepare_emi(prChipInfo->CSRBaseAddress))
++			return WLAN_STATUS_FAILURE;
++	}
++	/* Reset the idle HIF before assigning any host DMA rings. */
++	HAL_RMCR_RD(ONOFF_READ, ad, WF_WFDMA_HOST_DMA0_WPDMA_GLO_CFG_ADDR, &u4Value);
++	if (u4Value & GENMASK(3, 0))
++		return WLAN_STATUS_FAILURE;
++	if (!preserve_idle) {
++		HAL_RMCR_RD(ONOFF_READ, ad, WF_WFDMA_HOST_DMA0_CONN_HIF_RST_ADDR, &u4Value);
++		if (u4Value == U32_MAX)
++			return WLAN_STATUS_FAILURE;
++		HAL_MCR_WR(ad, WF_WFDMA_HOST_DMA0_CONN_HIF_RST_ADDR, u4Value & ~0x30U);
++		HAL_MCR_WR(ad, WF_WFDMA_HOST_DMA0_CONN_HIF_RST_ADDR, u4Value | 0x30U);
++	}
+ 	if (ad->chip_info->coexpccifon)
+ 		ad->chip_info->coexpccifon(ad);
+ 
+@@ -4876,7 +4993,24 @@
+ 
+ static uint32_t mt6653_wlanDownloadPatch(struct ADAPTER *prAdapter)
+ {
+-	uint32_t status = wlanDownloadPatch(prAdapter);
++	uint32_t status;
++
++	if (stock_hint_probe) {
++		u32 hint = U32_MAX;
++
++		if (!preserve_idle)
++			return WLAN_STATUS_FAILURE;
++		HAL_RMCR_RD(ONOFF_READ, prAdapter,
++			PCIE_MAC_IREG_PCIE_DEBUG_DUMMY_5_ADDR, &hint);
++		pr_info("gen4m: SR hint before patch=%08x\n", hint);
++		if (hint)
++			return WLAN_STATUS_FAILURE;
++	}
++	status = wlanDownloadPatch(prAdapter);
++	if (stock_hint_probe && status == WLAN_STATUS_SUCCESS) {
++		pr_info("gen4m: patch ACK received, terminating before unsupported L2\n");
++		return WLAN_STATUS_FAILURE;
++	}
+ 
+ 	if (status == WLAN_STATUS_SUCCESS) {
+ 		wifi_coredump_set_enable(TRUE);
+@@ -4921,23 +5055,8 @@
+ 
+ static uint32_t mt6653GetFlavorVer(uint8_t *flavor)
+ {
+-	uint32_t ret = WLAN_STATUS_FAILURE;
+-	uint8_t aucFlavor[CFG_FW_FLAVOR_MAX_LEN] = {0};
+-
+-	if (kalGetFwFlavor(&aucFlavor[0]) == 1) {
+-		kalScnprintf(flavor,
+-					CFG_FW_FLAVOR_MAX_LEN,
+-					"%s", aucFlavor);
+-		ret = WLAN_STATUS_SUCCESS;
+-	} else if (kalScnprintf(flavor,
+-					CFG_FW_FLAVOR_MAX_LEN,
+-					"1") > 0) {
+-		ret = WLAN_STATUS_SUCCESS;
+-	} else {
+-		ret = WLAN_STATUS_FAILURE;
+-	}
+-
+-	return ret;
++	kalScnprintf(flavor, CFG_FW_FLAVOR_MAX_LEN, "dx5_2g2a");
++	return WLAN_STATUS_SUCCESS;
+ }
+ 
+ static void mt6653WiFiNappingCtrl(
+--- a/wlan/core/gen4m/common/wlan_lib.c
++++ b/wlan/core/gen4m/common/wlan_lib.c
+@@ -1252,6 +1252,9 @@
+  * \param[in]  prRegInfo        Pointer of REG_INFO_T.
+  */
+ /*----------------------------------------------------------------------------*/
++static bool pd2502_platcfg;
++module_param(pd2502_platcfg, bool, 0400);
++
+ static uint32_t
+ wlanCopyPlatCfgToSysram(struct ADAPTER *prAdapter, struct REG_INFO *prRegInfo)
+ {
+@@ -1267,6 +1270,29 @@
+ 
+ 	prGlueInfo = prAdapter->prGlueInfo;
+ 	prPlatCfg = &(prAdapter->chip_info->rPlatcfgInfraSysram);
++	if (pd2502_platcfg) {
++		/* The PD2502 connv3 board data in the shipping kernel logs.
++		 * MT6653 reserves the final four bytes of this 64-byte block.
++		 * Vivo reports zero XO NVRAM bytes for this SKU.
++		 */
++		__le32 cfg = cpu_to_le32(0x00158000);
++		u32 addr, val = U32_MAX;
++
++		if (prAdapter->chip_info->chip_id != 0x6653 ||
++		    prPlatCfg->addr != 0x7c05b28c || prPlatCfg->size != 64 ||
++		    (prRegInfo->prXonvCfg && prRegInfo->prXonvCfg->u2DataLen))
++			return WLAN_STATUS_FAILURE;
++		addr = prPlatCfg->addr + prPlatCfg->size - sizeof(cfg);
++		HAL_RMCR_RD(ONOFF_READ, prAdapter, addr, &val);
++		pr_info("gen4m: PD2502 platform word at %08x before=%08x\n", addr, val);
++		if (val == U32_MAX ||
++		    !kalDevRegWriteRange(prGlueInfo, addr, &cfg, sizeof(cfg)))
++			return WLAN_STATUS_FAILURE;
++		val = U32_MAX;
++		HAL_RMCR_RD(ONOFF_READ, prAdapter, addr, &val);
++		pr_info("gen4m: PD2502 platform readback=%08x\n", val);
++		return val == le32_to_cpu(cfg) ? WLAN_STATUS_SUCCESS : WLAN_STATUS_FAILURE;
++	}
+ 	if ((prPlatCfg->size == 0) || (prPlatCfg->addr == 0)) {
+ 		DBGLOG(INIT, TRACE, "No available infra sysram for plat cfg\n");
+ 		return WLAN_STATUS_SUCCESS;
+--- a/wlan/core/gen4m/nic/nic_rx.c
++++ b/wlan/core/gen4m/nic/nic_rx.c
+@@ -3767,7 +3767,7 @@
+ 		prEvent = (struct WIFI_EVENT *)
+ 			(pucRspBuffer + prChipInfo->rxd_size);
+ 
+-		DBGLOG(INIT, TRACE,
++		DBGLOG(INIT, INFO,
+ 		       "RX EVENT: ID[0x%02X] SEQ[%u] LEN[%u] VER[%d]\n",
+ 		       prEvent->ucEID, prEvent->ucSeqNum,
+ 		       prEvent->u2PacketLength, prEvent->ucEventVersion);
+--- a/wlan/core/gen4m/os/linux/gl_cfg80211.c
++++ b/wlan/core/gen4m/os/linux/gl_cfg80211.c
+@@ -2197,7 +2197,7 @@
+ int mtk_cfg80211_tx_control_port(struct wiphy *wiphy, struct net_device *dev,
+ 				 const u8 *buf, size_t len,
+ 				 const u8 *dest, __be16 proto, bool unencrypted,
+-				 int link_id, u64 *cookie)
++				 int link_id, u64 cookie)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 	struct NETDEV_PRIVATE_GLUE_INFO *prNetDevPrivate;
+@@ -2287,8 +2287,7 @@
+ 	u2QueIdx = wlanSelectQueue(dev, prSkb, NULL);
+ 	skb_set_queue_mapping(prSkb, u2QueIdx);
+ 
+-	GLUE_SET_PKT_TX_COOKIE(prSkb, (uint32_t)prGlueInfo->u8Cookie++);
+-	*cookie = (uint64_t)GLUE_GET_PKT_TX_COOKIE(prSkb);
++	GLUE_SET_PKT_TX_COOKIE(prSkb, (uint32_t)cookie);
+ 	GLUE_SET_PKT_CONTROL_PORT_TX(prSkb);
+ 
+ 	DBGLOG(REQ, DEBUG,
+@@ -2296,7 +2295,7 @@
+ 		" proto=0x%x unencrypted=%d link_id=%d cookie=0x%llx\n",
+ 		dev->name, ucBssIndex, MAC2STR(prEthHdr->h_dest),
+ 		MAC2STR(prEthHdr->h_source), proto, unencrypted,
+-		link_id, *cookie);
++		link_id, cookie);
+ 	DBGLOG_MEM8(REQ, LOUD, buf, len);
+ 
+ 	kalHardStartXmit(prSkb, dev, prGlueInfo, ucBssIndex);
+--- a/wlan/core/gen4m/os/linux/gl_emi.c
++++ b/wlan/core/gen4m/os/linux/gl_emi.c
+@@ -25,38 +25,15 @@
+ 	phys_addr_t *pa,
+ 	uint32_t *size)
+ {
+-#ifdef CONFIG_OF
+-	struct platform_device *pdev = dev;
+-	struct device_node *node = pdev->dev.of_node;
+-	u64 phy_addr = 0;
+-	unsigned int phy_size = 0;
+-
+-	if (!node)
+-		return -1;
+-
+-	if (of_property_read_u64(node, "conninfra-emi-addr", &phy_addr))
+-		return -1;
+-
+-	if (of_property_read_u32(node, "conninfra-emi-size", &phy_size))
+-		return -1;
+-
+-	of_node_put(node);
+-
+-	if (phy_addr == 0 && phy_size <= 0) {
+-		DBGLOG(INIT, ERROR,
+-			"init failed, phy_addr: 0x%llx phy_size: %u\n",
+-			phy_addr, phy_size);
+-		return -1;
+-	}
+-
+-	*pa = phy_addr;
+-	*size = phy_size;
++	extern unsigned int mt6653_emi;
++	extern int pd2502_reservations(struct pci_dev *);
++	int ret = pd2502_reservations(dev);
+ 
++	if (ret)
++		return ret;
++	*pa = mt6653_emi;
++	*size = SZ_8M + SZ_4M;
+ 	return 0;
+-#else
+-	DBGLOG(INIT, ERROR, "kernel option CONFIG_OF not enabled.\n");
+-	return -1;
+-#endif
+ }
+ 
+ static int32_t emi_init_type_dts(void *dev,
+@@ -187,19 +164,15 @@
+ 		struct resource *res;
+ 		emi->isReqMemRegSuccess = FALSE;
+ 		res = request_mem_region(emi->pa, emi->size, EMI_NAME);
+-		if (!res) {
+-			DBGLOG(HAL, WARN,
+-				"request_mem_region failed, pa(%pa) size(0x%x) name(%s)\n",
+-				&emi->pa,
+-				emi->size,
+-				EMI_NAME);
+-		} else {
+-			emi->isReqMemRegSuccess = TRUE;
+-		}
++		if (!res)
++			return -EBUSY;
++		emi->isReqMemRegSuccess = TRUE;
+ 		emi->va = ioremap(emi->pa, emi->size);
+ 	}
+ 
+ 	if (emi->va == NULL) {
++		if (emi->isReqMemRegSuccess)
++			release_mem_region(emi->pa, emi->size);
+ 		DBGLOG(INIT, ERROR, "Alloc emi mem failed\n");
+ 		ret = -ENOMEM;
+ 		goto exit;
+@@ -261,7 +234,7 @@
+ 		return FALSE;
+ 	else if (size > emi_mem_get_size(chip))
+ 		return FALSE;
+-	else if ((offset + size) > emi_mem_get_size(chip))
++	else if (offset > emi_mem_get_size(chip) - size)
+ 		return FALSE;
+ 
+ 	return TRUE;
+@@ -282,6 +255,16 @@
+ 	if (!__emi_mem_sanity_chk(chip, offset, buf, size))
+ 		return -EINVAL;
+ 
++	/* PD2502's LK log area is produced by firmware. The host reads
++	 * its two rings and advances their pointers via CCIF. A CPU store
++	 * into the data area was discarded on the tested phone. Keep this
++	 * check after conversion and validation so an alias or a write
++	 * spanning the start cannot reach it. Leave other EMI users alone. */
++	if (emi->type == EMI_ALLOC_TYPE_LK && emi->size == SZ_8M + SZ_4M &&
++	    (emi->pa == 0xe9000000 || emi->pa == 0xea000000) &&
++	    size && offset < 0x1b8000 && offset + size > 0x1a8000)
++		return -EACCES;
++
+ 	if (emi_is_remap_type(emi->type)) {
+ #if CFG_MTK_ANDROID_EMI
+ 		kalSetEmiMpuProtection(emi->pa, false);
+--- a/wlan/core/gen4m/os/linux/gl_init.c
++++ b/wlan/core/gen4m/os/linux/gl_init.c
+@@ -1309,6 +1309,152 @@
+ 	WLAN_CIPHER_SUITE_NO_GROUP_ADDR
+ };
+ 
++#if KERNEL_VERSION(7, 4, 0) <= LINUX_VERSION_CODE
++static int mtk_cfg_add_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, enum nl80211_key_type type,
++				const u8 *mac_addr, struct key_params *params)
++{
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
++
++	return mtk_cfg_add_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr, params);
++}
++#else
++static int mtk_cfg_add_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, bool pairwise,
++				const u8 *mac_addr, struct key_params *params)
++{
++	return mtk_cfg_add_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr, params);
++}
++#endif
++
++#if KERNEL_VERSION(7, 4, 0) <= LINUX_VERSION_CODE
++static int mtk_cfg_get_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, enum nl80211_key_type type,
++				const u8 *mac_addr, void *cookie,
++				void (*callback)(void *, struct key_params *))
++{
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
++
++	return mtk_cfg_get_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr, cookie, callback);
++}
++#else
++static int mtk_cfg_get_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, bool pairwise,
++				const u8 *mac_addr, void *cookie,
++				void (*callback)(void *, struct key_params *))
++{
++	return mtk_cfg_get_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr, cookie, callback);
++}
++#endif
++
++#if KERNEL_VERSION(7, 4, 0) <= LINUX_VERSION_CODE
++static int mtk_cfg_del_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, enum nl80211_key_type type,
++				const u8 *mac_addr)
++{
++	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
++
++	return mtk_cfg_del_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr);
++}
++#else
++static int mtk_cfg_del_key_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				int link_id, u8 key_index, bool pairwise,
++				const u8 *mac_addr)
++{
++	return mtk_cfg_del_key(wiphy, wdev->netdev, link_id, key_index,
++			       pairwise, mac_addr);
++}
++#endif
++
++static int mtk_cfg_set_default_mgmt_key_wrap(struct wiphy *wiphy,
++					     struct wireless_dev *wdev,
++					     int link_id, u8 key_index)
++{
++	return mtk_cfg_set_default_mgmt_key(wiphy, wdev->netdev, link_id,
++					    key_index);
++}
++
++#if (CFG_SUPPORT_BCN_PROT == 1)
++static int mtk_cfg_set_default_beacon_key_wrap(struct wiphy *wiphy,
++					       struct wireless_dev *wdev,
++					       int link_id, u8 key_index)
++{
++	return mtk_cfg_set_default_beacon_key(wiphy, wdev->netdev, link_id,
++					      key_index);
++}
++#endif
++
++static int mtk_cfg_get_station_wrap(struct wiphy *wiphy,
++				    struct wireless_dev *wdev,
++				    const u8 *mac, struct station_info *sinfo)
++{
++	return mtk_cfg_get_station(wiphy, wdev->netdev, mac, sinfo);
++}
++
++static int mtk_cfg_change_station_wrap(struct wiphy *wiphy,
++				       struct wireless_dev *wdev,
++				       const u8 *mac,
++				       struct station_parameters *params)
++{
++	return mtk_cfg_change_station(wiphy, wdev->netdev, mac, params);
++}
++
++static int mtk_cfg_add_station_wrap(struct wiphy *wiphy,
++				    struct wireless_dev *wdev,
++				    const u8 *mac,
++				    struct station_parameters *params)
++{
++	return mtk_cfg_add_station(wiphy, wdev->netdev, mac, params);
++}
++
++static int mtk_cfg_del_station_wrap(struct wiphy *wiphy,
++				    struct wireless_dev *wdev,
++				    struct station_del_parameters *params)
++{
++	return mtk_cfg_del_station(wiphy, wdev->netdev, params);
++}
++
++static int mtk_cfg_remain_on_channel_wrap(struct wiphy *wiphy,
++					  struct wireless_dev *wdev,
++					  struct ieee80211_channel *chan,
++					  unsigned int duration, u64 cookie,
++					  const u8 *rx_addr)
++{
++	return mtk_cfg_remain_on_channel(wiphy, wdev, chan, duration, &cookie);
++}
++
++static int mtk_cfg_set_wiphy_params_wrap(struct wiphy *wiphy, int radio_idx,
++					 u32 changed)
++{
++	return mtk_cfg_set_wiphy_params(wiphy, changed);
++}
++
++static int mtk_cfg_set_txpower_wrap(struct wiphy *wiphy,
++				    struct wireless_dev *wdev, int radio_idx,
++				    enum nl80211_tx_power_setting type, int mbm)
++{
++	return mtk_cfg_set_txpower(wiphy, wdev, type, mbm);
++}
++
++static int mtk_cfg_get_txpower_wrap(struct wiphy *wiphy,
++				    struct wireless_dev *wdev, int radio_idx,
++				    unsigned int link_id, int *dbm)
++{
++	return mtk_cfg_get_txpower(wiphy, wdev, link_id, dbm);
++}
++
++
++static int mtk_cfg_mgmt_tx_wrap(struct wiphy *wiphy, struct wireless_dev *wdev,
++				struct cfg80211_mgmt_tx_params *params, u64 cookie)
++{
++	return mtk_cfg_mgmt_tx(wiphy, wdev, params, &cookie);
++}
++
+ static struct cfg80211_ops mtk_cfg_ops = {
+ 	.add_virtual_intf = mtk_cfg_add_iface,
+ 	.del_virtual_intf = mtk_cfg_del_iface,
+@@ -1318,24 +1464,24 @@
+ 	.add_intf_link = mtk_cfg_add_intf_link,
+ 	.del_intf_link = mtk_cfg_del_intf_link,
+ #endif
+-	.add_key = mtk_cfg_add_key,
+-	.get_key = mtk_cfg_get_key,
+-	.del_key = mtk_cfg_del_key,
+-	.set_default_mgmt_key = mtk_cfg_set_default_mgmt_key,
++	.add_key = mtk_cfg_add_key_wrap,
++	.get_key = mtk_cfg_get_key_wrap,
++	.del_key = mtk_cfg_del_key_wrap,
++	.set_default_mgmt_key = mtk_cfg_set_default_mgmt_key_wrap,
+ #if (CFG_SUPPORT_BCN_PROT == 1) && \
+ 	((KERNEL_VERSION(5, 7, 0) <= CFG80211_VERSION_CODE) || \
+ 	(CFG_ADVANCED_80211_BCN_PROT == 1))
+-	.set_default_beacon_key = mtk_cfg_set_default_beacon_key,
++	.set_default_beacon_key = mtk_cfg_set_default_beacon_key_wrap,
+ #endif /* CFG_SUPPORT_BCN_PROT */
+ 	.set_default_key = mtk_cfg_set_default_key,
+-	.get_station = mtk_cfg_get_station,
++	.get_station = mtk_cfg_get_station_wrap,
+ #if (CFG_ADVANCED_80211_MLO == 1) || \
+ 	(KERNEL_VERSION(6, 1, 0) <= CFG80211_VERSION_CODE)
+ 	.get_channel = mtk_cfg_get_channel,
+ #endif
+ #if CFG_SUPPORT_TDLS
+-	.change_station = mtk_cfg_change_station,
+-	.add_station = mtk_cfg_add_station,
++	.change_station = mtk_cfg_change_station_wrap,
++	.add_station = mtk_cfg_add_station_wrap,
+ 	.tdls_oper = mtk_cfg_tdls_oper,
+ 	.tdls_mgmt = mtk_cfg_tdls_mgmt,
+ #if CFG_SUPPORT_TDLS_OFFCHANNEL
+@@ -1343,7 +1489,7 @@
+ 	.tdls_cancel_channel_switch = mtk_tdls_cancel_channel_switch,
+ #endif
+ #endif
+-	.del_station = mtk_cfg_del_station,	/* AP/P2P use this function */
++	.del_station = mtk_cfg_del_station_wrap,	/* AP/P2P use this function */
+ 	.scan = mtk_cfg_scan,
+ #if KERNEL_VERSION(4, 5, 0) <= CFG80211_VERSION_CODE
+ 	.abort_scan = mtk_cfg_abort_scan,
+@@ -1375,9 +1521,9 @@
+ 	.assoc = mtk_cfg_assoc,
+ 
+ 	/* Action Frame TX/RX */
+-	.remain_on_channel = mtk_cfg_remain_on_channel,
++	.remain_on_channel = mtk_cfg_remain_on_channel_wrap,
+ 	.cancel_remain_on_channel = mtk_cfg_cancel_remain_on_channel,
+-	.mgmt_tx = mtk_cfg_mgmt_tx,
++	.mgmt_tx = mtk_cfg_mgmt_tx_wrap,
+ 	/* .mgmt_tx_cancel_wait        = mtk_cfg80211_mgmt_tx_cancel_wait, */
+ #if KERNEL_VERSION(5, 8, 0) > CFG80211_VERSION_CODE
+ 	.mgmt_frame_register = mtk_cfg_mgmt_frame_register,
+@@ -1405,10 +1551,10 @@
+ 	.start_ap = mtk_cfg_start_ap,
+ 	.change_beacon = mtk_cfg_change_beacon,
+ 	.stop_ap = mtk_cfg_stop_ap,
+-	.set_wiphy_params = mtk_cfg_set_wiphy_params,
++	.set_wiphy_params = mtk_cfg_set_wiphy_params_wrap,
+ 	.set_bitrate_mask = mtk_cfg_set_bitrate_mask,
+-	.set_tx_power = mtk_cfg_set_txpower,
+-	.get_tx_power = mtk_cfg_get_txpower,
++	.set_tx_power = mtk_cfg_set_txpower_wrap,
++	.get_tx_power = mtk_cfg_get_txpower_wrap,
+ #endif
+ 	.update_ft_ies = mtk_cfg80211_update_ft_ies,
+ #ifdef CFG_SUPPORT_SNIFFER_RADIOTAP
+@@ -5061,7 +5207,9 @@
+ 	.ndo_stop = wlanStop,
+ 	.ndo_set_rx_mode = wlanSetMulticastList,
+ 	.ndo_get_stats = wlanGetStats,
++#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
+ 	.ndo_do_ioctl = wlanDoIOCTL,
++#endif
+ #if KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE
+ 	.ndo_siocdevprivate = wlanDoPrivIOCTL,
+ #endif
+@@ -9739,7 +9887,9 @@
+ #endif
+ 
+ WLAN_PROBE_RETURN:
++#if CFG_CHIP_RESET_SUPPORT
+ 	glReseProbeRemoveDone(prGlueInfo, i4Status, TRUE);
++#endif
+ 	GLUE_SET_REF_CNT(0, g_wlanProbing);
+ 
+ 	return i4Status;
+@@ -10175,7 +10325,9 @@
+ #if CFG_MTK_MDDP_SUPPORT
+ 	mddpNotifyWifiOffEnd();
+ #endif
++#if CFG_CHIP_RESET_SUPPORT
+ 	glReseProbeRemoveDone(prGlueInfo, 0, FALSE);
++#endif
+ #if CFG_SUPPORT_MULTI_CARD && (CFG_SUPPORT_PERSIST_NETDEV == 0)
+ 	wlanDestroyAllWdev(prGlueInfo);
+ #endif
+@@ -10406,6 +10558,7 @@
+ static int initWlan(void)
+ {
+ 	int ret = 0;
++	int bus_result = 0;
+ #if CFG_MTK_ANDROID_WMT || CFG_MTK_MDDP_SUPPORT
+ 	int bootmode = NORMAL_BOOT;
+ #endif
+@@ -10551,6 +10704,7 @@
+ 
+ #if (!CFG_MTK_ANDROID_WMT)
+ 	ret = glBusFuncOn();
++	bus_result = ret;
+ 	if (ret)
+ 		DBGLOG(INIT, ERROR, "glBusFuncOn failed.\n");
+ #endif /* CFG_MTK_ANDROID_WMT */
+@@ -10629,7 +10783,7 @@
+ #endif  /* CFG_CHIP_RESET_KO_SUPPORT */
+ #endif  /* CFG_CHIP_RESET_SUPPORT */
+ 
+-	return ret;
++	return ret ?: bus_result;
+ }				/* end of initWlan() */
+ 
+ /*----------------------------------------------------------------------------*/
+@@ -11247,8 +11401,34 @@
+ 
+ #else
+ 
+-module_init(initWlan);
+-module_exit(exitWlan);
++int pd2502_claim_host(void);
++void pd2502_release_host(void);
++
++static bool radio;
++module_param(radio, bool, 0400);
++static int __init pd2502_init(void)
++{
++	int ret = pd2502_claim_host();
++
++	if (ret)
++		return ret;
++	extern int pd2502_probe_only(void);
++	ret = radio ? initWlan() : pd2502_probe_only();
++	if (ret && radio && g_u4WlanInitFlag)
++		exitWlan();
++	if (ret)
++		pd2502_release_host();
++	return ret;
++}
++
++static void __exit pd2502_exit(void)
++{
++	exitWlan();
++	pd2502_release_host();
++}
++
++module_init(pd2502_init);
++module_exit(pd2502_exit);
+ 
+ #endif
+ 
+--- a/wlan/core/gen4m/os/linux/gl_kal.c
++++ b/wlan/core/gen4m/os/linux/gl_kal.c
+@@ -1,3 +1,4 @@
++#include <net/gro.h>
+ // SPDX-License-Identifier: BSD-2-Clause
+ /*
+  * Copyright (c) 2021 MediaTek Inc.
+@@ -2125,13 +2126,11 @@
+ static inline void napi_gro_flush_list(struct napi_struct *napi)
+ {
+ 	napi_gro_flush(napi, false);
+-#if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
+-	if (napi->rx_count) {
+-		netif_receive_skb_list(&napi->rx_list);
+-		INIT_LIST_HEAD(&napi->rx_list);
+-		napi->rx_count = 0;
++	if (napi->gro.rx_count) {
++		netif_receive_skb_list(&napi->gro.rx_list);
++		INIT_LIST_HEAD(&napi->gro.rx_list);
++		napi->gro.rx_count = 0;
+ 	}
+-#endif
+ }
+ 
+ void kal_gro_flush_queue(struct GLUE_INFO *prGlueInfo)
+@@ -2170,7 +2169,7 @@
+ 		DBGLOG_LIMITED(INIT, TRACE, "napi_gro_flush.\n");
+ #if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
+ 		prGlueInfo->u4PendingFlushNum =
+-			prGlueInfo->napi.rx_count;
++			prGlueInfo->napi.gro.rx_count;
+ #else
+ 		prGlueInfo->u4PendingFlushNum = 0;
+ #endif
+@@ -7301,7 +7300,7 @@
+ /*----------------------------------------------------------------------------*/
+ void kalHrtimerInit(struct hrtimer *prTimer)
+ {
+-	hrtimer_init(prTimer, CLOCK_BOOTTIME, HRTIMER_MODE_ABS);
++	hrtimer_setup(prTimer, kalHrtimerTimeout, CLOCK_BOOTTIME, HRTIMER_MODE_ABS);
+ }
+ 
+ /*----------------------------------------------------------------------------*/
+@@ -7461,7 +7460,7 @@
+ 		return;
+ 	}
+ 
+-	alarm_start(prTimer, kTargetTime);
++	alarm_start_timer(prTimer, kTargetTime, false);
+ 
+ 	DBGLOG(INIT, TRACE,
+ 		"alarmtimer %p %lldms started\n", prTimer, delayMs);
+@@ -13771,7 +13770,11 @@
+ 	struct fb_event *evdata = data;
+ 	enum ENUM_WLAN_FB_EVENT eEvent = WLAN_FB_EVENT_IGNORE;
+ 
++#ifndef FB_EVENT_BLANK
++	return WLAN_FB_EVENT_IGNORE;
++#else
+ 	if (event != FB_EVENT_BLANK)
++#endif
+ 		goto end;
+ 
+ 	blank = *(int32_t *)evdata->data;
+@@ -16919,14 +16922,14 @@
+ 		return;
+ 
+ 	DBGLOG(INIT, TEMP, "NapiDelayTimerStart u4Timeout:%u\n", u4Timeout);
+-	nsecs = u4Timeout * 1E6L;
++	nsecs = (u64)u4Timeout * NSEC_PER_MSEC;
+ 	delay = ktime_set(0, nsecs);
+ 	hrtimer_start(&pr->rNapiDelayTimer, delay, HRTIMER_MODE_REL);
+ }
+ 
+ static void kalNapiDelayTimerInit(struct GLUE_INFO *pr)
+ {
+-	hrtimer_init(&pr->rNapiDelayTimer, CLOCK_MONOTONIC,
++	hrtimer_setup(&pr->rNapiDelayTimer, kalNapiDelayTimeout, CLOCK_MONOTONIC,
+ 			HRTIMER_MODE_REL);
+ 	pr->rNapiDelayTimer.function = kalNapiDelayTimeout;
+ 	pr->ulNapiDelayFlag = 0;
+--- a/wlan/core/gen4m/os/linux/gl_nan.c
++++ b/wlan/core/gen4m/os/linux/gl_nan.c
+@@ -143,7 +143,9 @@
+ 	.ndo_stop = nanStop,
+ 	.ndo_set_rx_mode = nanSetMulticastList,
+ 	.ndo_get_stats = nanGetStats,
++#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
+ 	.ndo_do_ioctl = nanDoIOCTL,
++#endif
+ #if KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE
+ 	.ndo_siocdevprivate = nanDoPrivIOCTL,
+ #endif
+--- a/wlan/core/gen4m/os/linux/gl_p2p.c
++++ b/wlan/core/gen4m/os/linux/gl_p2p.c
+@@ -327,7 +327,9 @@
+ 	.ndo_set_mac_address = p2pSetMACAddress,
+ 	.ndo_set_rx_mode = p2pSetMulticastList,
+ 	.ndo_get_stats = p2pGetStats,
++#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
+ 	.ndo_do_ioctl = p2pDoIOCTL,
++#endif
+ #if KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE
+ 	.ndo_siocdevprivate = p2pDoPrivIOCTL,
+ #endif
+--- a/wlan/core/gen4m/os/linux/gl_p2p_cfg80211.c
++++ b/wlan/core/gen4m/os/linux/gl_p2p_cfg80211.c
+@@ -2139,25 +2139,6 @@
+ 					 settings->inactivity_timeout,
+ 					 settings->beacon_interval,
+ 					 settings->dtim_period);
+-#if KERNEL_VERSION(4, 11, 0) <= CFG80211_VERSION_CODE
+-		i4Written += kalSnprintf(aucLogBuf + i4Written,
+-					 LOG_BUFFER_SIZE - i4Written,
+-					 " ht[%d] vht[%d]",
+-					 settings->ht_required,
+-					 settings->vht_required);
+-#endif
+-#if KERNEL_VERSION(5, 8, 0) <= CFG80211_VERSION_CODE
+-		i4Written += kalSnprintf(aucLogBuf + i4Written,
+-					 LOG_BUFFER_SIZE - i4Written,
+-					 " he[%d]",
+-					 settings->he_required);
+-#endif
+-#if KERNEL_VERSION(5, 11, 0) <= CFG80211_VERSION_CODE
+-		i4Written += kalSnprintf(aucLogBuf + i4Written,
+-					 LOG_BUFFER_SIZE - i4Written,
+-					 " sae_h2e[%d]",
+-					 settings->sae_h2e_required);
+-#endif
+ 
+ #if KERNEL_VERSION(6, 9, 0) <= CFG80211_VERSION_CODE
+ 		punct_bitmap = settings->chandef.punctured;
+--- a/wlan/core/gen4m/os/linux/gl_p2p_kal.c
++++ b/wlan/core/gen4m/os/linux/gl_p2p_kal.c
+@@ -1791,7 +1791,7 @@
+ #endif
+ #endif
+ 
+-		cfg80211_new_sta(prP2pGlueInfo->aprRoleHandler,
++		cfg80211_new_sta(prP2pGlueInfo->aprRoleHandler->ieee80211_ptr,
+ 			aucBssid,
+ 			&rStationInfo, GFP_KERNEL);
+ 	} else {
+@@ -1820,7 +1820,7 @@
+ #endif
+ #endif
+ 
+-			cfg80211_del_sta(prP2pGlueInfo->aprRoleHandler,
++			cfg80211_del_sta(prP2pGlueInfo->aprRoleHandler->ieee80211_ptr,
+ 					 aucBssid, GFP_KERNEL);
+ 		}
+ #if CFG_STAINFO_FEATURE
+--- a/wlan/core/gen4m/os/linux/gl_plat.c
++++ b/wlan/core/gen4m/os/linux/gl_plat.c
+@@ -12,7 +12,7 @@
+ #include <linux/sched/task.h>
+ #include <linux/cpufreq.h>
+ /* for dram boost */
+-#include "dvfsrc-exp.h"
++
+ #include <linux/interconnect.h>
+ #elif KERNEL_VERSION(4, 19, 0) <= CFG80211_VERSION_CODE
+ #include <cpu_ctrl.h>
+@@ -75,7 +75,7 @@
+ 
+ 	/* get task_struct */
+ 	rcu_read_lock();
+-	p = find_task_by_vpid(pid);
++	p = pid_task(find_vpid(pid), PIDTYPE_PID);
+ 	if (likely(p))
+ 		get_task_struct(p);
+ 	rcu_read_unlock();
+@@ -189,79 +189,7 @@
+ 
+ void kalSetDramBoost(struct ADAPTER *prAdapter, int32_t iLv)
+ {
+-#if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
+-	struct platform_device *pdev;
+-#ifdef CONFIG_OF
+-	struct device_node *node;
+-	static struct icc_path *bw_path;
+-#endif /* CONFIG_OF */
+-	static unsigned int peak_bw[OPP_BW_MAX_NUM] = {0}, current_bw;
+-	unsigned int prev_bw = 0;
+-	uint32_t u4MaxIdx, i;
+-
+-	u4MaxIdx = kalGetDramBwMaxIdx();
+-	if (u4MaxIdx == 0 || u4MaxIdx > OPP_BW_MAX_NUM)
+-		return;
+-
+-	kalGetPlatDev(&pdev);
+-	if (!pdev) {
+-		DBGLOG(INIT, ERROR, "pdev is NULL\n");
+-		return;
+-	}
+-
+-	if (!bw_path) {
+-#ifdef CONFIG_OF
+-		/* Update the peak bw of dram */
+-		node = pdev->dev.of_node;
+-		bw_path = of_icc_get(&pdev->dev, "wifi-perf-bw");
+-		if (IS_ERR(bw_path)) {
+-			DBGLOG(INIT, ERROR,
+-				"WLAN-OF: unable to get bw path!\n");
+-			return;
+-		}
+-
+-#if IS_ENABLED(CONFIG_MTK_DVFSRC)
+-		for (i = 0; i < u4MaxIdx; i++) {
+-			peak_bw[i] = dvfsrc_get_required_opp_peak_bw(node, i);
+-			if (peak_bw[i] == 0) {
+-				DBGLOG(INIT, INFO, "i:%u bw:%u\n", i,
+-					peak_bw[i]);
+-				break;
+-			}
+-		}
+-#endif /* CONFIG_MTK_DVFSRC */
+-#endif /* CONFIG_OF */
+-	}
+-
+-	if (!IS_ERR(bw_path)) {
+-		prev_bw = current_bw;
+-
+-		if (iLv != -1 && iLv < u4MaxIdx)
+-			current_bw = peak_bw[iLv];
+-		else
+-			current_bw = 0;
+-
+-		icc_set_bw(bw_path, 0, current_bw);
+-		DBGLOG(INIT, DEBUG, "[%d] bw %u => %u\n",
+-			iLv, prev_bw, current_bw);
+-	}
+-#else
+-	static struct pm_qos_request wifi_qos_request;
+-
+-	KAL_ACQUIRE_MUTEX(prAdapter, MUTEX_BOOST_CPU);
+-	if (iLv != -1) {
+-		pr_info("Max Dram Freq start\n");
+-		pm_qos_add_request(&wifi_qos_request,
+-				   PM_QOS_DDR_OPP,
+-				   DDR_OPP_2);
+-		pm_qos_update_request(&wifi_qos_request, DDR_OPP_2);
+-	} else {
+-		pr_info("Max Dram Freq end\n");
+-		pm_qos_update_request(&wifi_qos_request, DDR_OPP_UNREQ);
+-		pm_qos_remove_request(&wifi_qos_request);
+-	}
+-	KAL_RELEASE_MUTEX(prAdapter, MUTEX_BOOST_CPU);
+-#endif
++	/* Platform DVFS is managed by Linux. */
+ }
+ 
+ int kalSetCpuMask(struct task_struct *task, uint32_t set_mask)
+--- a/wlan/core/gen4m/os/linux/gl_vendor.c
++++ b/wlan/core/gen4m/os/linux/gl_vendor.c
+@@ -867,287 +867,7 @@
+ int mtk_cfg80211_vendor_iw_cmd(struct wiphy *wiphy,
+ 	struct wireless_dev *wdev, const void *data, int data_len)
+ {
+-	char cmd[1024] = {0};
+-	char *out = cmd;
+-	uint16_t cmd_size = sizeof(cmd);
+-	char *cmdname = NULL;
+-	uint32_t index;
+-	int32_t subcmd = 0;
+-	char *buffer = NULL;
+-	uint16_t buffer_size = 4096 * sizeof(char);
+-	int32_t i4Argc = 0, argsCount;
+-	int8_t *apcArgv[WLAN_CFG_ARGV_MAX] = {0};
+-	char **args;
+-	const struct iw_handler_def *iw_handlers;
+-	const struct iw_priv_args *priv;
+-	uint32_t priv_num;
+-	struct iw_request_info info;
+-	struct iwreq wrq;
+-	int32_t i = 0, j, k;
+-	int32_t offset = 0;
+-	int32_t temp = 0;
+-	int32_t err = -1;
+-	int32_t i4BytesWritten = 0;
+-
+-	if (data == NULL || !data_len || !wdev || !wdev->netdev) {
+-		i4BytesWritten = -EINVAL;
+-		goto error;
+-	}
+-
+-	iw_handlers = wdev->netdev->wireless_handlers;
+-	if (!iw_handlers) {
+-		i4BytesWritten = -EFAULT;
+-		goto error;
+-	}
+-
+-	DBGLOG(REQ, INFO, "cmd: %s", data);
+-	buffer = (char *) kalMemAlloc(buffer_size, VIR_MEM_TYPE);
+-	if (!buffer) {
+-		i4BytesWritten = -ENOMEM;
+-		goto error;
+-	}
+-
+-	kalStrnCpy(cmd, data, sizeof(cmd) - 1);
+-	wlanCfgParseArgument(cmd, &i4Argc, apcArgv);
+-	if (i4Argc < 1) {
+-		i4BytesWritten = -EFAULT;
+-		goto error;
+-	}
+-
+-	cmdname = apcArgv[0];
+-	args = (char **)&apcArgv[1];
+-	argsCount = i4Argc - 1;
+-
+-	priv = iw_handlers->private_args;
+-	priv_num = iw_handlers->num_private_args;
+-
+-	/* Search the correct ioctl */
+-	k = -1;
+-	while ((++k < priv_num) && kalStrCmp(priv[k].name, cmdname))
+-		;
+-
+-	/* If not found... */
+-	if (k == priv_num) {
+-		DBGLOG(REQ, ERROR, "Invalid command : %s\n", cmdname);
+-		i4BytesWritten = -EINVAL;
+-		goto error;
+-	}
+-
+-	/* Watch out for sub-ioctls ! */
+-	if (priv[k].cmd < SIOCDEVPRIVATE) {
+-		j = -1;
+-
+-		/* Find the matching *real* ioctl */
+-		while (++j < priv_num &&
+-		       (priv[j].name[0] != '\0' ||
+-			priv[j].set_args != priv[k].set_args ||
+-			priv[j].get_args != priv[k].get_args))
+-			;
+-
+-		/* If not found... */
+-		if (j == priv_num) {
+-			DBGLOG(REQ, ERROR,
+-			       "Invalid private ioctl definition for : %s\n",
+-			       cmdname);
+-			i4BytesWritten = -EINVAL;
+-			goto error;
+-		}
+-
+-		/* Save sub-ioctl number */
+-		subcmd = priv[k].cmd;
+-		/* Reserve one int (simplify alignment issues) */
+-		offset = sizeof(uint32_t);
+-		/* Use real ioctl definition from now on */
+-		k = j;
+-	}
+-
+-	/* If we have to set some data */
+-	if ((priv[k].set_args & IW_PRIV_TYPE_MASK) &&
+-	    (priv[k].set_args & IW_PRIV_SIZE_MASK)) {
+-		switch (priv[k].set_args & IW_PRIV_TYPE_MASK) {
+-		case IW_PRIV_TYPE_BYTE:
+-			/* Number of args to fetch */
+-			wrq.u.data.length = argsCount;
+-			if (wrq.u.data.length >
+-			    (priv[k].set_args & IW_PRIV_SIZE_MASK))
+-				wrq.u.data.length =
+-					priv[k].set_args & IW_PRIV_SIZE_MASK;
+-
+-			/* Fetch args */
+-			for (; i < wrq.u.data.length; i++) {
+-				if (kstrtoint(args[i], 10, &temp)) {
+-					i4BytesWritten = -EINVAL;
+-					goto error;
+-				}
+-				buffer[i] = (char)temp;
+-			}
+-			break;
+-		case IW_PRIV_TYPE_INT:
+-			/* Number of args to fetch */
+-			wrq.u.data.length = argsCount;
+-			if (wrq.u.data.length >
+-			    (priv[k].set_args & IW_PRIV_SIZE_MASK))
+-				wrq.u.data.length =
+-					priv[k].set_args & IW_PRIV_SIZE_MASK;
+-
+-			/* Fetch args */
+-			for (; i < wrq.u.data.length; i++) {
+-				if (kstrtoint(args[i], 10, &temp)) {
+-					i4BytesWritten = -EINVAL;
+-					goto error;
+-				}
+-				((int32_t *)buffer)[i] = (int32_t)temp;
+-			}
+-			break;
+-		case IW_PRIV_TYPE_CHAR:
+-			if (i < argsCount) {
+-				/* Size of the string to fetch */
+-				wrq.u.data.length = kalStrLen(args[i]) + 1;
+-				if (wrq.u.data.length >
+-				    (priv[k].set_args & IW_PRIV_SIZE_MASK))
+-					wrq.u.data.length =
+-					  priv[k].set_args & IW_PRIV_SIZE_MASK;
+-
+-				/* Fetch string */
+-				kalMemCopy(buffer, args[i], wrq.u.data.length);
+-				buffer[sizeof(buffer) - 1] = '\0';
+-				i++;
+-			} else {
+-				wrq.u.data.length = 1;
+-				buffer[0] = '\0';
+-			}
+-			break;
+-		/* TODO: Not support in gen4m now */
+-		case IW_PRIV_TYPE_FLOAT:
+-		case IW_PRIV_TYPE_ADDR:
+-		default:
+-			DBGLOG(REQ, ERROR, "Not implemented...\n");
+-			i4BytesWritten = -EINVAL;
+-			goto error;
+-		}
+-
+-		if ((priv[k].set_args & IW_PRIV_SIZE_FIXED) &&
+-		    (wrq.u.data.length !=
+-				(priv[k].set_args & IW_PRIV_SIZE_MASK))) {
+-			DBGLOG(REQ, WARN,
+-			       "The command %s needs exactly %d argument(s)...\n",
+-			       cmdname, priv[k].set_args & IW_PRIV_SIZE_MASK);
+-			i4BytesWritten = -EINVAL;
+-			goto error;
+-		}
+-	} else {
+-		wrq.u.data.length = 0L;
+-	}
+-
+-	if (strscpy(wrq.ifr_name, wdev->netdev->name, IFNAMSIZ) < 0) {
+-		i4BytesWritten = -EINVAL;
+-		goto error;
+-	}
+-
+-	/* Those two tests are important. They define how the driver
+-	 * will have to handle the data
+-	 */
+-	if ((priv[k].set_args & IW_PRIV_SIZE_FIXED) &&
+-	    (get_priv_size(priv[k].set_args) + offset <= IFNAMSIZ)) {
+-		/* First case : all SET args fit within wrq */
+-		if (offset)
+-			wrq.u.mode = subcmd;
+-		kalMemCopy(wrq.u.name + offset, buffer, IFNAMSIZ - offset);
+-	} else {
+-		if ((priv[k].set_args == 0) &&
+-		    (priv[k].get_args & IW_PRIV_SIZE_FIXED) &&
+-		    (get_priv_size(priv[k].get_args) <= IFNAMSIZ)) {
+-			/* Second case : no SET args, GET args fit within wrq */
+-			if (offset)
+-				wrq.u.mode = subcmd;
+-		} else {
+-			/* Third case : args won't fit in wrq, or variable
+-			 * number of args
+-			 */
+-			wrq.u.data.pointer = (caddr_t)buffer;
+-			wrq.u.data.flags = subcmd;
+-		}
+-	}
+-
+-	/* Perform the private ioctl */
+-	info.cmd = priv[k].cmd;
+-	index = priv[k].cmd - SIOCIWFIRSTPRIV;
+-	if (index < iw_handlers->num_private && iw_handlers->private[index])
+-		err = iw_handlers->private[index](wdev->netdev, &info, &wrq.u,
+-						  (char *)&wrq.u);
+-	if (err < 0) {
+-		DBGLOG(REQ, ERROR, "%s (%x) failed, err=%d\n",
+-		       cmdname, priv[k].cmd, err);
+-		i4BytesWritten = err;
+-		goto error;
+-	}
+-	DBGLOG(REQ, INFO, "cmd: %s success, err=%d\n", cmdname, err);
+-
+-	/* If we have to get some data */
+-	if ((priv[k].get_args & IW_PRIV_TYPE_MASK) &&
+-	    (priv[k].get_args & IW_PRIV_SIZE_MASK)) {
+-		int32_t	n = 0;		/* number of args */
+-
+-		DBGLOG(REQ, INFO, "get cmd, size_fixed=%u, priv_size=%d\n",
+-		       priv[k].get_args & IW_PRIV_SIZE_FIXED,
+-		       get_priv_size(priv[k].get_args));
+-		kalMemZero(out, cmd_size);
+-		LOGBUF(out, cmd_size, i4BytesWritten,
+-		       "%-8.16s  %s:", wdev->netdev->name, cmdname);
+-
+-		/* Check where is the returned data */
+-		if ((priv[k].get_args & IW_PRIV_SIZE_FIXED) &&
+-		    (get_priv_size(priv[k].get_args) <= IFNAMSIZ)) {
+-			kalMemCopy(buffer, wrq.u.name, IFNAMSIZ);
+-			n = priv[k].get_args & IW_PRIV_SIZE_MASK;
+-		} else {
+-			n = wrq.u.data.length;
+-		}
+-		DBGLOG_MEM8(REQ, INFO, buffer, n);
+-
+-		switch (priv[k].get_args & IW_PRIV_TYPE_MASK) {
+-		case IW_PRIV_TYPE_BYTE:
+-			/* Display args */
+-			for (j = 0; j < n; j++)
+-				LOGBUF(out, cmd_size, i4BytesWritten,
+-				       "%d  ", buffer[j]);
+-			LOGBUF(out, cmd_size, i4BytesWritten, "\n");
+-			break;
+-		case IW_PRIV_TYPE_INT:
+-			/* Display args */
+-			for (j = 0; j < n; j++)
+-				LOGBUF(out, cmd_size, i4BytesWritten,
+-				       "%d  ", ((uint32_t *) buffer)[j]);
+-			LOGBUF(out, cmd_size, i4BytesWritten, "\n");
+-			break;
+-		case IW_PRIV_TYPE_CHAR:
+-			/* Display args */
+-			out[n] = '\0';
+-			LOGBUF(out, cmd_size, i4BytesWritten,
+-			       "%s\n", buffer);
+-			break;
+-		/* TODO: Not support in gen4m now */
+-		case IW_PRIV_TYPE_FLOAT:
+-		case IW_PRIV_TYPE_ADDR:
+-		default:
+-			DBGLOG(REQ, ERROR, "Not yet implemented...\n");
+-			i4BytesWritten = -EINVAL;
+-			goto error;
+-		}
+-	}	/* if args to set */
+-
+-	if (i4BytesWritten > 0) {
+-		DBGLOG(REQ, LOUD, "done. out:\n");
+-		DBGLOG_MEM8(REQ, LOUD, out, i4BytesWritten);
+-		i4BytesWritten = mtk_cfg80211_process_str_cmd_reply(wiphy, out,
+-							  i4BytesWritten);
+-	}
+-
+-error:
+-	if (buffer)
+-		kalMemFree(buffer, VIR_MEM_TYPE, sizeof(struct char));
+-
+-	return i4BytesWritten;
++	return -EOPNOTSUPP;
+ }
+ 
+ int mtk_cfg80211_vendor_iw_cmd_driver(struct wiphy *wiphy,
+--- a/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hal_pdma.c
+@@ -315,6 +315,233 @@
+ 	}
+ }
+ 
++/* PD2502 bring-up only. The patch exchange runs synchronously at probe. */
++#include <pcie-mediatek-gen3.h>
++/* PD2502. No FIFO reads or memory writes. Probe only while polling seq 5. */
++#include <linux/crc32.h>
++static bool trace_flight;
++module_param(trace_flight, bool, 0400);
++
++static void flight_payload(struct ADAPTER *ad)
++{
++	struct GL_HIF_INFO *h = &ad->prGlueInfo->rHifInfo;
++	struct RTMP_TX_RING *tx = &h->TxRing[TX_RING_FWDL];
++	struct RTMP_TX_RING *cmd = &h->TxRing[TX_RING_CMD];
++	const unsigned int ends[] = {35, 189};
++	u32 sum = ~0U, bytes = 0, i, part = 0, count = 0;
++	u32 done = 0, wrong = 0;
++
++	if (!trace_flight || tx->u4RingSize < 189 || cmd->u4RingSize < 5 ||
++	    ARRAY_SIZE(tx->Cell) < 189)
++		return;
++	dma_rmb();
++	for (i = 0; i < 189; i++) {
++		struct RTMP_DMACB *cell = &tx->Cell[i];
++		struct TXD_STRUCT *d = cell->AllocVa;
++		u32 len;
++
++		if (!d || !cell->DmaBuf.AllocVa)
++			return;
++		len = d->SDLen0;
++		if (len > cell->DmaBuf.AllocSize || len > PAGE_SIZE) {
++			pr_info("gen4m: flight bad size %u at %u\n", len, i);
++			return;
++		}
++		done += d->DMADONE;
++		wrong += (d->SDPtr0 != lower_32_bits(cell->DmaBuf.AllocPa) ||
++			d->SDPtr0Ext != upper_32_bits(cell->DmaBuf.AllocPa) ||
++			!d->LastSec0 || d->SDLen1 || !len);
++		sum = crc32_le(sum, cell->DmaBuf.AllocVa, len);
++		bytes += len;
++		count++;
++		if (i + 1 == ends[part]) {
++			pr_info("gen4m: flight part %u bytes=%u count=%u crc=%08x\n",
++				part, bytes, count, ~sum);
++			part++;
++			sum = ~0U;
++			bytes = count = 0;
++		}
++	}
++	pr_info("gen4m: flight FWDL done=%u malformed=%u\n", done, wrong);
++	for (i = 2; i < 5; i++) {
++		struct RTMP_DMACB *cell = &cmd->Cell[i];
++		struct TXD_STRUCT *d = cell->AllocVa;
++		const u8 *data = cell->DmaBuf.AllocVa;
++		u32 words[3] = { 0 };
++
++		if (!d || !data || d->SDLen0 != (i == 4 ? 68 : 76) ||
++		    d->SDLen0 > cell->DmaBuf.AllocSize)
++			continue;
++		memcpy(words, data + 64, d->SDLen0 - 64);
++		pr_info("gen4m: flight cmd seq=%u len=%u arg=%08x/%08x/%08x\n",
++			i + 1, d->SDLen0, words[0], words[1], words[2]);
++	}
++}
++
++struct pd2502_sample {
++	u32 us, pc, lr, arb, read_count, start, end, mon0, mon1;
++	u32 wr, rd, nz, near_nz, asleep;
++};
++static struct pd2502_sample flight[160];
++static unsigned int flight_count;
++
++static u32 flight_sel(void __iomem *bar, u32 sel)
++{
++	writel(sel, bar + 0xb0990);
++	return readl(bar + 0xb0988);
++}
++
++static void flight_sample(struct ADAPTER *ad, u32 us)
++{
++	struct EMI_MEM_INFO *emi = &ad->chip_info->rEmiInfo;
++	void __iomem *bar = ad->chip_info->CSRBaseAddress;
++	struct pd2502_sample *s;
++	u32 saved, off, i;
++	u64 base = emi->pa;
++
++	if (flight_count >= ARRAY_SIZE(flight) || !bar || !emi->va ||
++	    !emi->isReqMemRegSuccess || emi->size != SZ_8M + SZ_4M ||
++	    (base != 0xe9000000 && base != 0xea000000) ||
++	    !(mtk_pcie_dump_link_info(0) & BIT(5)))
++		return;
++	saved = readl(bar + 0xb0990);
++	if (saved > 0xff)
++		return;
++	s = &flight[flight_count++];
++	s->us = us;
++	s->pc = readl(bar + 0xd3610);
++	s->lr = readl(bar + 0xd3608);
++	s->arb = readl(bar + 0xb097c);
++	s->read_count = readl(bar + 0x1d0d20);
++	s->asleep = readl(bar + 0xb0970);
++	s->mon0 = flight_sel(bar, 0);
++	s->mon1 = flight_sel(bar, 1);
++	s->wr = flight_sel(bar, 2);
++	s->rd = flight_sel(bar, 18);
++	writel(saved, bar + 0xb0990);
++	readl(bar + 0xb0990);
++	/* Sample 4 bytes in every 16 KiB block across the first 2.5 MiB.
++	 * Retain only counts and offsets. No raw shared memory contents.
++	 */
++	for (off = 0; off < 0x280000; off += 0x4000) {
++		if (readl(emi->va + off)) {
++			if (!s->nz)
++				s->start = off;
++			s->end = off;
++			s->nz++;
++		}
++	}
++	for (i = 0; i < 2; i++) {
++		u32 addr = i ? s->rd : s->wr;
++
++		if (addr >= base && addr - base <= emi->size - sizeof(u32) &&
++		    IS_ALIGNED(addr, 4) && readl(emi->va + (addr - base)))
++			s->near_nz |= BIT(i);
++	}
++}
++
++static void flight_dump(struct ADAPTER *ad)
++{
++	unsigned int i;
++
++	flight_payload(ad);
++	for (i = 0; i < flight_count; i++) {
++		struct pd2502_sample *s = &flight[i];
++
++		pr_info("gen4m: flight %uus pc=%x lr=%x arb=%x pending=%x sleep=%x m0=%x m1=%x m2=%x m18=%x nz=%u first=%x last=%x near=%x\n",
++			s->us, s->pc, s->lr, s->arb, s->read_count,
++			s->asleep, s->mon0, s->mon1, s->wr, s->rd,
++			s->nz, s->start, s->end, s->near_nz);
++	}
++}
++
++static bool quiet_rx;
++module_param(quiet_rx, bool, 0400);
++static bool trace_finish;
++module_param(trace_finish, bool, 0400);
++static bool tracing_finish;
++static const u32 sample_at[] = {0, 128, 0x7f80, 0xff80, 0x14ff80, 0x1a7f80, 0x1aff80, 0x1c7f80, 0x23ff80, 0x247f80, 0x24ff80, 0xbfff80};
++static u8 emi_before[ARRAY_SIZE(sample_at)][128];
++
++static void pd2502_rings(struct ADAPTER *ad, const char *phase, int us)
++{
++	struct RTMP_RX_RING *rx = &ad->prGlueInfo->rHifInfo.RxRing[RX_RING_EVT];
++	struct EMI_MEM_INFO *emi = &ad->chip_info->rEmiInfo;
++	void __iomem *bar = ad->chip_info->CSRBaseAddress;
++	u32 i, next, changed = 0, nonzero = 0;
++	u8 bytes[sizeof(emi_before[0])];
++	struct RXD_STRUCT *desc;
++
++	if (!bar || !(mtk_pcie_dump_link_info(0) & BIT(5)) ||
++	    !rx->u4RingSize || rx->RxCpuIdx >= rx->u4RingSize)
++		return;
++	next = (rx->RxCpuIdx + 1) % rx->u4RingSize;
++	desc = rx->Cell[next].AllocVa;
++	if (!desc)
++		return;
++	BUILD_BUG_ON(ARRAY_SIZE(sample_at) > 32);
++	if (emi->va && emi->isReqMemRegSuccess && emi->size == SZ_8M + SZ_4M) {
++		for (i = 0; i < ARRAY_SIZE(sample_at); i++) {
++			if (sample_at[i] > emi->size - sizeof(bytes))
++				return;
++			memcpy_fromio(bytes, emi->va + sample_at[i], sizeof(bytes));
++			if (us < 0)
++				memcpy(emi_before[i], bytes, sizeof(bytes));
++			if (memcmp(emi_before[i], bytes, sizeof(bytes)))
++				changed |= BIT(i);
++			if (memchr_inv(bytes, 0, sizeof(bytes)))
++				nonzero |= BIT(i);
++		}
++	} else {
++		nonzero = U32_MAX;
++	}
++	pr_info("gen4m: rings %s %dus cmd=%u/%u fwdl=%u/%u evt=%u/%u next=%u done=%u irq=%08x/%08x glo=%08x pc=%08x/%x lr=%08x/%x rom=%08x emi=%x/%x\n",
++		phase, us, readl(bar+0xd43f8), readl(bar+0xd43fc),
++		readl(bar+0xd4408), readl(bar+0xd440c),
++		readl(bar+0xd4578), readl(bar+0xd457c),
++		next, desc->DMADONE, readl(bar+0xd4200), readl(bar+0xd4204),
++		readl(bar+0xd4208), readl(bar+0xd3610), readl(bar+0xd360c),
++		readl(bar+0xd3608), readl(bar+0xd3614), readl(bar+0xc1604),
++		nonzero, changed);
++	{
++		extern void pd2502_trace_clocks(struct ADAPTER *, int);
++		extern void pd2502_trace_root(int);
++
++		if ((us <= 0 || us >= 5000) &&
++		    (mtk_pcie_dump_link_info(0) & BIT(5))) {
++			pd2502_trace_root(us);
++			pd2502_trace_clocks(ad, us);
++		}
++	}
++	if (us > 0 && us < 180000) {
++		u32 saved = readl(bar + 0xb0990);
++		u32 mon2, mon18;
++		if (saved > 0xff)
++			return;
++		writel(2, bar + 0xb0990);
++		mon2 = readl(bar + 0xb0988);
++		writel(18, bar + 0xb0990);
++		mon18 = readl(bar + 0xb0988);
++		writel(saved, bar + 0xb0990);
++		readl(bar + 0xb0990);
++		pr_info("gen4m: bridge %dus mon2=%08x mon18=%08x arb=%x gals=%08x pending=%x\n",
++			us, mon2, mon18, readl(bar+0xb097c),
++			readl(bar+0xb096c), readl(bar+0x1d0d20));
++	}
++}
++
++void pd2502_finish_trace(struct ADAPTER *ad, bool start)
++{
++	if (!trace_finish)
++		return;
++	tracing_finish = start;
++	if (trace_flight && start)
++		flight_count = 0;
++	pd2502_rings(ad, start ? "before" : "after", start ? -1 : 0);
++	if (trace_flight && !start)
++		flight_dump(ad);
++}
++
+ uint32_t halRxWaitResponse(struct ADAPTER *prAdapter, uint8_t ucPortIdx,
+ 	uint8_t *pucRspBuffer, uint32_t u4MaxRespBufferLen,
+ 	uint32_t *pu4Length, uint32_t u4WaitingInterval,
+@@ -323,6 +550,10 @@
+ 	struct GLUE_INFO *prGlueInfo;
+ 	struct mt66xx_chip_info *prChipInfo;
+ 	uint32_t u4PktLen = 0, u4Time = 0, u4Cnt = 0;
++	static const u32 times[] = {500, 5000, 20000, 30000, 40000, 42000, 44000, 46000, 48000, 50000, 60000, 80000, 100000, 175000, 500000, 1100000};
++	u32 stage = 0;
++	u32 next_flight = 500;
++	u64 started = tracing_finish ? ktime_get_ns() : 0;
+ 	u_int8_t fgStatus;
+ 	u_int8_t ucNewPort;
+ 	u_int8_t fgIsTimeout = FALSE;
+@@ -360,6 +591,43 @@
+ 			return WLAN_STATUS_FAILURE;
+ 		}
+ 
++		/* Only for PATCH_FINISH. Observe RX7 with no register polling
++		 * for longer than the 156-159 ms reply on the stock phone.
++		 * Keep the regular timeout and normal event handling. */
++		if (started && quiet_rx && !stage && u4TimeoutValue >= 500 &&
++		    ucNewPort == RX_RING_EVT) {
++			struct RTMP_RX_RING *r = &prGlueInfo->rHifInfo.RxRing[RX_RING_EVT];
++
++			if (r->RxCpuIdx == 3 && r->u4RingSize > 4 &&
++			    r->Cell[4].AllocVa) {
++				struct RXD_STRUCT *d = r->Cell[4].AllocVa;
++				u32 elapsed = div_u64(ktime_get_ns() - started, 1000);
++
++				dma_rmb();
++				if (!d->DMADONE && elapsed < 225000) {
++					kalUdelay(u4WaitingInterval);
++					u4Cnt++;
++					continue;
++				}
++				pr_info("gen4m: RX7 local wait %uus done=%u polls=%u\n",
++					elapsed, d->DMADONE, u4Cnt);
++				while (stage < ARRAY_SIZE(times) && times[stage] < elapsed)
++					stage++;
++				if (!d->DMADONE)
++					pd2502_rings(prAdapter, "quiet", elapsed);
++			}
++		}
++		if (started && stage < ARRAY_SIZE(times)) {
++			u32 elapsed = div_u64(ktime_get_ns() - started, 1000);
++			if (trace_flight && elapsed >= next_flight && elapsed < 61000) {
++				flight_sample(prAdapter, elapsed);
++				next_flight = elapsed + 400;
++			}
++			if (elapsed >= times[stage]) {
++				pd2502_rings(prAdapter, "poll", elapsed);
++				stage++;
++			}
++		}
+ 		if (!prGlueInfo->u4ReadyFlag)
+ 			halCheckRxPollingMode(prAdapter, u4Time,
+ 					      u4TimeoutValue, u4Cnt);
+@@ -2091,7 +2359,7 @@
+ 		return;
+ 
+ #if CFG_SUPPORT_HRTIMER
+-	delay = ktime_set(0, u4Timeout * 1E6L);
++	delay = ktime_set(0, (u64)u4Timeout * NSEC_PER_MSEC);
+ 	hrtimer_start(&prHifInfo->rTxDelayTimer, delay,
+ 		HRTIMER_MODE_REL);
+ #else
+@@ -2303,9 +2571,8 @@
+ 
+ #if (CFG_SUPPORT_TX_DATA_DELAY == 1)
+ #if CFG_SUPPORT_HRTIMER
+-	hrtimer_init(&prHifInfo->rTxDelayTimer, CLOCK_MONOTONIC,
++	hrtimer_setup(&prHifInfo->rTxDelayTimer, halTxDelayTimeout, CLOCK_MONOTONIC,
+ 		HRTIMER_MODE_REL);
+-	prHifInfo->rTxDelayTimer.function = halTxDelayTimeout;
+ 	prHifInfo->rTxDelayTimerData = (unsigned long)prAdapter->prGlueInfo;
+ #else /* CFG_SUPPORT_HRTIMER == 0 */
+ #if (KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE)
+@@ -2313,7 +2580,6 @@
+ 	prHifInfo->rTxDelayTimerData = (unsigned long)prAdapter->prGlueInfo;
+ #else
+ 	init_timer(&prHifInfo->rTxDelayTimer);
+-	prHifInfo->rTxDelayTimer.function = halTxDelayTimeout;
+ 	prHifInfo->rTxDelayTimer.data = (unsigned long)prAdapter->prGlueInfo;
+ #endif
+ 	prHifInfo->rTxDelayTimer.expires =
+@@ -3741,7 +4007,7 @@
+ 						pTxRing->Cell[j].PacketPa,
+ 						0);
+ 			} else {
+-				if (prMemOps->unmapTxCmdBuf && pPacket)
++				if (prMemOps->unmapTxCmdBuf && pBuffer && pTxRing->Cell[j].PacketPa)
+ 					prMemOps->unmapTxCmdBuf(prHifInfo,
+ 						pTxRing->Cell[j].PacketPa,
+ 						pTxD->SDLen0);
+@@ -3778,6 +4044,10 @@
+ 					prHifInfo,
+ 					prRxCell->DmaBuf.AllocPa,
+ 					prRxCell->DmaBuf.AllocSize);
++				if (i == 1 && !j)
++					pr_info("gen4m: RX7 descriptor %08x event length %u\n",
++						((u32 *)prRxCell->AllocVa)[1],
++						get_unaligned_le16(prRxCell->DmaBuf.AllocVa));
+ 			}
+ 			prRxCell->DmaBuf.AllocVa = NULL;
+ 			if (prMemOps->freePacket && prRxCell->pPacket) {
+--- a/wlan/core/gen4m/os/linux/hif/common/hif_mem.c
++++ b/wlan/core/gen4m/os/linux/hif/common/hif_mem.c
+@@ -166,9 +166,9 @@
+  *******************************************************************************
+  */
+ static struct HIF_PREALLOC_MEM grMem;
++static unsigned long long gWifiRsvMemSize[WIFI_RSV_MEM_MAX_NUM];
+ #if CFG_SUPPORT_WIFI_RSV_MEM
+ #ifdef CONFIG_OF
+-static unsigned long long gWifiRsvMemSize[WIFI_RSV_MEM_MAX_NUM];
+ #endif /* CONFIG_OF */
+ /* Assume reserved memory size < BIT(32) */
+ static struct wifi_rsrv_mem wifi_rsrv_mems[WIFI_RSV_MEM_MAX_NUM][32];
+@@ -1265,7 +1265,7 @@
+ int halInitTxCmaNonCacheMem(struct platform_device *pdev)
+ {
+ 	halSetTxCmaDataPlatDev(pdev);
+-	pdev->dev.dma_coherent = false;
++	/* DMA attributes are owned by the PCI host. */
+ 
+ 	return 0;
+ }
+@@ -1365,6 +1365,8 @@
+ 	if (u4Num != TX_RING_CMD && u4Num != TX_RING_FWDL)
+ 		return true;
+ 
++	if (u4Idx >= TX_RING_CMD_SIZE)
++		return false;
+ 	prDmaBuf->AllocSize = HAL_TX_CMD_BUFF_SIZE;
+ 	if (u4Num == TX_RING_CMD) {
+ 		prDmaBuf->AllocPa = grMem.rTxCmdBuf[u4Idx].pa;
+@@ -1417,6 +1419,9 @@
+ {
+ 	struct RTMP_DMABUF *prDmaBuf = &prTxCell->DmaBuf;
+ 
++	if (!prDmaBuf->AllocVa || u4SrcLen1 > prDmaBuf->AllocSize ||
++	    u4SrcLen2 > prDmaBuf->AllocSize - u4SrcLen1)
++		return false;
+ 	memcpy(prDmaBuf->AllocVa, pucSrc1, u4SrcLen1);
+ 	if (pucSrc2 != NULL && u4SrcLen2 > 0)
+ 		memcpy(prDmaBuf->AllocVa + u4SrcLen1, pucSrc2, u4SrcLen2);
+@@ -1431,6 +1436,9 @@
+ 			 struct RTMP_DMABUF *prDmaBuf,
+ 			 uint8_t *pucDst, uint32_t u4Len)
+ {
++	if (pRxD->SDLen0 > prDmaBuf->AllocSize || pRxD->SDLen0 > u4Len)
++		return false;
++	u4Len = pRxD->SDLen0;
+ 	memcpy(pucDst, prDmaBuf->AllocVa, u4Len);
+ 
+ 	return true;
+@@ -2547,6 +2555,46 @@
+ 	return 0;
+ }
+ 
++/* Use the vendor command, FWDL and event copy paths. Keep each
++ * coherent allocation within the restricted pool's segment limit. */
++static int pd2502_buffers(struct device *dev, struct HIF_MEM *buf,
++			  unsigned int count, unsigned int size)
++{
++	unsigned int i;
++	dma_addr_t pa;
++	void *va;
++
++	if (!size || size > PAGE_SIZE)
++		return -EINVAL;
++	for (i = 0; i < count; i++) {
++		if (!(i % 16)) {
++			va = dmam_alloc_coherent(dev, 16 * PAGE_SIZE, &pa, GFP_KERNEL);
++			if (!va)
++				return -ENOMEM;
++		}
++		buf[i].va = va + (i % 16) * PAGE_SIZE;
++		buf[i].pa = pa + (i % 16) * PAGE_SIZE;
++	}
++	return 0;
++}
++
++int pd2502_prealloc(struct pci_dev *pdev, struct mt66xx_chip_info *chip)
++{
++	unsigned int nr = chip->bus_info->rx_evt_ring_size;
++	struct device *dev = &pdev->dev;
++
++	if (!nr || nr > RX_RING_MAX_SIZE)
++		return -EINVAL;
++	if (pd2502_buffers(dev, grMem.rTxCmdBuf, TX_RING_CMD_SIZE, HAL_TX_CMD_BUFF_SIZE) ||
++	    pd2502_buffers(dev, grMem.rTxFwdlBuf, TX_RING_CMD_SIZE, HAL_TX_CMD_BUFF_SIZE) ||
++	    pd2502_buffers(dev, grMem.rRxMemBuf[RX_RING_EVT], nr, RX_BUFFER_AGGRESIZE) ||
++	    pd2502_buffers(dev, grMem.rRxMemBuf[RX_RING_TXDONE0], nr, RX_BUFFER_AGGRESIZE))
++		return -ENOMEM;
++	dev_info(dev, "preallocated %u command/FWDL and %u RX event buffers\n",
++		 TX_RING_CMD_SIZE * 2, nr * 2);
++	return 0;
++}
++
+ static int halSetMemOpsPC(
+ 	struct HIF_MEM_OPS *prMemOps)
+ {
+@@ -2558,7 +2606,7 @@
+ 		WF_MEM_OP_TX_DATA_ZERO_COPY_PATH);
+ 
+ 	halSetMemOpsTxCmd(prMemOps,
+-		WF_MEM_OP_TX_CMD_ZERO_COPY_PATH);
++		WF_MEM_OP_TX_CMD_COPY_PATH);
+ 
+ 	halSetMemOpsTxDump(prMemOps,
+ 		WF_MEM_OP_TX_DUMP_NULL);
+@@ -2567,7 +2615,7 @@
+ 		WF_MEM_OP_RX_DATA_ZERO_COPY_PATH);
+ 
+ 	halSetMemOpsRxEvt(prMemOps,
+-		WF_MEM_OP_RX_EVT_ZERO_COPY_PATH);
++		WF_MEM_OP_RX_EVT_COPY_PATH);
+ 
+ 	halSetMemOpsRxDump(prMemOps,
+ 		WF_MEM_OP_RX_DUMP_NULL);
+@@ -2576,7 +2624,7 @@
+ 		WF_MEM_OP_EXT_BUF_ZERO_COPY_PATH);
+ 
+ 	halSetMemOpsRuntimeMem(prMemOps,
+-		WF_MEM_OP_RUNTIME_MEM_ZERO_COPY_PATH);
++		WF_MEM_OP_RUNTIME_MEM_NULL);
+ 
+ 	halSetMemOpsWifiMiscEmi(prMemOps,
+ 		WF_MEM_OP_WIFI_MISC_EMI_NULL);
+--- a/wlan/core/gen4m/os/linux/hif/common/kal_pdma.c
++++ b/wlan/core/gen4m/os/linux/hif/common/kal_pdma.c
+@@ -1862,6 +1862,10 @@
+ 	for (u4Count = 0; pRxD->DMADONE == 0; u4Count++) {
+ 		if (u4Count > DMA_DONE_WAITING_COUNT ||
+ 		    prGlueInfo->prAdapter->fgIsPwrOffProcIST) {
++			{
++				void __iomem *bar = prGlueInfo->prAdapter->chip_info->CSRBaseAddress;
++				pr_info("gen4m: dma tag=%08x host=%08x ext=%08x/%08x/%08x irq=%08x/%08x emi=%08x dmactrl=%08x\n", readl(bar+0x1d01a8), readl(bar+0xd7030), readl(bar+0xd42b0),readl(bar+0xd42b4),readl(bar+0xd42b8),readl(bar+0x1d0188),readl(bar+0x1d10f0), readl(bar+0xe0d1c), readl(bar+0xd4208));
++			}
+ 			kalWaitRxDmaDoneDebug(
+ 				prGlueInfo, prRxRing, pRxD, u2Port);
+ 			if (prDbgOps && prDbgOps->showPdmaInfo)
+--- a/wlan/core/gen4m/os/linux/hif/pcie/pcie.c
++++ b/wlan/core/gen4m/os/linux/hif/pcie/pcie.c
+@@ -1,3 +1,4 @@
++#include <linux/dma-map-ops.h>
+ // SPDX-License-Identifier: BSD-2-Clause
+ /*
+  * Copyright (c) 2021 MediaTek Inc.
+@@ -1105,7 +1106,7 @@
+ 
+ 	if (!pci_is_enabled(pdev)) {
+ 		DBGLOG(HAL, INFO, "pcie is disable\n");
+-		mtk_pcie_disable_data_trans(0);
++		wlanUpdateBusAccessStatus(TRUE);
+ 		goto exit;
+ 	}
+ 
+@@ -1126,7 +1127,7 @@
+ 	if (dump & BIT(10)) {
+ 		DBGLOG(HAL, WARN, "PCIE SDES/link down (%u)\n", dump);
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-		mtk_pcie_disable_data_trans(0);
++		wlanUpdateBusAccessStatus(TRUE);
+ 		fgIsPcieDataTransDisabled = TRUE;
+ #endif /* CFG_MTK_WIFI_PCIE_SUPPORT */
+ 		wlanUpdateBusAccessStatus(TRUE);
+@@ -1146,7 +1147,7 @@
+ 		DBGLOG(HAL, WARN, "PCIE link down (%u)\n", dump);
+ 		/* block PCIe access */
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-		mtk_pcie_disable_data_trans(0);
++		wlanUpdateBusAccessStatus(TRUE);
+ 		fgIsPcieDataTransDisabled = TRUE;
+ #endif /* CFG_MTK_WIFI_PCIE_SUPPORT */
+ 		wlanUpdateBusAccessStatus(TRUE);
+@@ -1174,7 +1175,7 @@
+ 		else if (dump & BIT(7)) {
+ 			/* block PCIe access */
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-			mtk_pcie_disable_data_trans(0);
++			wlanUpdateBusAccessStatus(TRUE);
+ #endif
+ 			fgNeedReset = TRUE;
+ 			wlanUpdateBusAccessStatus(TRUE);
+@@ -1908,7 +1909,7 @@
+ 	if (pdev->dev.cma_area == NULL) {
+ 		DBGLOG(INIT, ERROR,
+ 			"Failed to set cma, user Kernel mem dma_coherent: %u\n",
+-			pdev->dev.dma_coherent);
++			dev_is_dma_coherent(&pdev->dev));
+ 		goto exit;
+ 	}
+ 
+@@ -1974,6 +1975,7 @@
+  * \return void
+  */
+ /*----------------------------------------------------------------------------*/
++static atomic_t pd2502_tried = ATOMIC_INIT(0);
+ static int mtk_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ {
+ 	struct mt66xx_hif_driver_data *prDriverData;
+@@ -1981,6 +1983,8 @@
+ 	void __iomem * const *iomap_table;
+ 	int ret = 0, i;
+ 
++	if (atomic_xchg(&pd2502_tried, 1))
++		return -ENODEV;
+ 	ASSERT(pdev);
+ 	ASSERT(id);
+ 
+@@ -2037,7 +2041,7 @@
+ 	if (ret < 0)
+ 		goto err_free_iomap;
+ 
+-	ret = dma_set_mask(&pdev->dev,
++	ret = dma_set_mask_and_coherent(&pdev->dev,
+ 		DMA_BIT_MASK(prChipInfo->bus_info->u4DmaMask));
+ 	if (ret != 0) {
+ 		DBGLOG(INIT, INFO,
+@@ -2058,9 +2062,26 @@
+ 	pci_set_drvdata(pdev, (void *)prDriverData);
+ 
+ #if (CFG_MTK_ANDROID_WMT == 0)
+-	emi_mem_init(prChipInfo, pdev);
++	ret = emi_mem_init(prChipInfo, pdev);
++	if (ret || !prChipInfo->CSRBaseAddress || i != 0 ||
++	    pci_resource_len(pdev, i) < SZ_2M) {
++		ret = ret ?: -ENXIO;
++		goto err_free_irq_vectors;
++	}
++	if (!pfWlanProbe) {
++		pr_info("gen4m: PCI, MSI, BAR0, EMI and misc mapped successfully\n");
++		ret = -ENODEV;
++		goto err_free_irq_vectors;
++	}
+ #endif
+ 
++	{
++		extern int pd2502_prealloc(struct pci_dev *, struct mt66xx_chip_info *);
++		ret = pd2502_prealloc(pdev, prChipInfo);
++		if (ret)
++			goto err_free_irq_vectors;
++	}
++	pr_info("gen4m: entering wlanProbe\n");
+ 	if (pfWlanProbe((void *) pdev,
+ 		(void *) prDriverData) != WLAN_STATUS_SUCCESS) {
+ 		DBGLOG(INIT, INFO, "pfWlanProbe fail!\n");
+@@ -2086,7 +2107,8 @@
+ #endif
+ 
+ err_free_iomap:
+-	pcim_iounmap_regions(pdev, BIT(0));
++	pci_clear_master(pdev);
++	pcim_iounmap_region(pdev, i);
+ 
+ out:
+ #if CFG_SUPPORT_MULTI_CARD
+@@ -2125,7 +2147,7 @@
+ #if CFG_SUPPORT_MULTI_CARD
+ 	wlanDestroyDriverData(prDriverData);
+ #endif
+-	pcim_iounmap_regions(pdev, BIT(0));
++	pcim_iounmap_region(pdev, 0);
+ }
+ 
+ static int mtk_pci_suspend(struct pci_dev *pdev, pm_message_t state)
+@@ -2551,7 +2573,7 @@
+ #endif /* CFG_MTK_WIFI_TX_CMA_MEM_NON_CACHE */
+ 
+ #if (CFG_MTK_WIFI_PCIE_SUPPORT) && (CFG_PRELOADER_PMIC_EN_PU == 1)
+-	mtk_pcie_remove_port(0);
++	/* Root port remains registered. */
+ #endif
+ 
+ 	return ret;
+@@ -3477,59 +3499,9 @@
+ 	uint32_t u4WifiUser)
+ {
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-	uint8_t voteResult = TRUE;
+-	int32_t u4VoteState = 0;
+-	int32_t err = 0;
+-
+-	if (!prAdapter) {
+-		DBGLOG(HAL, ERROR, "adapter null\n");
+-		return;
+-	}
+-
+-	if (u4WifiUser >= PCIE_VOTE_USER_NUM) {
+-		DBGLOG(HAL, ERROR,
+-			"vote user undefined[%d]\n", u4WifiUser);
+-		return;
+-	}
+-
+-	spin_lock_bh(
+-		&prAdapter->prGlueInfo->rSpinLock[SPIN_LOCK_PCIE_VOTE]);
+-
+-	if (enable) {
+-		/* set bit to 0 to vote enable */
+-		prAdapter->prGlueInfo->rHifInfo.u4VoteState &=
+-			~BIT(u4WifiUser);
+-	} else {
+-		/* set bit to 1 to vote disable */
+-		prAdapter->prGlueInfo->rHifInfo.u4VoteState |=
+-			BIT(u4WifiUser);
+-	}
+-
+-	DBGLOG(HAL, TRACE,
+-		"enable[%d], user[%d], Vote state[0x%08X]\n",
+-		enable, u4WifiUser,
+-		prAdapter->prGlueInfo->rHifInfo.u4VoteState);
+-
+-	u4VoteState = prAdapter->prGlueInfo->rHifInfo.u4VoteState;
+-
+-	/* if all bits are 0's, means all vote to enable hw ctrl */
+-	if (!u4VoteState)
+-		voteResult = TRUE;
+-	else
+-		voteResult = FALSE;
+-
+-	/* vote to enable/disable hw mode */
+-	err = mtk_pcie_hw_control_vote(0, voteResult, 1);
+-	if (err) {
+-		DBGLOG(HAL, ERROR,
+-			"hw control mode err[%d]\n", err);
++	/* No Android hardware-mode handoff on the always-on Linux host. */
++	if (prAdapter && !(mtk_pcie_dump_link_info(0) & BIT(5)))
+ 		wlanUpdateBusAccessStatus(TRUE);
+-		GL_DEFAULT_RESET_TRIGGER(prAdapter,
+-			RST_PCIE_NOT_READY);
+-	}
+-
+-	spin_unlock_bh(
+-		&prAdapter->prGlueInfo->rSpinLock[SPIN_LOCK_PCIE_VOTE]);
+ #endif /* CFG_MTK_WIFI_PCIE_SUPPORT */
+ }
+ 
+@@ -3538,19 +3510,15 @@
+ 	int ret = 0;
+ 
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-	/*
+-	 * Due to connsys chip may be powered on before platform is powered on,
+-	 * need to remove pcie port first to ensure no resource is occupied.
+-	 */
+-	mtk_pcie_remove_port(0);
+-	ret = mtk_pcie_probe_port(0);
++	/* Linux owns the live controller and enumerates the endpoint. */
++	ret = (mtk_pcie_dump_link_info(0) & BIT(5)) ? 0 : -ENOLINK;
+ 	if (ret) {
+ #if (CFG_HW_DETECT_REPORT == 1)
+ 		if (ret == 0x1 || ret == 0x1000001)
+ 			conn_dbg_add_log(CONN_DBG_LOG_TYPE_HW_ERR,
+ 				"wifi chip error");
+ #endif
+-		DBGLOG(HAL, ERROR, "mtk_pcie_probe_port failed, ret=%d\n",
++		DBGLOG(HAL, ERROR, "PCIe link unavailable, ret=%d\n",
+ 			ret);
+ #if CFG_HDM_WIFI_SUPPORT
+ 		HdmWifi_SysfsInit();
+@@ -3570,7 +3538,7 @@
+ 		DBGLOG(HAL, ERROR, "pci_register_driver failed, ret=%d\n",
+ 			ret);
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-		mtk_pcie_remove_port(0);
++		/* Root port remains registered. */
+ #endif
+ 		return ret;
+ 	}
+@@ -3614,7 +3582,7 @@
+ exit_dump:
+ 		pci_unregister_driver(&mtk_pci_driver);
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-		mtk_pcie_remove_port(0);
++		/* Root port remains registered. */
+ #endif
+ 		ret = -EINVAL;
+ 	}
+@@ -3629,7 +3597,7 @@
+ 		g_fgDriverProbed = FALSE;
+ 	}
+ #if CFG_MTK_WIFI_PCIE_SUPPORT
+-	mtk_pcie_remove_port(0);
++	/* Root port remains registered. */
+ #endif
+ }
+ 
+@@ -3743,7 +3711,7 @@
+ #if (CFG_WIFI_DX3_TC10SP == 0)
+ #if defined(CFG_MTK_WIFI_PCIE_SUPPORT) && CFG_MTK_ANDROID_WMT
+ 	DBGLOG(HAL, DEBUG, "notify PCIE PD\n");
+-	mtk_pcie_pinmux_select(0, PCIE_PINMUX_PD);
++	/* Pin control stays with the host driver. */
+ #endif
+ #endif
+ }
+@@ -4097,3 +4065,13 @@
+ 	return WLAN_STATUS_SUCCESS;
+ }
+ #endif /* CFG_SUPPORT_MULTI_CARD */
++
++int pd2502_probe_only(void)
++{
++	int ret;
++	mtk_pci_driver.probe = mtk_pci_probe;
++	ret = pci_register_driver(&mtk_pci_driver);
++	if (!ret)
++		pci_unregister_driver(&mtk_pci_driver);
++	return ret ?: -ENODEV;
++}
+--- a/wlan/core/gen4m/os/linux/include/gl_cfg80211.h
++++ b/wlan/core/gen4m/os/linux/include/gl_cfg80211.h
+@@ -829,7 +829,7 @@
+ int mtk_cfg80211_tx_control_port(struct wiphy *wiphy, struct net_device *dev,
+ 				 const u8 *buf, size_t len,
+ 				 const u8 *dest, __be16 proto, bool unencrypted,
+-				 int link_id, u64 *cookie);
++				 int link_id, u64 cookie);
+ #endif
+ 
+ int mtk_IsP2PNetDevice(struct GLUE_INFO *prGlueInfo,
+--- a/wlan/core/gen4m/os/linux/plat/mt6993/plat_priv.c
++++ b/wlan/core/gen4m/os/linux/plat/mt6993/plat_priv.c
+@@ -55,7 +55,6 @@
+ #include <linux/pinctrl/consumer.h>
+ #include "wlan_pinctrl.h"
+ 
+-extern uint32_t (*wlan_cur_cpumask_req_hook)(void);
+ 
+ static uint32_t u4EmiMetOffset = 0x18000;
+ static uint32_t u4ProjectId = 6993;
+@@ -877,7 +876,6 @@
+ 		eCurrBoost = ENUM_CPU_BOOST_STATUS_LV0;
+ 		kalUpdateBoostInfo(prAdapter);
+ 		kalSetCpuBoost(prAdapter, &rBoostInfo[eCurrBoost]);
+-		wlan_cur_cpumask_req_hook = kalGetCurCpuMask;
+ 	}
+ }
+ 
+--- /dev/null
++++ b/wlan/core/gen4m/pd2502.c
+@@ -0,0 +1,296 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Use the existing Linux root port. Never remove or power-cycle it. */
++#include <linux/io.h>
++#include <linux/delay.h>
++#include <linux/of_address.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/pci.h>
++#include <linux/module.h>
++#include <linux/swiotlb.h>
++#include <pcie-mediatek-gen3.h>
++
++static void __iomem *rc;
++static struct pci_dev *wifi;
++
++u32 mtk_pcie_dump_link_info(int port)
++{
++	u32 status, ltssm, irq;
++
++	if (port || !rc || !wifi || pci_channel_offline(wifi))
++		return BIT(10);
++	status = readl(rc + 0x154);
++	if (status == U32_MAX || !(status & BIT(8)))
++		return BIT(10);
++	ltssm = readl(rc + 0x150);
++	irq = readl(rc + 0x184);
++	return ((ltssm >> 24) & 31) | BIT(5) |
++		((irq & GENMASK(18, 17)) ? BIT(6) : 0);
++}
++
++/* Vendor root port status. Caller has checked link and BAR access. */
++void pd2502_trace_root(int us)
++{
++	if (!(mtk_pcie_dump_link_info(0) & BIT(5)))
++		return;
++	pr_info("gen4m: root %dus resources=%x req=%x ltssm=%x l1pm=%x pending=%x axi_err=%x tlp_err=%x\n",
++		us, readl(rc+0xd28), readl(rc+0xd2c), (readl(rc+0x150) >> 24) & 31,
++		(readl(rc+0x19c) >> 8) & 7, readl(rc+0x1d4),
++		readl(rc+0xe08), readl(rc+0xe48));
++}
++
++int mtk_pcie_ep_set_info(int port, struct handshake_info *params)
++{
++	if (port || !params || params->feature_id != PCIE_TAG_CTRL)
++		return -EOPNOTSUPP;
++	if (!(mtk_pcie_dump_link_info(port) & BIT(5)))
++		return -ENOLINK;
++	/* The MT6993 host sets the tag bit before PCI enumeration. */
++	return (readl(rc + 0x3d0) & BIT(3)) ? 0 : -EIO;
++}
++
++static bool vivo_mps;
++module_param(vivo_mps, bool, 0400);
++static int old_mps;
++
++/* Mirror mt6653InitPcieInt on this handset only. Does not enable L1SS. */
++static bool vivo_l1ss_select;
++module_param(vivo_l1ss_select, bool, 0400);
++static bool changed_select;
++
++static int pd2502_mac_select(void)
++{
++	u32 val;
++
++	if (!vivo_l1ss_select)
++		return 0;
++	if (!rc || !wifi || !old_mps || !(mtk_pcie_dump_link_info(0) & BIT(5)))
++		return -ENOLINK;
++	val = readl(rc + 0x74);
++	if (val != 0x10021000 && val != 0x18021000)
++		return -EINVAL;
++	if (!(val & BIT(27))) {
++		changed_select = true;
++		writel(val | BIT(27), rc + 0x74);
++	}
++	val = readl(rc + 0x74);
++	pr_info("gen4m: MAC select=%08x changed=%u\n", val, changed_select);
++	return val == 0x18021000 ? 0 : -EIO;
++}
++
++static void restore_mac_select(void)
++{
++	u32 val;
++
++	if (!changed_select)
++		return;
++	val = readl(rc + 0x74);
++	if (val == 0x18021000)
++		writel(val & ~BIT(27), rc + 0x74);
++	val = readl(rc + 0x74);
++	pr_info("gen4m: MAC restored=%08x\n", val);
++	changed_select = false;
++}
++
++static int pd2502_set_payload(void)
++{
++	struct pci_dev *rp = pci_upstream_bridge(wifi);
++	u16 cmd;
++
++	if (!vivo_mps)
++		return 0;
++	if (!rp || pci_pcie_type(rp) != PCI_EXP_TYPE_ROOT_PORT ||
++	    !list_is_singular(&wifi->bus->devices) ||
++	    rp->pcie_mpss < 2 || wifi->pcie_mpss < 2 ||
++	    pci_read_config_word(wifi, PCI_COMMAND, &cmd) ||
++	    (cmd & PCI_COMMAND_MASTER) || pcie_get_mps(rp) != pcie_get_mps(wifi))
++		return -EINVAL;
++	old_mps = pcie_get_mps(rp);
++	if (pcie_set_mps(rp, 512) || pcie_get_mps(rp) != 512 ||
++	    pcie_set_mps(wifi, 512) || pcie_get_mps(wifi) != 512)
++		return -EIO;
++	pr_info("gen4m: MPS %d -> 512 on root and endpoint, RC control=%08x\n",
++		old_mps, readl(rc + 0x74));
++	return pd2502_mac_select();
++}
++
++void pd2502_release_host(void)
++{
++	restore_mac_select();
++	if (old_mps) {
++		struct pci_dev *rp = pci_upstream_bridge(wifi);
++		if (pcie_set_mps(wifi, old_mps) || pcie_get_mps(wifi) != old_mps ||
++		    pcie_set_mps(rp, old_mps) || pcie_get_mps(rp) != old_mps)
++			pr_err("gen4m: could not restore MPS\n");
++		else
++			pr_info("gen4m: MPS restored to %d\n", old_mps);
++		old_mps = 0;
++	}
++	if (rc)
++		iounmap(rc);
++	rc = NULL;
++	pci_dev_put(wifi);
++	wifi = NULL;
++}
++
++unsigned int mt6653_emi;
++int pd2502_claim_host(void)
++{
++	struct pci_host_bridge *host;
++	struct device_node *np;
++	struct resource res = {};
++	int ret = -ENODEV;
++
++	if (!of_machine_is_compatible("vivo,pd2502"))
++		return -ENODEV;
++	wifi = pci_get_domain_bus_and_slot(0, 1, PCI_DEVFN(0, 0));
++	if (!wifi)
++		return -ENODEV;
++	if (wifi->vendor != PCI_VENDOR_ID_MEDIATEK || wifi->device != 0x6653 ||
++	    wifi->driver || !is_swiotlb_for_alloc(&wifi->dev))
++		goto fail;
++	host = pci_find_host_bridge(wifi->bus);
++	if (!host || !host->dev.parent)
++		goto fail;
++	np = host->dev.parent->of_node;
++	if (!of_device_is_compatible(np, "mediatek,mt6993-pcie") ||
++	    !of_property_read_bool(np, "mediatek,axi-tag") ||
++	    of_reserved_mem_region_to_resource(np, 0, &res) ||
++	    !(((res.start == 0xeb800000 || res.start == 0xe7800000) && resource_size(&res) == SZ_8M) ||
++	      ((mt6653_emi == 0xe5000000 || mt6653_emi == 0xe9000000 || mt6653_emi == 0xea000000) &&
++	       res.start == mt6653_emi + 0x1700000 && resource_size(&res) == 0x1900000)) ||
++	    of_address_to_resource(np, 0, &res) ||
++	    res.start != 0x16910000 || resource_size(&res) < SZ_4K)
++		goto fail;
++	rc = ioremap(res.start, SZ_4K);
++	if (!rc)
++		goto fail;
++	ret = -ENOLINK;
++	if (!(mtk_pcie_dump_link_info(0) & BIT(5)))
++		goto fail;
++	if (!(readl(rc + 0x3d0) & BIT(3)))
++		goto fail;
++	ret = pd2502_set_payload();
++	if (ret)
++		goto fail;
++	return 0;
++fail:
++	pd2502_release_host();
++	return ret;
++}
++
++#include <linux/module.h>
++#include <linux/wireless.h>
++/* Legacy WEXT is absent in 7.3. cfg80211 delivers nl80211 events. */
++void wireless_send_event(struct net_device *dev, unsigned int cmd,
++			 union iwreq_data *data, const char *extra) {}
++
++module_param(mt6653_emi, uint, 0400);
++static void __iomem *misc_map;
++int pd2502_reservations(struct pci_dev *pdev)
++{
++	struct resource misc = DEFINE_RES_MEM(mt6653_emi + 0x1600000, 0x9a100);
++	void __iomem *map;
++
++	if (pdev != wifi || (mt6653_emi != 0xe5000000 && mt6653_emi != 0xe9000000 && mt6653_emi != 0xea000000))
++		return -EINVAL;
++	map = devm_ioremap_resource(&pdev->dev, &misc);
++	misc_map = map;
++	return PTR_ERR_OR_ZERO(map);
++}
++
++int pd2502_prepare_emi(void __iomem *bar)
++{
++	u32 tag = readl(bar + 0x1d01a8);
++	if (tag == U32_MAX || IS_ERR_OR_NULL(misc_map))
++		return -EIO;
++	memset_io(misc_map, 0, 0x9a100);
++	if (readl(misc_map) || readl(misc_map + 0x9a0fc))
++		return -EIO;
++	pr_info("gen4m: preparing EMI tag=%08x host=%08x ext0=%08x\n",
++		tag, readl(bar + 0xd7030), readl(bar + 0xd42b0));
++	writel(0x2040006, bar + 0x1d01a8);
++	writel(mt6653_emi >> 16, bar + 0xe0d1c);
++	writel(SZ_8M + SZ_4M, bar + 0x1ab2e0);
++	writel((mt6653_emi + 0x1600000) >> 16, bar + 0x1ab2ec);
++	writel(0x9a100, bar + 0x1ab2e4);
++	if (!(readl(bar + 0x1d01a8) & BIT(1)) ||
++	    readl(bar + 0xe0d1c) != mt6653_emi >> 16 ||
++	    readl(bar + 0x1ab2e0) != SZ_8M + SZ_4M ||
++	    readl(bar + 0x1ab2ec) != (mt6653_emi + 0x1600000) >> 16 ||
++	    readl(bar + 0x1ab2e4) != 0x9a100)
++		return -EIO;
++	return 0;
++}
++
++static bool drain_fwdl;
++module_param(drain_fwdl, bool, 0400);
++
++int pd2502_wait_download(void __iomem *bar)
++{
++	u32 host, dev;
++	int i;
++
++	if (!drain_fwdl)
++		return 0;
++	if (!bar || !(mtk_pcie_dump_link_info(0) & BIT(5)))
++		return -ENOLINK;
++	host = readl(bar + 0xd4408);
++	if (!host || host >= 512)
++		return -EINVAL;
++	/* Wait for the FWDL consumer before submitting PATCH_FINISH on TX15. */
++	for (i = 0; i < 200; i++) {
++		if (!(mtk_pcie_dump_link_info(0) & BIT(5)))
++			return -ENOLINK;
++		dev = readl(bar + 0xd440c);
++		if (dev == host) {
++			pr_info("gen4m: FWDL drained at %u after %d polls\n", host, i + 1);
++			return 0;
++		}
++		if (dev >= 512)
++			return -EIO;
++		udelay(50);
++	}
++	return -ETIMEDOUT;
++}
++
++int pd2502_check_patch(void __iomem *bar)
++{
++	u32 tag, emi, size, misc, size2;
++	if (!(mtk_pcie_dump_link_info(0) & BIT(5)))
++		return -ENOLINK;
++	{
++		u32 old = readl(bar + 0xb0990), i;
++		pr_info("gen4m: PCIe outstanding=%x pend=%x/%x AXI errors=%x/%x/%x TLP=%x sleep=%x/%x\n",
++			readl(bar+0x1d0d20), readl(bar+0x1d01d0), readl(bar+0x1d01d4),
++			readl(bar+0x1d0e08), readl(bar+0x1d0e18), readl(bar+0x1d0e28),
++			readl(bar+0x1d0e48), readl(bar+0xb0970), readl(bar+0xb0974));
++		pr_info("gen4m: WF2AP gals=%08x arb=%08x detect=%08x/%08x\n",
++			readl(bar+0xb096c), readl(bar+0xb097c),
++			readl(bar+0xb0980), readl(bar+0xb0984));
++		if (old <= 0xff) {
++			for (i = 0; i <= 0x39; i++) {
++				if (i >= 10 && ((i & 15) < 2 || (i & 15) > 9))
++					continue;
++				writel(i, bar + 0xb0990);
++				pr_info("gen4m: monitor %u=%x%08x\n", i,
++					readl(bar+0xb098c) & 15, readl(bar+0xb0988));
++			}
++			writel(old, bar + 0xb0990);
++			readl(bar + 0xb0990);
++		}
++	}
++	tag = readl(bar + 0x1d01a8);
++	emi = readl(bar + 0xe0d1c);
++	size = readl(bar + 0x1ab2e0);
++	misc = readl(bar + 0x1ab2ec);
++	size2 = readl(bar + 0x1ab2e4);
++	pr_info("gen4m: EP tag %08x EMI %x/%x misc %x/%x\n",
++		tag, emi, size, misc, size2);
++	pr_info("gen4m: RC tag=%x resource=%x pending=%x axi=%x/%x error=%x/%x/%x credits=%x/%x\n",
++		readl(rc+0x3d0), readl(rc+0xd28), readl(rc+0x1d4),
++		readl(rc+0xe00), readl(rc+0xe08), readl(rc+0xe40),
++		readl(rc+0xe44), readl(rc+0xe48), readl(rc+0xd30), readl(rc+0xd34));
++	return (tag & BIT(1)) && emi == mt6653_emi >> 16 &&
++		size == 0xc00000 && misc == (mt6653_emi + 0x1600000) >> 16 &&
++		size2 == 0x9a100 ? 0 : -EIO;
++}

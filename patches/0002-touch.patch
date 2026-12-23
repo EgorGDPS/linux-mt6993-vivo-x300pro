@@ -1,5 +1,5 @@
 diff --git a/drivers/input/touchscreen/goodix_berlin_core.c b/drivers/input/touchscreen/goodix_berlin_core.c
-index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a024928053f62aaa3 100644
+index c2d5b8929..3ed45d162 100644
 --- a/drivers/input/touchscreen/goodix_berlin_core.c
 +++ b/drivers/input/touchscreen/goodix_berlin_core.c
 @@ -29,10 +29,13 @@
@@ -16,7 +16,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
  #include <linux/unaligned.h>
  
  #include "goodix_berlin.h"
-@@ -58,6 +61,19 @@
+@@ -58,6 +61,28 @@
  
  #define GOODIX_BERLIN_IC_INFO_MAX_LEN		SZ_1K
  
@@ -24,19 +24,28 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
 +#define GOODIX_THP_MAX_SEN			64
 +#define GOODIX_THP_MUTUAL_SUBHDR_LEN		4
 +#define GOODIX_THP_NOISE_FLOOR			10
-+#define GOODIX_THP_PEAK_MIN			70
-+#define GOODIX_THP_HOLD_MIN			50
 +#define GOODIX_THP_HOLD_RADIUS			70 /* one PD2502 electrode pitch */
 +#define GOODIX_THP_JITTER			9  /* half a millimetre */
 +#define GOODIX_THP_POS4_MIN			45
-+#define GOODIX_THP_NBR_GE20_MIN			2
 +#define GOODIX_THP_EDGE_INSET_FP		77 /* ~0.30 channel * 256 */
 +#define GOODIX_THP_SLOT_DMAX			350
++
++/*
++ * Signal strength of a finger on PD2502: deliberate taps peak at 385..540, a
++ * finger hovering just above the glass mostly stays below 170.
++ */
++static int thp_peak_min = 170;
++module_param(thp_peak_min, int, 0644);
++MODULE_PARM_DESC(thp_peak_min, "signal needed to start a contact");
++
++static int thp_hold_min = 100;
++module_param(thp_hold_min, int, 0644);
++MODULE_PARM_DESC(thp_hold_min, "signal needed to keep a contact");
 +
  #define GOODIX_BERLIN_CHECKSUM_SIZE		sizeof(u16)
  
  struct goodix_berlin_fw_version {
-@@ -174,6 +190,14 @@ struct goodix_berlin_core {
+@@ -174,6 +199,14 @@ struct goodix_berlin_core {
  
  	/* Runtime parameters extracted from IC_INFO buffer  */
  	u32 touch_data_addr;
@@ -51,7 +60,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
  
  	const struct goodix_berlin_ic_data *ic_data;
  
-@@ -329,9 +353,11 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
+@@ -329,9 +362,11 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
  	offset += sizeof(struct goodix_berlin_ic_info_feature);
  
  	/* IC_INFO Parameters, variable width structure */
@@ -65,7 +74,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
  
  #define ADVANCE_LE16_PARAMS()				\
  	do {						\
-@@ -349,6 +375,32 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
+@@ -349,6 +384,32 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
  
  	misc = (struct goodix_berlin_ic_info_misc *)&data[offset];
  	cd->touch_data_addr = le32_to_cpu(misc->touch_data_addr);
@@ -98,7 +107,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
  
  	return 0;
  
-@@ -514,6 +566,247 @@ static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
+@@ -514,6 +575,252 @@ static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
  	return 0;
  }
  
@@ -147,11 +156,12 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
 +		for (c = 0; c < sen; c++) {
 +			int idx = r * sen + c;
 +			int v = cells[idx];
-+			int pos4 = 0, cnt8_ge20 = 0;
++			int pos4 = 0;
++			bool has_nbr = false;
 +			bool is_peak = true;
 +			int dr, dc;
 +
-+			if (v < GOODIX_THP_HOLD_MIN)
++			if (v < thp_hold_min)
 +				continue;
 +
 +			for (dr = -1; dr <= 1 && is_peak; dr++) {
@@ -175,12 +185,16 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
 +					if ((dr == 0 || dc == 0) && nv > 0)
 +						pos4 += nv;
 +					if (nv >= 20)
-+						cnt8_ge20++;
++						has_nbr = true;
 +				}
 +			}
 +
-+			if (!is_peak || pos4 < GOODIX_THP_POS4_MIN ||
-+			    cnt8_ge20 < GOODIX_THP_NBR_GE20_MIN)
++			/*
++			 * Reject lone spikes. Do not ask for two strong
++			 * neighbours: at the panel edge a held finger flickers
++			 * between one and two and would tap repeatedly.
++			 */
++			if (!is_peak || pos4 < GOODIX_THP_POS4_MIN || !has_nbr)
 +				continue;
 +
 +			if (n_peaks < GOODIX_BERLIN_MAX_TOUCH) {
@@ -265,7 +279,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
 +			pos[i].y = goodix_berlin_scale_coord(peaks[i].c, 1, sen,
 +							     props->max_y);
 +		}
-+		weak[i] = peaks[i].val < GOODIX_THP_PEAK_MIN;
++		weak[i] = peaks[i].val < thp_peak_min;
 +		major[i] = clamp_t(int, peaks[i].val / 8, 10, 255);
 +	}
 +
@@ -346,7 +360,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
  static irqreturn_t goodix_berlin_irq(int irq, void *data)
  {
  	struct goodix_berlin_core *cd = data;
-@@ -565,8 +858,11 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
+@@ -565,8 +872,11 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
  		goto out;
  	}
  
@@ -359,7 +373,7 @@ index c2d5b892958d79dd605d56c7c9fd5350a0963c5e..29ada4aa826305fed3b60a8a02492805
  
  	if (!goodix_berlin_checksum_valid((u8 *)&cd->event.hdr,
  					  GOODIX_BERLIN_HEADER_SIZE)) {
-@@ -633,11 +929,12 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
+@@ -633,11 +943,12 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
  	 * resolution does not matter much since we set INPUT_PROP_DIRECT.
  	 * Set it to 10 to ensure userspace isn't off by an order of magnitude.
  	 */
