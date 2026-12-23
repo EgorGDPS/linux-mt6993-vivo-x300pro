@@ -4,6 +4,10 @@
 
 **What works and what does not: [STATUS.md](STATUS.md)**
 
+> ⚠️ **Disclaimer:** This is an unofficial hobby port with no warranty. Flashing it, or changing the bootloader, can
+> lose data or leave the phone unable to start. You do it at your own risk. It is not affiliated with
+> or endorsed by vivo or MediaTek.
+
 > **Branch `linux-7.4`: for Linux `v7.4-rc7` only.** Each kernel version has its own branch.
 > `files/` holds only files that kernel does not have; every change to an existing file is in `patches/`.
 >
@@ -11,7 +15,7 @@
 > on PD2502 is not part of this repository. Its changes for 7.4 and the PD2502 antenna table are in
 > `pmos/mt6653-experiment/wlan-7.4.patch`.
 >
-> Linux 7.3 is retired (branch `linux-7.3-retired`): all new work happens on 7.4.
+> Linux 7.3 is retired (branch `linux-7.3`, unmaintained): all new work happens on 7.4.
 
 Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of the generic MediaTek MT6993 SoC tree ([EgorGDPS/linux-mt6993](https://github.com/EgorGDPS/linux-mt6993)).
 
