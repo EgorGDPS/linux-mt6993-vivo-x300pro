@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (MT6993) sensors: acceleration, rotation, compass, light, proximity"
+
+depend() {
+	need localmount
+	after kmod-sets udev
+	before iio-sensor-proxy greetd
+}
+
+start() {
+	ebegin "Loading SCP sensor driver"
+	grep -q "^mt6993_scp_sensors " /proc/modules ||
+		insmod /usr/local/lib/mt6993/mt6993_scp_sensors.ko
+	eend $? || return 1
+	# Kernels without the backlight scale fix: Phosh would make the screen nearly black.
+	scale=$(readlink -f /sys/class/backlight/mt6993-disp)/scale
+	if [ "$(cat "$scale" 2>/dev/null)" = unknown ]; then
+		echo non-linear > /run/backlight-scale
+		mount --bind /run/backlight-scale "$scale"
+	fi
+	return 0
+}
+
+stop() {
+	ebegin "Removing SCP sensor driver"
+	! grep -q "^mt6993_scp_sensors " /proc/modules || rmmod mt6993_scp_sensors
+	eend $?
+}
