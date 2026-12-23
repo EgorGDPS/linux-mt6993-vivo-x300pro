@@ -52,8 +52,12 @@ scripts/build.sh            # needs gcc-aarch64-linux-gnu, kernel build tools, c
 
 It uses `configs/pd2502.config`, the exact configuration of the test phone's kernel. Use that
 file and not `defconfig` plus `mt6993.config`: those give a kernel for the generic tree, with
-another display driver and another init. Built with the same compiler (GCC 15.2.0), the kernel
-differs from the installed one only in the build time and build IDs.
+another display driver and another init.
+
+How close it is, built with the same compiler (GCC 15.2.0): with the same init archive, the kernel
+differs from the installed one only in the build time and build IDs. The script downloads Alpine's
+current BusyBox, so a fresh build carries a newer package build of the same version (1.38.0 when
+last checked) and is not byte-identical. An image built this way was started on the test phone.
 
 Some files belong to vivo or MediaTek and are not here. `scripts/get-phone-files.sh` takes
 them from your own phone, see [FIRMWARE.md](FIRMWARE.md).
