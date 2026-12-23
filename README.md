@@ -68,11 +68,12 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | Touch, haptics, torch, backlight | drivers start, not tried by hand | work |
 | Battery and charger | reported, charging | reported, charging |
 | Speakers | sound card appears, not listened to | test sound plays |
+| SMS and calls ([pmos/modem](pmos/modem)) | not tested | SMS works; calls work on 2G/3G |
+| Sensors ([files/sensors](files/sensors)) | not tested | rotation and automatic brightness work; proximity does not |
 | Microphones | not tested | recording works on all three, speech clear on the main one |
 | Bluetooth ([files/bluetooth](files/bluetooth)) | music playback works | pairing and music playback work; headset microphone does not |
 
-Not set up at either level: CPU frequency scaling and the hardware clock. SMS and
-calls are untested.
+Not set up at either level: CPU frequency scaling and the hardware clock.
 
 **Changing the bootloader can leave the phone unable to start.** Keep a copy of
 the current `lk` partition of the slot you change, and keep a working second slot.
