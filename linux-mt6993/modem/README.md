@@ -4,7 +4,8 @@ Out-of-tree modules and userspace that boot the MediaTek MD1 modem on mainline
 Linux and carry mobile data (LTE + 5G NSA) through ModemManager.
 
 Tested only on vivo X300 Pro (`PD2502`, early silicon, `sw_ver` 1) on Linux 7.3 and 7.4,
-about 99 Mbit/s down and 39 up. SMS and calls are untested; there is no IMS/VoLTE.
+about 99 Mbit/s down and 39 up. SMS works. Voice calls work with sound, but only on 2G and
+3G: there is no IMS/VoLTE, so on 4G/5G calls end at once.
 
 | File | Role |
 |---|---|
@@ -14,6 +15,7 @@ about 99 Mbit/s down and 39 up. SMS and calls are untested; there is no IMS/VoLT
 | `mt6993_dpmaif.c` | DPMAIF data path and WWAN ports |
 | `regs/` | MediaTek's GPL DPMAIF register headers |
 | `md1d.py`, `md1fs.py` | answers the modem's FS and RPC requests |
+| `md1voice.py` | switches call sound on and off, used by `md1d.py`; needs a sound driver with a `Voice Call` control |
 | `md_start.sh` | one-shot modem boot, run on the phone from `/root/modem` |
 | `atc.py`, `atd.py`, `at.py`, `atsafe.py` | allow-listed AT tools for debugging |
 | `modemmanager/` | ModemManager `mtk-ccci` plugin, against upstream `2c0ecd73` |
@@ -25,6 +27,18 @@ Build the kernel and its modules first (`CONFIG_WWAN=m`, `CONFIG_GNSS=m`), then:
 ```bash
 make -C <linux> M=$PWD ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
 ```
+
+## Calls
+
+- The modem does not announce incoming calls on the AT port, so the plugin asks for the
+  call list every 3 seconds.
+- Call sound goes straight between the modem and the audio front end (PCM 1, 48 kHz).
+  `md1voice.py` takes commands on `/run/mt6993-voice.sock`.
+- The modem expects every speech message on its audio channel to be numbered in sequence.
+  Only `md1d.py` may send them; a repeated number crashes the modem.
+- Do not use the speech loopback (`0x2f13`) while the loudspeaker is on: it howls.
+- On 2G a data connection cannot be set up during a call. The modem then stops answering
+  AT commands, hangup included, so the plugin waits for the end of the call.
 
 ## Safety
 

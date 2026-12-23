@@ -24,6 +24,15 @@
 #include <sound/tlv.h>
 
 #include "aw88460_pd2502_music.h"
+/*
+ * vivo's earpiece tuning isn't distributed with this driver. Without it the earpiece
+ * runs on the music profile.
+ */
+#if __has_include("aw88460_pd2502_receiver.h")
+#include "aw88460_pd2502_receiver.h"
+#else
+#define aw88460_receiver_top_0x34 aw88460_music_top_0x34
+#endif
 
 #define DRV_NAME		"mt6993-spk-audio"
 
@@ -76,6 +85,7 @@
 #define AW88460_REG_SYSCTRL	0x04
 #define AW88460_REG_SYSCTRL2	0x05
 #define AW88460_SYSCTRL_ON	0xf240	/* Vivo Music profile active + I2SEN=1 */
+#define AW88460_SYSCTRL_RCV	0xf2c0	/* same, receiver mode */
 #define AW88460_SYSCTRL_OFF	0xc303	/* PWDN | AMPPD | HMUTE | ULS_HMUTE */
 
 struct mt6993_spk {
@@ -116,7 +126,19 @@ struct mt6993_spk {
 	u32 mic_acc;
 	int mic_gain;	/* 0..MIC_GAIN_MAX, 6 dB steps */
 	int mic_src;
+
+	/* phone call */
+	struct mutex voice_lock;
+	int voice;		/* VOICE_* */
+	bool voice_mic_off;
+	int voice_boost;	/* 0..VOICE_BOOST_MAX, 6 dB steps */
+	int voice_spk_extra;	/* 0..VOICE_EXTRA_MAX dB, speaker mode only */
+	bool rcv_profile;	/* top amplifier holds the receiver profile */
 };
+
+enum { VOICE_OFF, VOICE_EARPIECE, VOICE_SPEAKER };
+#define VOICE_BOOST_MAX	4
+#define VOICE_EXTRA_MAX	12
 #define MIC_GAIN_MAX	7
 
 /*
@@ -145,9 +167,10 @@ struct mt6993_spk {
 static const struct { u8 pin, mode; } mic_pins[] = {	/* clock, data */
 	{ 180, 1 }, { 181, 1 }, { 12, 1 }, { 13, 1 }, { 222, 4 }, { 223, 4 },
 };
-static const char * const mic_names[] = { "Main", "Back", "Third", "Main and Back" };
+static const char * const mic_names[] = { "Main", "Back", "Third", "Main and Back", "Call" };
 /* interconnect inputs for left and right: CH3 = main, CH1 = back, CH5 = third */
-static const u8 mic_route[][2] = { { 18, 18 }, { 16, 16 }, { 24, 24 }, { 18, 16 } };
+static const u8 mic_route[][2] = { { 18, 18 }, { 16, 16 }, { 24, 24 }, { 18, 16 }, { 0, 0 } };
+#define MIC_SRC_CALL	4	/* what the other side says, for tests */
 
 static const u8 aw_addrs[2] = { AW88460_ADDR_TOP, AW88460_ADDR_BOT };
 static struct platform_device *mt6993_spk_pdev;
@@ -285,19 +308,39 @@ static void aw88460_load_profile_locked(struct mt6993_spk *spk)
 	aw88460_apply_volume_locked(spk);
 }
 
+static void aw88460_top_profile_locked(struct mt6993_spk *spk, bool rcv)
+{
+	const struct aw_reg_pair *t = rcv ? aw88460_receiver_top_0x34 : aw88460_music_top_0x34;
+	size_t n, num = rcv ? ARRAY_SIZE(aw88460_receiver_top_0x34) :
+			      ARRAY_SIZE(aw88460_music_top_0x34);
+
+	if (!spk->aw_id[0] || spk->rcv_profile == rcv)
+		return;
+	aw88460_write16(spk, AW88460_ADDR_TOP, AW88460_REG_SYSCTRL, AW88460_SYSCTRL_OFF);
+	for (n = 0; n < num; n++)
+		aw88460_write16(spk, AW88460_ADDR_TOP, t[n].reg, t[n].val);
+	spk->rcv_profile = rcv;
+}
+
 static void aw88460_power(struct mt6993_spk *spk, bool on)
 {
+	bool rcv;
 	int i;
 
 	mutex_lock(&spk->i2c_lock);
 	mt6993_i2c6_init_hw(spk);
+	/* a call keeps the amplifiers on, whatever playback does */
+	rcv = spk->voice == VOICE_EARPIECE;
+	aw88460_top_profile_locked(spk, rcv);
 
-	if (on && spk->unmuted) {
+	if (spk->voice || (on && spk->unmuted)) {
 		aw88460_apply_volume_locked(spk);
 		for (i = 0; i < 2; i++) {
+			u16 v = !rcv ? AW88460_SYSCTRL_ON :
+				i == 0 ? AW88460_SYSCTRL_RCV : AW88460_SYSCTRL_OFF;
+
 			if (spk->aw_id[i])
-				aw88460_write16(spk, aw_addrs[i], AW88460_REG_SYSCTRL,
-						AW88460_SYSCTRL_ON);
+				aw88460_write16(spk, aw_addrs[i], AW88460_REG_SYSCTRL, v);
 		}
 	} else {
 		for (i = 0; i < 2; i++) {
@@ -309,7 +352,7 @@ static void aw88460_power(struct mt6993_spk *spk, bool on)
 	mutex_unlock(&spk->i2c_lock);
 }
 
-static void mt6993_afe_start_hw(struct mt6993_spk *spk)
+static void mt6993_i2s_start(struct mt6993_spk *spk)
 {
 	u32 val;
 
@@ -336,10 +379,6 @@ static void mt6993_afe_start_hw(struct mt6993_spk *spk)
 	val |= BIT(5);
 	writel(val, spk->afe + AUD_TOP_CFG_VLP_RG);
 
-	/* Route DL0_CH1 -> I2SOUT4_CH1, DL0_CH2 -> I2SOUT4_CH2 */
-	writel(readl(spk->afe + AFE_CONN116_1) | BIT(0), spk->afe + AFE_CONN116_1);
-	writel(readl(spk->afe + AFE_CONN117_1) | BIT(1), spk->afe + AFE_CONN117_1);
-
 	/*
 	 * ETDM_IN4 master (50/50 64fs 32-bit slots on GPIO 108 BCK / 109 LRCK)
 	 * + ETDM_OUT4 slave+sync (GPIO 111 SDATA) with OUT4_DATA_SEL = 8.
@@ -360,6 +399,23 @@ static void mt6993_afe_start_hw(struct mt6993_spk *spk)
 	writel(0x0a000445U, spk->afe + ETDM_OUT4_CON4);
 	writel(0x00000000U, spk->afe + 0x1594);
 	writel(0x109ff823U, spk->afe + ETDM_OUT4_CON0);
+}
+
+static void mt6993_i2s_stop(struct mt6993_spk *spk)
+{
+	writel(readl(spk->afe + ETDM_OUT4_CON0) & ~BIT(0), spk->afe + ETDM_OUT4_CON0);
+	writel(readl(spk->afe + ETDM_IN4_CON0) & ~BIT(0), spk->afe + ETDM_IN4_CON0);
+}
+
+static void mt6993_afe_start_hw(struct mt6993_spk *spk)
+{
+	/* a call has it running already */
+	if (!spk->voice)
+		mt6993_i2s_start(spk);
+
+	/* Route DL0_CH1 -> I2SOUT4_CH1, DL0_CH2 -> I2SOUT4_CH2 */
+	writel(readl(spk->afe + AFE_CONN116_1) | BIT(0), spk->afe + AFE_CONN116_1);
+	writel(readl(spk->afe + AFE_CONN117_1) | BIT(1), spk->afe + AFE_CONN117_1);
 
 	/* Configure AFE DL0 DMA ring buffer in audio-sram@1a120000 */
 	writel(0, spk->afe + AFE_DL0_BASE_MSB);
@@ -373,8 +429,8 @@ static void mt6993_afe_start_hw(struct mt6993_spk *spk)
 static void mt6993_afe_stop_hw(struct mt6993_spk *spk)
 {
 	writel(0x00330a68U, spk->afe + AFE_DL0_CON0);
-	writel(readl(spk->afe + ETDM_OUT4_CON0) & ~BIT(0), spk->afe + ETDM_OUT4_CON0);
-	writel(readl(spk->afe + ETDM_IN4_CON0) & ~BIT(0), spk->afe + ETDM_IN4_CON0);
+	if (!spk->voice)
+		mt6993_i2s_stop(spk);
 }
 
 static enum hrtimer_restart mt6993_spk_timer(struct hrtimer *t)
@@ -846,14 +902,18 @@ static int mic_close(struct snd_pcm_substream *ss)
 	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
 
 	hrtimer_cancel(&spk->mic_timer);
-	mic_power(spk, false);
+	mutex_lock(&spk->voice_lock);
 	spk->mic_ss = NULL;
+	if (!spk->voice)
+		mic_power(spk, false);
+	mutex_unlock(&spk->voice_lock);
 	return 0;
 }
 
 static int mic_prepare(struct snd_pcm_substream *ss)
 {
 	struct mt6993_spk *spk = snd_pcm_substream_chip(ss);
+	int ret;
 
 	hrtimer_cancel(&spk->mic_timer);
 	spk->mic_buf = snd_pcm_lib_buffer_bytes(ss);
@@ -861,7 +921,10 @@ static int mic_prepare(struct snd_pcm_substream *ss)
 	spk->mic_last = 0;
 	spk->mic_acc = 0;
 	memset_io(spk->sram + MIC_SRAM_OFS, 0, spk->mic_buf);
-	return mic_power(spk, true);
+	mutex_lock(&spk->voice_lock);
+	ret = mic_power(spk, true);
+	mutex_unlock(&spk->voice_lock);
+	return ret;
 }
 
 static int mic_trigger(struct snd_pcm_substream *ss, int cmd)
@@ -873,8 +936,13 @@ static int mic_trigger(struct snd_pcm_substream *ss, int cmd)
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 		spin_lock_irqsave(&spk->lock, flags);
-		writel(BIT(mic_route[spk->mic_src][0]), spk->afe + AFE_CONN018_0);
-		writel(BIT(mic_route[spk->mic_src][1]), spk->afe + AFE_CONN019_0);
+		if (spk->mic_src == MIC_SRC_CALL) {
+			writel(BIT(4), spk->afe + AFE_CONN018_0 + 0x10);
+			writel(BIT(4), spk->afe + AFE_CONN019_0 + 0x10);
+		} else {
+			writel(BIT(mic_route[spk->mic_src][0]), spk->afe + AFE_CONN018_0);
+			writel(BIT(mic_route[spk->mic_src][1]), spk->afe + AFE_CONN019_0);
+		}
 		writel(0, spk->afe + AFE_VUL0_BASE_MSB);
 		writel(base, spk->afe + AFE_VUL0_BASE);
 		writel(0, spk->afe + AFE_VUL0_END_MSB);
@@ -896,6 +964,8 @@ static int mic_trigger(struct snd_pcm_substream *ss, int cmd)
 		afe_rmw(spk, AFE_VUL0_CON0, VUL0_ON, 0);
 		writel(0, spk->afe + AFE_CONN018_0);
 		writel(0, spk->afe + AFE_CONN019_0);
+		writel(0, spk->afe + AFE_CONN018_0 + 0x10);
+		writel(0, spk->afe + AFE_CONN019_0 + 0x10);
 		spin_unlock_irqrestore(&spk->lock, flags);
 		return 0;
 	default:
@@ -1227,6 +1297,283 @@ static void btv_attach(struct mt6993_spk *spk)
 	spin_unlock_irqrestore(&btv_lock, flags);
 }
 
+/* ---- phone calls ---- */
+
+/*
+ * The modem's voice comes and goes over AFE's internal PCM 1 link, no memory involved.
+ * Whoever talks to the modem (md1d.py) sets "Voice Call" and then tells the modem to start
+ * its speech engine at the same rate, 48 kHz.
+ */
+#define AFE_PCM1_INTF_CON0	0x00d0
+#define AFE_PCM1_INTF_CON1	0x00d4
+#define AFE_CONN116_4		0x2f10		/* modem -> I2SOUT4 left */
+#define AFE_CONN117_4		0x2f30		/* modem -> I2SOUT4 right */
+#define AFE_CONN_PCM1_CH1	0x2d40		/* mics -> modem, main */
+#define AFE_CONN_PCM1_CH2	0x2d60		/* mics -> modem, second */
+
+/* hardware gain 2 sits between the mics and the modem; measured: 0x200000 is 0 dB */
+#define AFE_GAIN2_CON0		0x0438
+#define AFE_GAIN2_CON1_R	0x043c
+#define AFE_GAIN2_CON1_L	0x0440
+#define AFE_GAIN2_CUR_R		0x044c
+#define AFE_GAIN2_CUR_L		0x0450
+#define AFE_CONN_GAIN2_CH1	0x2180
+#define AFE_CONN_GAIN2_CH2	0x21a0
+#define GAIN2_ON		BIT(16)
+
+static const u32 gain2_db[VOICE_EXTRA_MAX + 1] = {	/* 1 dB steps */
+	0x200000, 0x23e793, 0x28491e, 0x2d3382, 0x32b772, 0x38e7aa, 0x3fd930,
+	0x47a39b, 0x506160, 0x5a3031, 0x653161, 0x718a50, 0x7f64f0,
+};
+
+static void voice_mic_route(struct mt6993_spk *spk)
+{
+	bool on = spk->voice && !spk->voice_mic_off;
+
+	writel(on ? BIT(18) : 0, spk->afe + AFE_CONN_GAIN2_CH1);
+	writel(on ? BIT(16) : 0, spk->afe + AFE_CONN_GAIN2_CH2);
+	writel(on ? BIT(10) : 0, spk->afe + AFE_CONN_PCM1_CH1);
+	writel(on ? BIT(11) : 0, spk->afe + AFE_CONN_PCM1_CH2);
+}
+
+/* caller holds lock */
+static void voice_mic_extra(struct mt6993_spk *spk)
+{
+	u32 g = gain2_db[spk->voice == VOICE_SPEAKER ? spk->voice_spk_extra : 0];
+
+	if (spk->voice == VOICE_OFF) {
+		afe_rmw(spk, AFE_GAIN2_CON0, GAIN2_ON, 0);
+		return;
+	}
+	if (!(readl(spk->afe + AFE_GAIN2_CON0) & GAIN2_ON)) {
+		writel(0, spk->afe + AFE_GAIN2_CUR_R);
+		writel(0, spk->afe + AFE_GAIN2_CUR_L);
+	}
+	writel(g, spk->afe + AFE_GAIN2_CON1_R);
+	writel(g, spk->afe + AFE_GAIN2_CON1_L);
+	writel(GAIN2_ON | 0xa, spk->afe + AFE_GAIN2_CON0);	/* 48 kHz */
+}
+
+/*
+ * The other side hears the mics without the software gain recordings get, so use the uplink's
+ * own: 6 dB steps, measured. On speaker the mouth is further away: one step more, and
+ * voice_mic_extra() adds the rest.
+ * caller holds lock
+ */
+static void voice_mic_boost(struct mt6993_spk *spk)
+{
+	int i, v = spk->voice_boost;
+
+	if (spk->voice == VOICE_OFF)
+		v = 0;
+	else if (spk->voice == VOICE_SPEAKER)
+		v++;
+	v = min(v, VOICE_BOOST_MAX);
+	for (i = 0; i < 2; i++)		/* the two mics in voice_mic_route() */
+		afe_rmw(spk, AFE_ADDA_UL_CON1(i), 7 << 12, v << 12);
+}
+
+/* caller holds voice_lock */
+static int voice_set(struct mt6993_spk *spk, int mode)
+{
+	unsigned long flags;
+	int ret, old = spk->voice;
+
+	if (mode == old)
+		return 0;
+	if (!old) {
+		ret = mic_power(spk, true);
+		if (ret)
+			return ret;
+	}
+	spin_lock_irqsave(&spk->lock, flags);
+	if (!old && !spk->running)
+		mt6993_i2s_start(spk);
+	spk->voice = mode;
+	voice_mic_boost(spk);
+	voice_mic_extra(spk);
+	if (!old) {
+		/* 48 kHz; the clock setup is the vendor driver's */
+		afe_rmw(spk, AFE_PCM1_INTF_CON0, ~0U, 0x46 | (0xa << 3));
+		afe_rmw(spk, AFE_PCM1_INTF_CON1, 0x3fc0000, 0x280000);
+		voice_mic_route(spk);
+		afe_rmw(spk, AFE_CONN116_4, 0, BIT(4));
+		afe_rmw(spk, AFE_CONN117_4, 0, BIT(4));
+		afe_rmw(spk, AFE_PCM1_INTF_CON0, 0, BIT(0));
+	} else if (!mode) {
+		afe_rmw(spk, AFE_PCM1_INTF_CON0, BIT(0), 0);
+		afe_rmw(spk, AFE_CONN116_4, BIT(4), 0);
+		afe_rmw(spk, AFE_CONN117_4, BIT(4), 0);
+		voice_mic_route(spk);
+		if (!spk->running)
+			mt6993_i2s_stop(spk);
+	}
+	spin_unlock_irqrestore(&spk->lock, flags);
+	aw88460_power(spk, spk->running);
+	if (!mode && !spk->mic_ss)
+		mic_power(spk, false);
+	return 0;
+}
+
+static const char * const voice_names[] = { "Off", "Earpiece", "Speaker" };
+
+static int voice_info(struct snd_kcontrol *k, struct snd_ctl_elem_info *u)
+{
+	return snd_ctl_enum_info(u, 1, ARRAY_SIZE(voice_names), voice_names);
+}
+
+static int voice_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+
+	u->value.enumerated.item[0] = spk->voice;
+	return 0;
+}
+
+static int voice_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+	unsigned int v = u->value.enumerated.item[0];
+	int ret, old;
+
+	if (v >= ARRAY_SIZE(voice_names))
+		return -EINVAL;
+	mutex_lock(&spk->voice_lock);
+	old = spk->voice;
+	ret = voice_set(spk, v);
+	mutex_unlock(&spk->voice_lock);
+	return ret ?: old != v;
+}
+
+static int voice_mic_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+
+	u->value.integer.value[0] = !spk->voice_mic_off;
+	return 0;
+}
+
+static int voice_mic_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+	bool off = !u->value.integer.value[0];
+	unsigned long flags;
+	bool changed;
+
+	mutex_lock(&spk->voice_lock);
+	spin_lock_irqsave(&spk->lock, flags);
+	changed = spk->voice_mic_off != off;
+	spk->voice_mic_off = off;
+	voice_mic_route(spk);
+	spin_unlock_irqrestore(&spk->lock, flags);
+	mutex_unlock(&spk->voice_lock);
+	return changed;
+}
+
+static int voice_extra_info(struct snd_kcontrol *k, struct snd_ctl_elem_info *u)
+{
+	u->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	u->count = 1;
+	u->value.integer.min = 0;
+	u->value.integer.max = VOICE_EXTRA_MAX;
+	return 0;
+}
+
+static int voice_extra_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+
+	u->value.integer.value[0] = spk->voice_spk_extra;
+	return 0;
+}
+
+static int voice_extra_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+	int v = clamp_t(int, u->value.integer.value[0], 0, VOICE_EXTRA_MAX);
+	unsigned long flags;
+	bool changed;
+
+	mutex_lock(&spk->voice_lock);
+	spin_lock_irqsave(&spk->lock, flags);
+	changed = spk->voice_spk_extra != v;
+	spk->voice_spk_extra = v;
+	voice_mic_extra(spk);
+	spin_unlock_irqrestore(&spk->lock, flags);
+	mutex_unlock(&spk->voice_lock);
+	return changed;
+}
+
+static int voice_boost_info(struct snd_kcontrol *k, struct snd_ctl_elem_info *u)
+{
+	u->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	u->count = 1;
+	u->value.integer.min = 0;
+	u->value.integer.max = VOICE_BOOST_MAX;
+	return 0;
+}
+
+static int voice_boost_get(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+
+	u->value.integer.value[0] = spk->voice_boost;
+	return 0;
+}
+
+static int voice_boost_put(struct snd_kcontrol *k, struct snd_ctl_elem_value *u)
+{
+	struct mt6993_spk *spk = snd_kcontrol_chip(k);
+	int v = clamp_t(int, u->value.integer.value[0], 0, VOICE_BOOST_MAX);
+	unsigned long flags;
+	bool changed;
+
+	mutex_lock(&spk->voice_lock);
+	spin_lock_irqsave(&spk->lock, flags);
+	changed = spk->voice_boost != v;
+	spk->voice_boost = v;
+	voice_mic_boost(spk);
+	spin_unlock_irqrestore(&spk->lock, flags);
+	mutex_unlock(&spk->voice_lock);
+	return changed;
+}
+
+static const DECLARE_TLV_DB_SCALE(voice_extra_tlv, 0, 100, 0);
+
+static const struct snd_kcontrol_new voice_ctls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Speaker Mic Extra",
+		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READ,
+		.info = voice_extra_info,
+		.get = voice_extra_get,
+		.put = voice_extra_put,
+		.tlv.p = voice_extra_tlv,
+	}, {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Mic Boost",
+		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READ,
+		.tlv.p = mic_gain_tlv,
+		.info = voice_boost_info,
+		.get = voice_boost_get,
+		.put = voice_boost_put,
+	},
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call",
+		.info = voice_info,
+		.get = voice_get,
+		.put = voice_put,
+	},
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Voice Call Mic Switch",
+		.info = mt6993_mute_info,
+		.get = voice_mic_get,
+		.put = voice_mic_put,
+	},
+};
+
 static int mt6993_spk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1242,9 +1589,12 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 	spk->unmuted = true;
 	spin_lock_init(&spk->lock);
 	mutex_init(&spk->i2c_lock);
+	mutex_init(&spk->voice_lock);
 	hrtimer_setup(&spk->timer, mt6993_spk_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer_setup(&spk->mic_timer, mic_timer_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	spk->mic_gain = 5;	/* +30 dB */
+	spk->voice_boost = 3;	/* +18 dB */
+	spk->voice_spk_extra = 4;
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
@@ -1318,6 +1668,12 @@ static int mt6993_spk_probe(struct platform_device *pdev)
 			goto err_card;
 	}
 
+	for (i = 0; i < ARRAY_SIZE(voice_ctls); i++) {
+		ret = snd_ctl_add(spk->card, snd_ctl_new1(&voice_ctls[i], spk));
+		if (ret)
+			goto err_card;
+	}
+
 	ret = snd_card_register(spk->card);
 	if (ret)
 		goto err_card;
@@ -1339,6 +1695,9 @@ static void mt6993_spk_remove(struct platform_device *pdev)
 	struct mt6993_spk *spk = platform_get_drvdata(pdev);
 
 	hrtimer_cancel(&spk->timer);
+	mutex_lock(&spk->voice_lock);
+	voice_set(spk, VOICE_OFF);
+	mutex_unlock(&spk->voice_lock);
 	mt6993_afe_stop_hw(spk);
 	aw88460_power(spk, false);
 	btv_attach(NULL);

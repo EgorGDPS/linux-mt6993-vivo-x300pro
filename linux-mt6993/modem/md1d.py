@@ -2,7 +2,7 @@
 """AP-side CCCI service for MD1 over /dev/md1ccci. Logs every packet."""
 import mmap, os, struct, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import md1fs
+import md1fs, md1voice
 
 def hexdump(b, n=480):
     for i in range(0, min(len(b), n), 16):
@@ -14,10 +14,12 @@ tx_seq = {}
 def send(fd, q, ch, payload, data0=0, resv=0):
     # each direction numbers its own packets per channel; MD asserts on a gap
     ch &= 0xffff
+    send_raw(fd, q, ch, data0, 16 + len(payload), resv, payload)
+
+def send_raw(fd, q, ch, data0, data1, resv, payload):
     n = tx_seq.get(ch, 0); tx_seq[ch] = n + 1
     ch |= (0x8000 | (n & 0x7fff)) << 16
-    hdr = struct.pack('<4I', data0, 16 + len(payload), ch, resv)
-    os.write(fd, bytes([q]) + hdr + payload)
+    os.write(fd, bytes([q]) + struct.pack('<4I', data0, data1, ch, resv) + payload)
 
 # --- RPC (MD->AP ch 32, reply ch 33), as ccci_md_all.ko rpc_msg_handler ---
 def rpc_params(body):
@@ -179,6 +181,8 @@ def fs(fd, q, ch, data0, body):
 def main():
     global cur_resv
     fd = os.open('/dev/md1ccci', os.O_RDWR)
+    voice = md1voice.Voice(fd, send_raw)
+    voice.start()
     t0 = time.time()
     while time.time() - t0 < float(sys.argv[1] if len(sys.argv) > 1 else 10):
         p = os.read(fd, 0x4001)
@@ -196,6 +200,8 @@ def main():
             rpc(fd, q, ch, p[17:])
         elif ch & 0xffff == 14:
             fs(fd, q, ch, d0, p[17:])
+        elif ch & 0xffff == 4:
+            voice.rx(d0, d1, resv, p[17:])
         else:
             hexdump(p[17:])
         sys.stdout.flush()

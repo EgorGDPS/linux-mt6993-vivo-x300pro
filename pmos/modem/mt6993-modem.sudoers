@@ -1,0 +1,1 @@
+user ALL=(root) NOPASSWD: /usr/local/sbin/mt6993-modem-start ""

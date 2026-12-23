@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Modem status and controls for the vivo X300 Pro (mainline Linux, Phosh)."""
+import json, os, re, subprocess, threading, time
+import gi
+gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
+from gi.repository import Adw, Gdk, GLib, Gtk
+
+APP_ID = 'io.github.EgorGDPS.ModemStatus'
+CONNECTION = 'Mobile'
+IMS_FILE = '/run/mt6993-modem-ims'
+START = ['sudo', '-n', '/usr/local/sbin/mt6993-modem-start']
+POLL_SECONDS = 3
+CSS = '''
+.led { min-width: 14px; min-height: 14px; border-radius: 7px; background: alpha(currentColor, .22); }
+.led.on   { background: #2ec27e; box-shadow: 0 0 6px alpha(#2ec27e, .8); }
+.led.warn { background: #e5a50a; }
+'''
+G2 = {'gsm', 'gsm-compact', 'gprs', 'edge'}
+G3 = {'umts', 'hsdpa', 'hsupa', 'hspa', 'hspa-plus'}
+
+
+def run(cmd, timeout=15):
+    """(ok, output)"""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, 'LC_ALL': 'C'})
+        return r.returncode == 0, (r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+
+
+def run_json(cmd):
+    ok, out = run(cmd)
+    try:
+        return json.loads(out) if ok else {}
+    except ValueError:
+        return {}
+
+
+def val(d, *path):
+    for p in path:
+        d = d.get(p, {}) if isinstance(d, dict) else {}
+    return d if d not in ({}, '--', '', None) else None
+
+
+def read_status():
+    """Everything the window shows; no phone number, IMEI or SIM number in it."""
+    s = {'present': False}
+    m = run_json(['mmcli', '-m', 'any', '-J']).get('modem', {})
+    if not m:
+        return s
+    g, p = m.get('generic', {}), m.get('3gpp', {})
+    tech = set(val(g, 'access-technologies') or [])
+    s.update(present=True, state=val(g, 'state') or 'unknown', tech=tech,
+             power=val(g, 'power-state') == 'on',
+             signal=int(val(g, 'signal-quality', 'value') or 0),
+             operator=val(p, 'operator-name'), reg=val(p, 'registration-state'),
+             reject=val(p, 'network-rejection-error'), firmware=val(g, 'revision'),
+             attached=val(p, 'packet-service-state') == 'attached',
+             modes=val(g, 'current-modes') or '')
+    s['registered'] = s['reg'] in ('home', 'roaming')
+    s['sim'] = val(g, 'sim') is not None and s['state'] not in ('failed', 'locked')
+    s['data'] = s['state'] == 'connected'
+    s['calls_mode'] = '4g' not in s['modes'] and '2g' in s['modes']
+    if not s['registered']:
+        tech = s['tech'] = set()
+    s['2g'], s['3g'] = bool(tech & G2), bool(tech & G3)
+    s['4g'], s['nr'] = 'lte' in tech, '5gnr' in tech
+    try:
+        with open(IMS_FILE) as f:
+            s['volte'] = f.read().strip() == '1'
+    except OSError:
+        s['volte'] = None
+    loc = run_json(['mmcli', '-m', 'any', '--location-get', '-J'])
+    s['cell'] = val(loc, 'modem', 'location', '3gpp') or {}
+    s['meas'] = val(run_json(['mmcli', '-m', 'any', '--signal-get', '-J']), 'modem', 'signal') or {}
+    s['iface'] = s['rx'] = None
+    for n in ('wwan0', 'wwan1'):
+        if 'inet' in run(['ip', 'addr', 'show', n])[1]:
+            s['iface'] = n
+            try:
+                s['rx'], s['tx'] = (int(open(f'/sys/class/net/{n}/statistics/{k}_bytes').read())
+                                    for k in ('rx', 'tx'))
+            except OSError:
+                pass
+    return s
+
+
+def size(n):
+    for u in ('B', 'kB', 'MB', 'GB'):
+        if n < 1000 or u == 'GB':
+            return f'{n:.0f} {u}' if u in ('B', 'kB') else f'{n:.1f} {u}'
+        n /= 1000
+
+
+class Window(Adw.ApplicationWindow):
+    LEDS = (('Connection', (
+                ('sim', 'SIM card'), ('registered', 'Registered on network'),
+                ('data', 'Mobile data'), ('sms', 'Texts'), ('calls', 'Calls'))),
+            ('Network type', (
+                ('2g', '2G'), ('3g', '3G'), ('4g', '4G (LTE)'),
+                ('nsa', '5G on top of 4G (NSA)'), ('sa', '5G standalone (SA)'),
+                ('volte', 'VoLTE'))))
+    DETAILS = (('operator', 'Operator'), ('signal', 'Signal'), ('rsrp', 'Signal power (RSRP)'),
+               ('rsrq', 'Signal quality (RSRQ)'), ('snr', 'Signal to noise'), ('cell', 'Cell'),
+               ('tac', 'Area code'), ('state', 'Modem state'), ('iface', 'Data link'),
+               ('traffic', 'Traffic since connect'), ('reject', 'Last rejection'),
+               ('firmware', 'Modem firmware'))
+
+    def __init__(self, app):
+        super().__init__(application=app, title='Modem', default_width=380, default_height=760)
+        self.busy, self.updating, self.last = False, False, {}
+        self.toasts = Adw.ToastOverlay()
+        page = Adw.PreferencesPage()
+        self.banner = Adw.Banner(button_label='Start')
+        self.banner.connect('button-clicked', lambda *_: self.act('Starting the modem', self.start_modem))
+        view = Adw.ToolbarView(content=page)
+        bar = Adw.HeaderBar()
+        self.spinner = Gtk.Spinner()
+        bar.pack_end(self.spinner)
+        copy = Gtk.Button(icon_name='edit-copy-symbolic', tooltip_text='Copy diagnostics')
+        copy.connect('clicked', self.copy)
+        bar.pack_start(copy)
+        view.add_top_bar(bar); view.add_top_bar(self.banner)
+        self.toasts.set_child(view); self.set_content(self.toasts)
+
+        group = Adw.PreferencesGroup(title='Controls'); page.add(group)
+        self.radio = Adw.SwitchRow(title='Radio', subtitle='Off: no calls, texts or data')
+        self.data = Adw.SwitchRow(title='Mobile data')
+        self.mode = Adw.ComboRow(title='Network mode', subtitle='Calls need 2G/3G until VoLTE works',
+                                 model=Gtk.StringList.new(['4G/5G (fast data)', '2G/3G (calls)']))
+        self.radio.connect('notify::active', self.on_radio)
+        self.data.connect('notify::active', self.on_data)
+        self.mode.connect('notify::selected', self.on_mode)
+        self.controls = (self.radio, self.data, self.mode)
+        for w in self.controls:
+            group.add(w)
+
+        self.leds, self.rows = {}, {}
+        for title, items in self.LEDS:
+            group = Adw.PreferencesGroup(title=title); page.add(group)
+            for key, name in items:
+                led = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=['led'])
+                row = Adw.ActionRow(title=name); row.add_prefix(led); group.add(row)
+                self.leds[key], self.rows[key] = led, row
+        group = Adw.PreferencesGroup(title='Diagnostics'); page.add(group)
+        self.info = {}
+        for key, name in self.DETAILS:
+            row = Adw.ActionRow(title=name, css_classes=['property'], subtitle='–', subtitle_selectable=True)
+            group.add(row); self.info[key] = row
+        self.show_status({'present': False}, first=True)
+        self.tick()
+        GLib.timeout_add_seconds(POLL_SECONDS, self.tick)
+
+    # -- reading ------------------------------------------------------------
+    def tick(self):
+        if not self.updating and (self.get_mapped() or not self.last):
+            self.updating = True
+            threading.Thread(target=lambda: GLib.idle_add(self.polled, read_status()), daemon=True).start()
+        return True
+
+    def polled(self, s):
+        self.updating = False
+        self.show_status(s)
+
+    def led(self, key, on, text='', warn=False):
+        self.leds[key].set_css_classes(['led'] + (['on'] if on else ['warn'] if warn else []))
+        self.rows[key].set_subtitle(text or ('Yes' if on else 'No'))
+        self.leds[key].update_property([Gtk.AccessibleProperty.LABEL], ['on' if on else 'off'])
+
+    def show_status(self, s, first=False):
+        self.last = s
+        up, reg = s['present'], s.get('registered')
+        self.banner.set_revealed(not up and not first and not self.busy)
+        self.banner.set_title('The modem is not running')
+        for w in self.controls:
+            w.set_sensitive(up and not self.busy)
+        self.data.set_sensitive(bool(up and not self.busy and s['power']))
+        if not self.busy:
+            self.setting = True
+            self.radio.set_active(bool(s.get('power')))
+            self.data.set_active(bool(s.get('data')))
+            self.mode.set_selected(1 if s.get('calls_mode') else 0)
+            self.setting = False
+        cs = s.get('2g') or s.get('3g')
+        self.led('sim', s.get('sim'), 'Ready' if s.get('sim') else 'Not ready')
+        self.led('registered', reg, {'home': 'Home network', 'roaming': 'Roaming', 'searching': 'Searching',
+                                     'denied': 'Refused by the network'}.get(s.get('reg'), 'No'),
+                 warn=s.get('reg') in ('searching', 'denied'))
+        self.led('data', s.get('data'), 'Connected' if s.get('data') else s.get('state', 'Off').capitalize(),
+                 warn=s.get('state') in ('connecting', 'disconnecting'))
+        self.led('sms', reg, 'Can send and receive' if reg else 'Not available')
+        volte = s.get('volte')
+        self.led('calls', reg and (cs or volte),
+                 'Ready (no sound yet)' if reg and (cs or volte)
+                 else 'Calls do not arrive on 4G/5G without VoLTE' if reg else 'Not available', warn=reg)
+        for k in ('2g', '3g', '4g'):
+            self.led(k, s.get(k), 'In use' if s.get(k) else 'Not in use')
+        nr, lte = s.get('nr'), s.get('4g')
+        self.led('nsa', nr and lte, 'In use' if nr and lte else 'Not in use')
+        self.led('sa', nr and not lte, 'In use' if nr and not lte else 'Not in use')
+        self.led('volte', volte, 'Registered' if volte else 'Not registered' if volte is False else 'Unknown')
+        self.fill(s)
+
+    def fill(self, s):
+        meas = s.get('meas', {})
+        src = next((meas[k] for k in (('5g', 'lte') if not s.get('4g') else ('lte', '5g')) + ('umts', 'gsm')
+                    if val(meas, k, 'rsrp') or val(meas, k, 'rssi')), {})
+        unit = lambda k, u: f'{float(src[k]):.0f} {u}' if val(src, k) else None
+        cell = s.get('cell', {})
+        d = {'operator': s.get('operator'), 'signal': f"{s['signal']} %" if s.get('registered') else None,
+             'rsrp': unit('rsrp', 'dBm') or (unit('rssi', 'dBm (RSSI)')), 'rsrq': unit('rsrq', 'dB'),
+             'snr': unit('snr', 'dB'), 'cell': val(cell, 'cid'), 'tac': val(cell, 'tac') or val(cell, 'lac'),
+             'state': s.get('state', 'not running'), 'iface': s.get('iface'),
+             'traffic': f"↓ {size(s['rx'])}   ↑ {size(s['tx'])}" if s.get('rx') is not None else None,
+             'reject': s.get('reject'), 'firmware': s.get('firmware')}
+        for k, row in self.info.items():
+            row.set_subtitle(GLib.markup_escape_text(str(d.get(k) or '–')))
+
+    def copy(self, *_):
+        lines = [time.strftime('Modem status %Y-%m-%d %H:%M:%S')]
+        for key, row in (*self.rows.items(), *self.info.items()):
+            if key not in ('cell', 'tac'):          # these give away where the phone is
+                lines.append(f'{row.get_title()}: {row.get_subtitle()}')
+        Gdk.Display.get_default().get_clipboard().set('\n'.join(lines))
+        self.toast('Copied (without cell location)')
+
+    # -- controls -------------------------------------------------------------
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text)))
+
+    def act(self, name, func):
+        """Run func in the background; it returns (ok, message)."""
+        if self.busy:
+            return
+        self.busy = True
+        self.spinner.start(); self.banner.set_revealed(False)
+        for w in self.controls:
+            w.set_sensitive(False)
+
+        def work():
+            ok, out = func()
+            s = read_status()
+            GLib.idle_add(done, ok, out, s)
+
+        def done(ok, out, s):
+            self.busy = False
+            self.spinner.stop(); self.show_status(s)
+            if not ok:
+                self.toast(f'{name} failed: {(out.splitlines() or ["unknown error"])[-1][:120]}')
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def start_modem():
+        ok, out = run(START, 100)
+        if ok:
+            run(['nmcli', 'radio', 'wwan', 'on'])
+        return ok, out
+
+    def on_radio(self, row, _):
+        if not self.setting:
+            on = row.get_active()
+            self.act('Radio', lambda: run(['nmcli', 'radio', 'wwan', 'on' if on else 'off'], 30))
+
+    def on_data(self, row, _):
+        if not self.setting:
+            on = row.get_active()
+            self.act('Mobile data', lambda: self.switch_data(on))
+
+    @staticmethod
+    def switch_data(on):
+        run(['nmcli', 'con', 'modify', CONNECTION, 'connection.autoconnect', 'yes' if on else 'no'])
+        return run(['nmcli', '-w', '60', 'con', 'up' if on else 'down', CONNECTION], 70)
+
+    def on_mode(self, row, _):
+        if not self.setting:
+            modes = '2g|3g' if row.get_selected() else '2g|3g|4g|5g'
+            had_data = self.last.get('data')
+            self.act('Network mode', lambda: self.switch_mode(modes, had_data))
+
+    @classmethod
+    def switch_mode(cls, modes, had_data):
+        if had_data:                                # the modem must not switch under a live data link
+            run(['nmcli', '-w', '20', 'con', 'down', CONNECTION], 30)
+        ok, out = run(['mmcli', '-m', 'any', f'--set-allowed-modes={modes}'], 45)
+        for _ in range(20):
+            s = read_status()
+            if s.get('registered') and (s['4g'] or s['nr']) != (modes == '2g|3g'):
+                break
+            time.sleep(1.5)
+        if had_data:
+            run(['nmcli', '-w', '60', 'con', 'up', CONNECTION], 70)
+        return ok, out
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        css = Gtk.CssProvider(); css.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+
+if __name__ == '__main__':
+    App().run()

@@ -22,6 +22,193 @@ index 1aa0a45..6c0b388 100644
  option('plugin_netprisma', type: 'feature', value: 'auto', description: 'enable netprisma plugin support')
  option('plugin_nokia', type: 'feature', value: 'auto', description: 'enable nokia plugin support')
  option('plugin_nokia_icera', type: 'feature', value: 'auto', description: 'enable nokia icera plugin support')
+diff --git a/src/mm-base-call.c b/src/mm-base-call.c
+index e1fd60a..d4dcd0e 100644
+--- a/src/mm-base-call.c
++++ b/src/mm-base-call.c
+@@ -120,6 +120,12 @@ mm_base_call_incoming_refresh (MMBaseCall *self)
+     if (self->priv->skip_incoming_timeout)
+         return;
+ 
++    /* Once answered there is no more ringing to wait for: silence from the modem
++     * (e.g. while it's busy with another command) doesn't mean the call is over */
++    if (mm_gdbus_call_get_state (MM_GDBUS_CALL (self)) == MM_CALL_STATE_ACTIVE ||
++        mm_gdbus_call_get_state (MM_GDBUS_CALL (self)) == MM_CALL_STATE_HELD)
++        return;
++
+     if (self->priv->incoming_timeout)
+         g_source_remove (self->priv->incoming_timeout);
+     self->priv->incoming_timeout = g_timeout_add_seconds (INCOMING_TIMEOUT_SECS, (GSourceFunc)incoming_timeout_cb, self);
+diff --git a/src/mm-broadband-modem.c b/src/mm-broadband-modem.c
+index 4f267ec..9277386 100644
+--- a/src/mm-broadband-modem.c
++++ b/src/mm-broadband-modem.c
+@@ -7203,6 +7203,72 @@ lock_storages_cpms_set_ready (MMBaseModem *_self,
+     g_object_unref (task);
+ }
+ 
++/* Several users of the storages at once (e.g. a client deleting all the messages
++ * it has just read) take turns: try again for a while before giving up. */
++#define LOCK_STORAGES_RETRY_MS  200
++#define LOCK_STORAGES_RETRY_MAX 150
++
++typedef struct {
++    MMSmsStorage mem1;
++    MMSmsStorage mem2;
++    guint        n_tries;
++} WaitSmsStoragesContext;
++
++static void modem_messaging_lock_storages (MMIfaceModemMessaging *_self,
++                                           MMSmsStorage           mem1,
++                                           MMSmsStorage           mem2,
++                                           GAsyncReadyCallback    callback,
++                                           gpointer               user_data);
++
++static void
++wait_storages_lock_ready (MMIfaceModemMessaging *self,
++                          GAsyncResult          *res,
++                          GTask                 *task)
++{
++    GError *error = NULL;
++
++    if (!modem_messaging_lock_storages_finish (self, res, &error))
++        g_task_return_error (task, error);
++    else
++        g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
++static gboolean
++sms_storages_busy (MMBroadbandModem *self,
++                   MMSmsStorage      mem1,
++                   MMSmsStorage      mem2)
++{
++    return ((mem1 != MM_SMS_STORAGE_UNKNOWN && self->priv->mem1_storage_locked) ||
++            (mem2 != MM_SMS_STORAGE_UNKNOWN && self->priv->mem2_storage_locked));
++}
++
++static gboolean
++wait_storages_retry (GTask *task)
++{
++    MMBroadbandModem       *self = g_task_get_source_object (task);
++    WaitSmsStoragesContext *ctx = g_task_get_task_data (task);
++
++    if (!sms_storages_busy (self, ctx->mem1, ctx->mem2)) {
++        modem_messaging_lock_storages (MM_IFACE_MODEM_MESSAGING (self),
++                                       ctx->mem1,
++                                       ctx->mem2,
++                                       (GAsyncReadyCallback)wait_storages_lock_ready,
++                                       task);
++        return G_SOURCE_REMOVE;
++    }
++
++    if (++ctx->n_tries < LOCK_STORAGES_RETRY_MAX)
++        return G_SOURCE_CONTINUE;
++
++    g_task_return_new_error (task,
++                             MM_CORE_ERROR,
++                             MM_CORE_ERROR_RETRY,
++                             "SMS storage currently locked, try again later");
++    g_object_unref (task);
++    return G_SOURCE_REMOVE;
++}
++
+ static void
+ modem_messaging_lock_storages (MMIfaceModemMessaging *_self,
+                                MMSmsStorage           mem1, /* reading/listing/deleting */
+@@ -7217,18 +7283,16 @@ modem_messaging_lock_storages (MMIfaceModemMessaging *_self,
+     gchar *mem1_str = NULL;
+     gchar *mem2_str = NULL;
+ 
+-    /* If storages are currently locked by someone else, just return an
+-     * error */
+-    if ((mem1 != MM_SMS_STORAGE_UNKNOWN && self->priv->mem1_storage_locked) ||
+-        (mem2 != MM_SMS_STORAGE_UNKNOWN && self->priv->mem2_storage_locked)) {
+-        g_task_report_new_error (
+-            self,
+-            callback,
+-            user_data,
+-            modem_messaging_lock_storages,
+-            MM_CORE_ERROR,
+-            MM_CORE_ERROR_RETRY,
+-            "SMS storage currently locked, try again later");
++    /* If storages are currently locked by someone else, wait for them */
++    if (sms_storages_busy (self, mem1, mem2)) {
++        WaitSmsStoragesContext *wait_ctx;
++
++        wait_ctx = g_new0 (WaitSmsStoragesContext, 1);
++        wait_ctx->mem1 = mem1;
++        wait_ctx->mem2 = mem2;
++        task = g_task_new (self, NULL, callback, user_data);
++        g_task_set_task_data (task, wait_ctx, g_free);
++        g_timeout_add (LOCK_STORAGES_RETRY_MS, (GSourceFunc)wait_storages_retry, task);
+         return;
+     }
+ 
+@@ -7605,6 +7669,12 @@ cmti_received (MMPortSerialAt *port,
+         g_free (str);
+         return;
+     }
++    /* Message objects can't be created without a default storage */
++    if (self->priv->modem_messaging_sms_default_storage == MM_SMS_STORAGE_UNKNOWN) {
++        mm_obj_warn (self, "skipping CMTI indication: no default storage set");
++        g_free (str);
++        return;
++    }
+     g_free (str);
+ 
+     /* Don't signal multiple times if there are multiple CMTI notifications for a message */
+@@ -7641,6 +7711,12 @@ cds_received (MMPortSerialAt *port,
+ 
+     mm_obj_dbg (self, "got new non-stored message indication");
+ 
++    /* Message objects can't be created without a default storage */
++    if (self->priv->modem_messaging_sms_default_storage == MM_SMS_STORAGE_UNKNOWN) {
++        mm_obj_warn (self, "ignoring non-stored message: no default storage set");
++        return;
++    }
++
+     if (!mm_get_uint_from_match_info (info, 1, &length))
+         return;
+ 
+@@ -7661,7 +7737,7 @@ cds_received (MMPortSerialAt *port,
+                                                  MM_SMS_STORAGE_UNKNOWN,
+                                                  &error)) {
+             /* Don't treat the error as critical */
+-            mm_obj_dbg (self, "error adding SMS: %s", error->message);
++            mm_obj_dbg (self, "error adding SMS: %s", error ? error->message : "no SMS list");
+         }
+     }
+ }
+diff --git a/src/mm-iface-modem-messaging.c b/src/mm-iface-modem-messaging.c
+index be085bf..a002d64 100644
+--- a/src/mm-iface-modem-messaging.c
++++ b/src/mm-iface-modem-messaging.c
+@@ -260,6 +260,7 @@ handle_create_auth_ready (MMIfaceAuth         *auth,
+     g_autoptr(MMSmsList)        list = NULL;
+     g_autoptr(MMSmsProperties)  properties = NULL;
+     g_autoptr(MMBaseSms)        sms = NULL;
++    MMSmsStorage                default_storage = MM_SMS_STORAGE_UNKNOWN;
+ 
+     if (!mm_iface_auth_authorize_finish (auth, res, &error)) {
+         mm_dbus_method_invocation_take_error (ctx->invocation, error);
+@@ -282,6 +283,16 @@ handle_create_auth_ready (MMIfaceAuth         *auth,
+         return;
+     }
+ 
++    g_object_get (self,
++                  MM_IFACE_MODEM_MESSAGING_SMS_DEFAULT_STORAGE, &default_storage,
++                  NULL);
++    if (default_storage == MM_SMS_STORAGE_UNKNOWN) {
++        mm_dbus_method_invocation_return_error_literal (ctx->invocation, MM_CORE_ERROR, MM_CORE_ERROR_WRONG_STATE,
++                                                        "Cannot create SMS: no default storage set");
++        handle_create_context_free (ctx);
++        return;
++    }
++
+     sms = mm_broadband_modem_create_sms (MM_BROADBAND_MODEM (self));
+     if (!mm_base_sms_init_from_properties (sms, properties, &error)) {
+         mm_dbus_method_invocation_take_error (ctx->invocation, error);
 diff --git a/src/mm-modem-helpers.c b/src/mm-modem-helpers.c
 index 31ca413..f4e3db7 100644
 --- a/src/mm-modem-helpers.c
@@ -101,10 +288,10 @@ index c7f9163..bbe282c 100644
  #endif
 diff --git a/src/plugins/mtk/mm-broadband-bearer-mtk-ccci.c b/src/plugins/mtk/mm-broadband-bearer-mtk-ccci.c
 new file mode 100644
-index 0000000..5877f52
+index 0000000..424cac1
 --- /dev/null
 +++ b/src/plugins/mtk/mm-broadband-bearer-mtk-ccci.c
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,550 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
@@ -129,7 +316,9 @@ index 0000000..5877f52
 +#include "mm-base-modem-at.h"
 +#include "mm-bind.h"
 +#include "mm-broadband-bearer-mtk-ccci.h"
++#include "mm-call-list.h"
 +#include "mm-iface-modem-3gpp.h"
++#include "mm-iface-modem-voice.h"
 +#include "mm-log.h"
 +#include "mm-modem-helpers.h"
 +#include "mm-port-net.h"
@@ -151,6 +340,8 @@ index 0000000..5877f52
 +    gulong          interface_id;
 +    gulong          pdn_id;
 +    guint           timeout_id;
++    guint           call_wait_id;
++    guint           call_wait_secs;
 +    gboolean        accepted;   /* final OK to the activation */
 +    gint            aid;
 +    guint           interface;
@@ -175,6 +366,8 @@ index 0000000..5877f52
 +connect_context_free (ConnectContext *ctx)
 +{
 +    connect_stop_waiting (ctx);
++    if (ctx->call_wait_id)
++        g_source_remove (ctx->call_wait_id);
 +    g_clear_object (&ctx->data);
 +    g_object_unref (ctx->primary);
 +    g_object_unref (ctx->modem);
@@ -442,6 +635,73 @@ index 0000000..5877f52
 +}
 +
 +static void
++connect_activate (GTask *task)
++{
++    MMBroadbandBearer  *self = g_task_get_source_object (task);
++    ConnectContext     *ctx = g_task_get_task_data (task);
++    MMBearerProperties *properties;
++    g_autofree gchar   *apn = NULL;
++    g_autofree gchar   *command = NULL;
++
++    /* The indications may arrive before the final response */
++    ctx->interface_id = g_signal_connect (ctx->modem, MM_BROADBAND_MODEM_MTK_CCCI_SIGNAL_INTERFACE,
++                                          G_CALLBACK (connect_interface_event), task);
++    ctx->pdn_id = g_signal_connect (ctx->modem, MM_BROADBAND_MODEM_MTK_CCCI_SIGNAL_PDN_ACTIVATED,
++                                    G_CALLBACK (connect_pdn_event), task);
++
++    properties = mm_base_bearer_peek_config (MM_BASE_BEARER (self));
++    apn = mm_at_quote_string (mm_bearer_properties_get_apn (properties));
++    command = g_strdup_printf ("+EAPNACT=1,%s,\"default\",0", apn);
++    send (ctx, command, MM_BASE_BEARER_DEFAULT_CONNECTION_TIMEOUT, (GAsyncReadyCallback) activate_ready, task);
++}
++
++/* During a call on 2G the modem doesn't answer +EAPNACT, and as there is only one
++ * AT port that also blocks the hangup: the other side stays on the line. Wait for
++ * the end of the call; give up before whoever asked for the connection does. */
++#define CALL_WAIT_MAX_SECS 100
++
++static void
++count_ongoing_call (MMBaseCall *call,
++                    guint      *n_ongoing)
++{
++    if (mm_gdbus_call_get_state (MM_GDBUS_CALL (call)) != MM_CALL_STATE_TERMINATED)
++        (*n_ongoing)++;
++}
++
++static gboolean
++call_ongoing (MMBaseModem *modem)
++{
++    g_autoptr(MMCallList) list = NULL;
++    guint                 n_ongoing = 0;
++
++    g_object_get (modem, MM_IFACE_MODEM_VOICE_CALL_LIST, &list, NULL);
++    if (list)
++        mm_call_list_foreach (list, (MMCallListForeachFunc) count_ongoing_call, &n_ongoing);
++    return n_ongoing > 0;
++}
++
++static gboolean
++connect_call_wait (GTask *task)
++{
++    ConnectContext *ctx = g_task_get_task_data (task);
++
++    if (!g_cancellable_is_cancelled (g_task_get_cancellable (task)) && call_ongoing (ctx->modem) &&
++        ++ctx->call_wait_secs < CALL_WAIT_MAX_SECS)
++        return G_SOURCE_CONTINUE;
++
++    ctx->call_wait_id = 0;
++    if (g_task_return_error_if_cancelled (task)) {
++        g_object_unref (task);
++    } else if (call_ongoing (ctx->modem)) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_RETRY,
++                                 "Can't connect during a call");
++        g_object_unref (task);
++    } else
++        connect_activate (task);
++    return G_SOURCE_REMOVE;
++}
++
++static void
 +connect_3gpp (MMBroadbandBearer   *self,
 +              MMBroadbandModem    *modem,
 +              MMPortSerialAt      *primary,
@@ -453,8 +713,6 @@ index 0000000..5877f52
 +    MMBearerProperties *properties;
 +    ConnectContext     *ctx;
 +    GTask              *task;
-+    g_autofree gchar   *apn = NULL;
-+    g_autofree gchar   *command = NULL;
 +
 +    task = g_task_new (self, cancellable, callback, user_data);
 +
@@ -473,15 +731,12 @@ index 0000000..5877f52
 +    ctx->aid = -1;
 +    g_task_set_task_data (task, ctx, (GDestroyNotify) connect_context_free);
 +
-+    /* The indications may arrive before the final response */
-+    ctx->interface_id = g_signal_connect (modem, MM_BROADBAND_MODEM_MTK_CCCI_SIGNAL_INTERFACE,
-+                                          G_CALLBACK (connect_interface_event), task);
-+    ctx->pdn_id = g_signal_connect (modem, MM_BROADBAND_MODEM_MTK_CCCI_SIGNAL_PDN_ACTIVATED,
-+                                    G_CALLBACK (connect_pdn_event), task);
-+
-+    apn = mm_at_quote_string (mm_bearer_properties_get_apn (properties));
-+    command = g_strdup_printf ("+EAPNACT=1,%s,\"default\",0", apn);
-+    send (ctx, command, MM_BASE_BEARER_DEFAULT_CONNECTION_TIMEOUT, (GAsyncReadyCallback) activate_ready, task);
++    if (call_ongoing (ctx->modem)) {
++        mm_obj_msg (self, "waiting for the end of the call before connecting");
++        ctx->call_wait_id = g_timeout_add_seconds (1, (GSourceFunc) connect_call_wait, task);
++        return;
++    }
++    connect_activate (task);
 +}
 +
 +/*****************************************************************************/
@@ -631,10 +886,10 @@ index 0000000..217dd3f
 +#endif /* MM_BROADBAND_BEARER_MTK_CCCI_H */
 diff --git a/src/plugins/mtk/mm-broadband-modem-mtk-ccci.c b/src/plugins/mtk/mm-broadband-modem-mtk-ccci.c
 new file mode 100644
-index 0000000..afa2ab5
+index 0000000..825b372
 --- /dev/null
 +++ b/src/plugins/mtk/mm-broadband-modem-mtk-ccci.c
-@@ -0,0 +1,471 @@
+@@ -0,0 +1,706 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* MediaTek SoC-integrated modems (CCCI/DPMAIF) driven with AT commands */
@@ -644,6 +899,7 @@ index 0000000..afa2ab5
 +#include <string.h>
 +#include <glib.h>
 +#include <glib-object.h>
++#include <glib/gstdio.h>
 +#include <gio/gio.h>
 +
 +#include "ModemManager.h"
@@ -656,6 +912,7 @@ index 0000000..afa2ab5
 +#include "mm-errors-types.h"
 +#include "mm-iface-modem.h"
 +#include "mm-iface-modem-3gpp.h"
++#include "mm-iface-modem-messaging.h"
 +#include "mm-iface-modem-voice.h"
 +#include "mm-log-object.h"
 +#include "mm-modem-helpers.h"
@@ -663,13 +920,16 @@ index 0000000..afa2ab5
 +static void iface_modem_init      (MMIfaceModemInterface     *iface);
 +static void iface_modem_3gpp_init (MMIfaceModem3gppInterface *iface);
 +static void iface_modem_voice_init (MMIfaceModemVoiceInterface *iface);
++static void iface_modem_messaging_init (MMIfaceModemMessagingInterface *iface);
 +
-+static MMIfaceModem3gppInterface *iface_modem_3gpp_parent;
++static MMIfaceModem3gppInterface      *iface_modem_3gpp_parent;
++static MMIfaceModemMessagingInterface *iface_modem_messaging_parent;
 +
 +G_DEFINE_TYPE_EXTENDED (MMBroadbandModemMtkCcci, mm_broadband_modem_mtk_ccci, MM_TYPE_BROADBAND_MODEM, 0,
 +                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM, iface_modem_init)
 +                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_3GPP, iface_modem_3gpp_init)
-+                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_VOICE, iface_modem_voice_init))
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_VOICE, iface_modem_voice_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_MESSAGING, iface_modem_messaging_init))
 +
 +enum {
 +    SIGNAL_INTERFACE,
@@ -682,6 +942,11 @@ index 0000000..afa2ab5
 +    GRegex *eif_regex;
 +    GRegex *pdn_act_regex;
 +    GRegex *noise_regex;
++
++    /* The modem doesn't announce incoming calls, it only lists them */
++    guint    call_poll_id;
++    gboolean call_poll_ongoing;
++    guint    ims_poll_cycle;
 +};
 +
 +/*****************************************************************************/
@@ -722,6 +987,98 @@ index 0000000..afa2ab5
 +                                      NULL, /* cancellable */
 +                                      (GAsyncReadyCallback) bearer_new_ready,
 +                                      g_task_new (self, NULL, callback, user_data));
++}
++
++/*****************************************************************************/
++/* Network modes (Modem interface)
++ *
++ * +ERAT: <act>,<gprs>,<mode>,<preferred>,<lock>. Only the two modes that are
++ * useful here are offered: everything, and 2G/3G for circuit switched calls. */
++
++#define ERAT_2G_3G 2
++#define ERAT_ALL   22
++
++#define MODES_2G_3G (MM_MODEM_MODE_2G | MM_MODEM_MODE_3G)
++#define MODES_ALL   (MM_MODEM_MODE_2G | MM_MODEM_MODE_3G | MM_MODEM_MODE_4G | MM_MODEM_MODE_5G)
++
++static GArray *
++load_supported_modes_finish (MMIfaceModem  *self,
++                             GAsyncResult  *res,
++                             GError       **error)
++{
++    return g_task_propagate_pointer (G_TASK (res), error);
++}
++
++static void
++load_supported_modes (MMIfaceModem        *self,
++                      GAsyncReadyCallback  callback,
++                      gpointer             user_data)
++{
++    MMModemModeCombination modes[] = {
++        { MODES_2G_3G, MM_MODEM_MODE_NONE },
++        { MODES_ALL,   MM_MODEM_MODE_NONE },
++    };
++    GArray *combinations;
++    GTask  *task;
++
++    combinations = g_array_new (FALSE, FALSE, sizeof (MMModemModeCombination));
++    g_array_append_vals (combinations, modes, G_N_ELEMENTS (modes));
++    task = g_task_new (self, NULL, callback, user_data);
++    g_task_return_pointer (task, combinations, (GDestroyNotify) g_array_unref);
++    g_object_unref (task);
++}
++
++static gboolean
++load_current_modes_finish (MMIfaceModem  *self,
++                           GAsyncResult  *res,
++                           MMModemMode   *allowed,
++                           MMModemMode   *preferred,
++                           GError       **error)
++{
++    const gchar *response;
++    guint        mode;
++
++    response = mm_base_modem_at_command_finish (MM_BASE_MODEM (self), res, error);
++    if (!response)
++        return FALSE;
++    if (sscanf (response, "+ERAT: %*u,%*u,%u", &mode) != 1 ||
++        (mode != ERAT_2G_3G && mode != ERAT_ALL)) {
++        g_set_error (error, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                     "Unknown network mode: '%s'", response);
++        return FALSE;
++    }
++    *allowed = (mode == ERAT_ALL) ? MODES_ALL : MODES_2G_3G;
++    *preferred = MM_MODEM_MODE_NONE;
++    return TRUE;
++}
++
++static void
++load_current_modes (MMIfaceModem        *self,
++                    GAsyncReadyCallback  callback,
++                    gpointer             user_data)
++{
++    mm_base_modem_at_command (MM_BASE_MODEM (self), "+ERAT?", 5, FALSE, callback, user_data);
++}
++
++static gboolean
++set_current_modes_finish (MMIfaceModem  *self,
++                          GAsyncResult  *res,
++                          GError       **error)
++{
++    return !!mm_base_modem_at_command_finish (MM_BASE_MODEM (self), res, error);
++}
++
++static void
++set_current_modes (MMIfaceModem        *self,
++                   MMModemMode          allowed,
++                   MMModemMode          preferred,
++                   GAsyncReadyCallback  callback,
++                   gpointer             user_data)
++{
++    /* The core only lets the combinations above through, and "any" */
++    mm_base_modem_at_command (MM_BASE_MODEM (self),
++                              allowed == MODES_2G_3G ? "+ERAT=2,0" : "+ERAT=22,128",
++                              30, FALSE, callback, user_data);
 +}
 +
 +/*****************************************************************************/
@@ -879,6 +1236,61 @@ index 0000000..afa2ab5
 + * settings up on the network, through a data connection of its own that nobody
 + * serves, and the AT port is blocked for over a minute until it gives up. */
 +
++#define CALL_POLL_SECS 3
++
++static void
++call_poll_ready (MMIfaceModemVoice *_self,
++                 GAsyncResult      *res)
++{
++    /* Errors were already logged */
++    mm_iface_modem_voice_reload_all_calls_finish (_self, res, NULL);
++    MM_BROADBAND_MODEM_MTK_CCCI (_self)->priv->call_poll_ongoing = FALSE;
++}
++
++/* ModemManager has no property for IMS (VoLTE) registration: leave it in a file */
++#define IMS_STATE_FILE  "/run/mt6993-modem-ims"
++#define IMS_POLL_CYCLES 5
++
++static void
++ims_poll_ready (MMBaseModem  *self,
++                GAsyncResult *res)
++{
++    const gchar *response;
++    guint        registered = 0;
++
++    response = mm_base_modem_at_command_finish (self, res, NULL);
++    if (response && sscanf (response, "+CIREG: %*u,%u", &registered) == 1)
++        g_file_set_contents (IMS_STATE_FILE, registered == 1 ? "1\n" : "0\n", -1, NULL);
++    else
++        g_unlink (IMS_STATE_FILE);
++}
++
++static gboolean
++call_poll (MMBroadbandModemMtkCcci *self)
++{
++    if (self->priv->ims_poll_cycle++ % IMS_POLL_CYCLES == 0)
++        mm_base_modem_at_command (MM_BASE_MODEM (self), "+CIREG?", 5, FALSE,
++                                  (GAsyncReadyCallback) ims_poll_ready, NULL);
++
++    if (!self->priv->call_poll_ongoing) {
++        self->priv->call_poll_ongoing = TRUE;
++        mm_iface_modem_voice_reload_all_calls (MM_IFACE_MODEM_VOICE (self),
++                                               (GAsyncReadyCallback) call_poll_ready,
++                                               NULL);
++    }
++    return G_SOURCE_CONTINUE;
++}
++
++static void
++call_poll_stop (MMBroadbandModemMtkCcci *self)
++{
++    if (self->priv->call_poll_id) {
++        g_source_remove (self->priv->call_poll_id);
++        self->priv->call_poll_id = 0;
++        g_unlink (IMS_STATE_FILE);
++    }
++}
++
 +static gboolean
 +modem_voice_enable_unsolicited_events_finish (MMIfaceModemVoice  *self,
 +                                              GAsyncResult       *res,
@@ -892,6 +1304,11 @@ index 0000000..afa2ab5
 +                                       GAsyncReadyCallback  callback,
 +                                       gpointer             user_data)
 +{
++    MMBroadbandModemMtkCcciPrivate *priv = MM_BROADBAND_MODEM_MTK_CCCI (self)->priv;
++
++    if (!priv->call_poll_id)
++        priv->call_poll_id = g_timeout_add_seconds (CALL_POLL_SECS, (GSourceFunc) call_poll, self);
++
 +    /* +CRING instead of plain RING */
 +    mm_base_modem_at_command (MM_BASE_MODEM (self), "+CRC=1", 5, FALSE, callback, user_data);
 +}
@@ -901,7 +1318,65 @@ index 0000000..afa2ab5
 +                                        GAsyncReadyCallback  callback,
 +                                        gpointer             user_data)
 +{
++    call_poll_stop (MM_BROADBAND_MODEM_MTK_CCCI (self));
 +    mm_base_modem_at_command (MM_BASE_MODEM (self), "+CRC=0", 5, FALSE, callback, user_data);
++}
++
++/*****************************************************************************/
++/* Load supported storages (Messaging interface)
++ *
++ * After power up the SIM reports READY a few seconds before the modem has its
++ * message storage; until then +CPMS fails. Wait for it, as without storages
++ * there are no messages at all for as long as the modem is exposed. */
++
++#define STORAGES_RETRY_MS  500
++#define STORAGES_RETRY_MAX 30
++
++typedef struct {
++    MMIfaceModemMessaging *self;
++    GAsyncReadyCallback    callback;
++    gpointer               user_data;
++    guint                  n_tries;
++} WaitStoragesContext;
++
++static gboolean wait_storages_check (WaitStoragesContext *ctx);
++
++static void
++wait_storages_check_ready (MMBaseModem         *self,
++                           GAsyncResult        *res,
++                           WaitStoragesContext *ctx)
++{
++    if (!mm_base_modem_at_command_finish (self, res, NULL) && ++ctx->n_tries < STORAGES_RETRY_MAX) {
++        g_timeout_add (STORAGES_RETRY_MS, (GSourceFunc) wait_storages_check, ctx);
++        return;
++    }
++
++    mm_obj_dbg (self, "message storages checked after %u retries", ctx->n_tries);
++    iface_modem_messaging_parent->load_supported_storages (ctx->self, ctx->callback, ctx->user_data);
++    g_object_unref (ctx->self);
++    g_slice_free (WaitStoragesContext, ctx);
++}
++
++static gboolean
++wait_storages_check (WaitStoragesContext *ctx)
++{
++    mm_base_modem_at_command (MM_BASE_MODEM (ctx->self), "+CPMS=?", 3, FALSE,
++                              (GAsyncReadyCallback) wait_storages_check_ready, ctx);
++    return G_SOURCE_REMOVE;
++}
++
++static void
++modem_messaging_load_supported_storages (MMIfaceModemMessaging *self,
++                                         GAsyncReadyCallback    callback,
++                                         gpointer               user_data)
++{
++    WaitStoragesContext *ctx;
++
++    ctx = g_slice_new0 (WaitStoragesContext);
++    ctx->self = g_object_ref (self);
++    ctx->callback = callback;
++    ctx->user_data = user_data;
++    wait_storages_check (ctx);
 +}
 +
 +/*****************************************************************************/
@@ -1039,6 +1514,7 @@ index 0000000..afa2ab5
 +{
 +    MMBroadbandModemMtkCcci *self = MM_BROADBAND_MODEM_MTK_CCCI (object);
 +
++    call_poll_stop (self);
 +    g_regex_unref (self->priv->eif_regex);
 +    g_regex_unref (self->priv->pdn_act_regex);
 +    g_regex_unref (self->priv->noise_regex);
@@ -1049,6 +1525,12 @@ index 0000000..afa2ab5
 +static void
 +iface_modem_init (MMIfaceModemInterface *iface)
 +{
++    iface->load_supported_modes = load_supported_modes;
++    iface->load_supported_modes_finish = load_supported_modes_finish;
++    iface->load_current_modes = load_current_modes;
++    iface->load_current_modes_finish = load_current_modes_finish;
++    iface->set_current_modes = set_current_modes;
++    iface->set_current_modes_finish = set_current_modes_finish;
 +    iface->create_bearer = modem_create_bearer;
 +    iface->create_bearer_finish = modem_create_bearer_finish;
 +    iface->modem_power_down = modem_power_down;
@@ -1079,6 +1561,14 @@ index 0000000..afa2ab5
 +    iface->enable_unsolicited_events_finish = modem_voice_enable_unsolicited_events_finish;
 +    iface->disable_unsolicited_events = modem_voice_disable_unsolicited_events;
 +    iface->disable_unsolicited_events_finish = modem_voice_enable_unsolicited_events_finish;
++}
++
++static void
++iface_modem_messaging_init (MMIfaceModemMessagingInterface *iface)
++{
++    iface_modem_messaging_parent = g_type_interface_peek_parent (iface);
++
++    iface->load_supported_storages = modem_messaging_load_supported_storages;
 +}
 +
 +static void

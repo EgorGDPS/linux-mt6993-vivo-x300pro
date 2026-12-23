@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Modem
+Comment=Modem status, mobile data and network mode
+Exec=/usr/local/bin/modem-status
+Icon=network-cellular-signal-excellent-symbolic
+Terminal=false
+Categories=Settings;System;GTK;
+X-Purism-FormFactor=Workstation;Mobile;

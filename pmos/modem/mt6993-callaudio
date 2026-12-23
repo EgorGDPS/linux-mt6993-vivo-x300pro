@@ -1,0 +1,129 @@
+#!/usr/bin/python3
+"""Call audio service for Calls on this phone, in place of callaudiod.
+
+callaudiod switches PulseAudio profiles. Here the voice never passes through PulseAudio: the
+modem is wired to the speakers and mics inside the sound chip, and md1d.py switches that.
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from gi.repository import Gio, GLib
+
+NAME, PATH = 'org.mobian_project.CallAudio', '/org/mobian_project/CallAudio'
+SOCK = '/run/mt6993-voice.sock'
+XML = open('/usr/share/dbus-1/interfaces/org.mobian_project.CallAudio.xml').read()
+
+SINK = '@DEFAULT_SINK@'
+SAVED = os.path.expanduser('~/.local/state/mt6993-callaudio.json')
+
+state = {'AudioMode': 0, 'SpeakerState': 0, 'MicState': 1}
+
+
+def ask(cmd):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(6)
+            s.connect(SOCK)
+            s.sendall(cmd.encode())
+            out = s.recv(200).decode().strip()
+    except OSError as e:
+        out = f'error {e}'
+    print(cmd, '->', out, flush=True)
+    return out.startswith('ok')
+
+
+def pactl(*args):
+    try:
+        return subprocess.run(['pactl', *args], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+
+
+def volume(new=None):
+    if new is None:
+        m = re.search(r'(\d+)%', pactl('get-sink-volume', SINK))
+        return int(m[1]) if m else None
+    pactl('set-sink-volume', SINK, f'{new}%')
+
+
+def swap_volume(in_call):
+    """The volume keys set one volume; keep a separate value for calls.
+
+    What is stored: call = last call volume, media = to put back after the call.
+    """
+    try:
+        with open(SAVED) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        s = {}
+    now = volume()
+    if now is None:
+        return
+    if in_call:
+        s['media'] = now
+        volume(s.get('call', 80))
+    else:
+        s['call'] = max(now, 20)  # never start the next call silent
+        if s.get('media') is not None:
+            volume(s.pop('media'))
+    os.makedirs(os.path.dirname(SAVED), exist_ok=True)
+    with open(SAVED, 'w') as f:
+        json.dump(s, f)
+
+
+def update(conn, **new):
+    changed = {k: GLib.Variant('u', v) for k, v in new.items() if state[k] != v}
+    state.update(new)
+    if changed:
+        conn.emit_signal(None, PATH, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                         GLib.Variant('(sa{sv}as)', (NAME, changed, [])))
+
+
+def call(conn, sender, path, iface, method, params, inv):
+    arg = params.unpack()[0]
+    if method == 'SelectMode':
+        if arg not in (0, 1):
+            inv.return_dbus_error('org.freedesktop.DBus.Error.InvalidArgs', 'Invalid mode')
+            return
+        # a call always starts on the earpiece
+        ok = arg == state['AudioMode'] or ask('on earpiece' if arg else 'off')
+        if ok and arg != state['AudioMode']:
+            swap_volume(arg == 1)
+            update(conn, AudioMode=arg, SpeakerState=0, MicState=1)
+    elif method == 'EnableSpeaker':
+        ok = state['AudioMode'] == 1 and ask('on speaker' if arg else 'on earpiece')
+        if ok:
+            update(conn, SpeakerState=int(arg))
+    else:
+        ok = state['AudioMode'] == 1 and ask('mic off' if arg else 'mic on')
+        if ok:
+            update(conn, MicState=int(not arg))
+    inv.return_value(GLib.Variant('(b)', (ok,)))
+
+
+def lost(conn, name):
+    # ModemManager or Calls is gone: nobody will tell us that the call is over
+    if state['AudioMode'] and ask('off'):
+        print(name, 'went away, call sound off', flush=True)
+        swap_volume(False)
+        update(conn, AudioMode=0, SpeakerState=0, MicState=1)
+
+
+def get(conn, sender, path, iface, prop):
+    return GLib.Variant('u', state[prop])
+
+
+loop = GLib.MainLoop()
+info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.NONE,
+                 lambda c, n: c.register_object(PATH, info, call, get, None), None,
+                 lambda c, n: (print('name taken', file=sys.stderr), loop.quit()))
+session = Gio.bus_get_sync(Gio.BusType.SESSION)
+for bus, name in ((Gio.BusType.SYSTEM, 'org.freedesktop.ModemManager1'),
+                  (Gio.BusType.SESSION, 'org.gnome.Calls')):
+    Gio.bus_watch_name(bus, name, Gio.BusNameWatcherFlags.NONE, None,
+                       lambda c, n: lost(session, n))
+loop.run()
