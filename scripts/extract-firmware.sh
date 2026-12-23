@@ -1,6 +1,6 @@
 #!/bin/sh
-# Copy the Wi-Fi and Bluetooth firmware and the speaker tuning from your own phone's stock Android.
-# These files are MediaTek/vivo property and are not part of this repository.
+# Copy the Wi-Fi and Bluetooth firmware, the speaker tuning and the fingerprint programs from your
+# own phone's stock Android. They belong to MediaTek, vivo and others and are not in this repository.
 #
 #   ./extract-firmware.sh adb [output directory]              rooted or readable Android over adb
 #   ./extract-firmware.sh super <super.img> [a|b] [output]    raw dump of the super partition
@@ -23,6 +23,7 @@ super)
 	SUPER=${2:?$(usage)}; SLOT=${3:-a}; OUT=${4:-firmware}
 	command -v dump.erofs >/dev/null || { echo "dump.erofs is missing (install erofs-utils)" >&2; exit 1; }
 	OFF=$(python3 "$HERE/../files/bluetooth/super-offset.py" "$SUPER" "vendor_$SLOT")
+	SOFF=$(python3 "$HERE/../files/bluetooth/super-offset.py" "$SUPER" "system_$SLOT")
 	;;
 *) usage ;;
 esac
@@ -47,9 +48,32 @@ for f in $FILES; do
 		rm -f "$t"; echo "could not read $f" >&2; failed=1
 	fi
 done
+
+# Fingerprint: programs, secure apps and libraries, laid out as the service wants them
+n=0
+while read -r part path target <&3; do
+	case $part in vendor) o=${OFF:-}; a=/vendor$path ;; system) o=${SOFF:-}; a=$path ;; *) continue ;; esac
+	t="$OUT/fingerprint/$target"; mkdir -p "$(dirname "$t")"
+	case $1 in
+	adb) adb pull "$a" "$t" >/dev/null 2>&1 || adb exec-out su -c "cat $a" < /dev/null > "$t" 2>/dev/null || true ;;
+	super) dump.erofs --offset="$o" --cat --path="$path" "$SUPER" > "$t" 2>/dev/null || true ;;
+	esac
+	if [ "$(head -c 4 "$t" 2>/dev/null | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || { [ "${t%bin}" != "$t" ] && [ "$(wc -c < "$t")" -gt 4096 ]; }; then
+		chmod 755 "$t"; n=$((n + 1))
+	else
+		rm -f "$t"; echo "could not read $path" >&2; failed=1
+	fi
+done 3< "$HERE/../files/fingerprint/android-files.txt"
+echo "$n fingerprint files in $OUT/fingerprint"
+GK="$OUT/fingerprint/vendor/bin/hw/android.hardware.gatekeeper-service.trustonic"
+[ ! -f "$GK" ] || [ "$(sha256sum < "$GK" | cut -c1-64)" = a67a4d706800c8e2b8a526745821d3c511a4b40cce2c51b33040a586515c0abb ] ||
+	{ echo "this Android build differs from the tested one: do not use the fingerprint files" >&2; failed=1; }
 [ $failed = 0 ] || exit 1
 echo
 echo "Now copy them to the phone:"
 echo "  ssh root@172.16.42.1 mkdir -p /lib/firmware/mediatek/mt6653 /lib/firmware/vivo"
 echo "  scp $OUT/*MT6653*.bin root@172.16.42.1:/lib/firmware/mediatek/mt6653/"
 echo "  scp $OUT/aw88460_acf_PD2502F_EX.bin root@172.16.42.1:/lib/firmware/vivo/"
+echo "  ssh root@172.16.42.1 mkdir -p -m 700 /var/lib/mt6993-fingerprint"
+echo "  scp -r $OUT/fingerprint root@172.16.42.1:/var/lib/mt6993-fingerprint/root"
+echo "The fingerprint sensor also needs its own calibration: run get-phone-files.sh on the phone for that."

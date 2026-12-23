@@ -90,9 +90,11 @@ gzip -9nc "$U/uniLoader" > "$WORK/uniLoader.gz"
 echo "== other modules"
 rm -rf "$WORK/ext"; mkdir -p "$WORK/ext"
 cp -r "$REPO/files/sound/mt6993_audio" "$REPO/files/periph" "$REPO/files/sensors" \
-	"$REPO/files/bluetooth" "$REPO/linux-mt6993/modem" "$WORK/ext/"
+	"$REPO/files/bluetooth" "$REPO/linux-mt6993/modem" "$REPO"/files/fingerprint/{ffa,gud,goodix} "$WORK/ext/"
+cp "$LINUX"/drivers/firmware/arm_ffa/{bus,driver,smccc}.c "$LINUX/drivers/firmware/arm_ffa/common.h" "$WORK/ext/ffa/"
 for d in "$WORK"/ext/*/; do
-	kmake -s M="${d%/}" KCFLAGS="-fmacro-prefix-map=$WORK/= -fmacro-prefix-map=$LINUX/=" modules
+	X=; [ "$(basename "$d")" != gud ] || X=$WORK/ext/ffa/Module.symvers	# built just before
+	kmake -s M="${d%/}" ${X:+KBUILD_EXTRA_SYMBOLS="$X"} KCFLAGS="-fmacro-prefix-map=$WORK/= -fmacro-prefix-map=$LINUX/=" modules
 done
 if [ $WIFI = 1 ]; then "$REPO/wifi/build.sh" "$LINUX" "$WORK/wifi" > "$WORK/wifi.log" 2>&1 ||
 	{ tail -20 "$WORK/wifi.log" >&2; exit 1; }; fi
@@ -108,11 +110,13 @@ for m in $MODS; do
 	esac
 	strip_to "$LINUX/$m" "$A/modules/$t"
 done
-for m in "$WORK"/ext/{mt6993_audio,periph,sensors}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
+for m in "$WORK"/ext/{mt6993_audio,periph,sensors,ffa,gud,goodix}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
 for m in "$WORK"/ext/modem/*.ko; do strip_to "$m" "$A/modules/modem"; done
 strip_to "$WORK/ext/bluetooth/btmt6653.ko" "$A/modules/mt6653/bt"
 [ $WIFI = 0 ] || strip_to "$WORK/wifi/src/wlan/core/gen4m/wlan_drv_gen4m_6993_6653.ko" "$A/modules/mt6653"
 cp "$REPO"/linux-mt6993/modem/{md1d.py,md1fs.py,md1voice.py,md_start.sh} "$REPO/pmos/modem/mm_up.sh" "$A/modem/"
+mkdir -p "$A/fingerprint"; cp "$REPO"/pmos/fingerprint/* "$A/fingerprint/"
+"$REPO/files/fingerprint/android/build.sh" "$A/fingerprint"
 [ -z "${MODEMMANAGER:-}" ] || cp "$MODEMMANAGER" "$A/modem/ModemManager"
 cp "$REPO"/pmos/modem/{modem-status,mt6993-callaudio,mt6993-modem-start,mt6993-modem.sudoers,*.desktop,*.service} \
 	"$REPO"/pmos/system/{sun-mode-toggle,sun-mode.desktop} "$A/app/"
@@ -120,7 +124,7 @@ cp "$REPO"/pmos/system/{mt6993-audio,mt6993-periph,mt6653-wifi}.initd "$REPO/pmo
 	"$REPO/pmos/kmod-sets.initd" "$REPO/files/sensors/mt6993-sensors.initd" \
 	"$REPO/files/bluetooth/mt6653-bluetooth.initd" "$A/services/"
 cp "$REPO"/scripts/get-phone-files.sh "$REPO/files/bluetooth/super-offset.py" \
-	"$REPO"/pmos/addons/{install.sh,README.md,BSD-2-Clause.txt} "$A/"
+	"$REPO/files/fingerprint/android-files.txt" "$REPO"/pmos/addons/{install.sh,README.md,BSD-2-Clause.txt} "$A/"
 cp "$LINUX/LICENSES/preferred/GPL-2.0" "$A/GPL-2.0.txt"
 (cd "$A" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
 echo; echo "done: $OUT"; ls -l "$OUT/boot.img"; (cd "$A" && find . -type f | wc -l)

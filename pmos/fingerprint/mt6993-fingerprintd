@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Fingerprint service for the vivo X300 Pro (Goodix GUM5328 under the display).
+
+Runs vivo's fingerprint library in its own folder and offers it as net.reactivated.Fprint,
+the interface GNOME Settings and pam_fprintd use. Unlocks the lock screen on a match."""
+import ctypes, fcntl, glob, json, os, pwd, re, signal, struct, subprocess, sys, time
+from gi.repository import Gio, GLib
+
+ENV = '/usr/local/libexec/mt6993-fingerprint-env'
+STATE = '/var/lib/mt6993-fingerprint'
+DB, SETTINGS = STATE + '/fingers.json', STATE + '/settings.json'
+AREA = (362, 1933, 898, 2274)          # sensor zone in screen pixels: left, top, right, bottom
+MAX_FINGERS, MAX_WRONG, STAGES = 5, 5, 14
+FINGERS = [f'{h}-{f}' for h in ('left', 'right') for f in
+           ('thumb', 'index-finger', 'middle-finger', 'ring-finger', 'little-finger')]
+FP, EXT = 'net.reactivated.Fprint', 'io.github.EgorGDPS.Fingerprint1'
+DEVPATH = '/net/reactivated/Fprint/Device/0'
+RETRY = {1: 'finger-not-centered', 3: 'retry-scan', 5: 'swipe-too-short', 0x40e: 'finger-not-centered'}
+XML = f'''<node>
+<interface name="{FP}.Manager">
+ <method name="GetDevices"><arg type="ao" direction="out"/></method>
+ <method name="GetDefaultDevice"><arg type="o" direction="out"/></method>
+</interface>
+<interface name="{FP}.Device">
+ <method name="ListEnrolledFingers"><arg type="s" direction="in"/><arg type="as" direction="out"/></method>
+ <method name="DeleteEnrolledFingers"><arg type="s" direction="in"/></method>
+ <method name="DeleteEnrolledFingers2"/>
+ <method name="DeleteEnrolledFinger"><arg type="s" direction="in"/></method>
+ <method name="Claim"><arg type="s" direction="in"/></method>
+ <method name="Release"/>
+ <method name="VerifyStart"><arg type="s" direction="in"/></method>
+ <method name="VerifyStop"/>
+ <method name="EnrollStart"><arg type="s" direction="in"/></method>
+ <method name="EnrollStop"/>
+ <signal name="VerifyFingerSelected"><arg type="s"/></signal>
+ <signal name="VerifyStatus"><arg type="s"/><arg type="b"/></signal>
+ <signal name="EnrollStatus"><arg type="s"/><arg type="b"/></signal>
+ <property name="name" type="s" access="read"/>
+ <property name="num-enroll-stages" type="i" access="read"/>
+ <property name="scan-type" type="s" access="read"/>
+ <property name="finger-present" type="b" access="read"/>
+ <property name="finger-needed" type="b" access="read"/>
+</interface>
+<interface name="{EXT}">
+ <method name="GetInfo"><arg type="a{{sv}}" direction="out"/></method>
+ <method name="SetUnlock"><arg type="b" direction="in"/></method>
+ <signal name="EnrollLeft"><arg type="i"/></signal>
+ <signal name="Recognised"><arg type="s"/></signal>
+ <signal name="Touch"><arg type="b"/><arg type="i"/><arg type="i"/></signal>
+ <method name="OwnPrompt"/>
+ <method name="Dismiss"/>
+ <signal name="Prompt"><arg type="s"/><arg type="s"/></signal>
+ <signal name="Lock"><arg type="s"/></signal>
+ <signal name="Scan"><arg type="a{{sv}}"/></signal>
+ <signal name="Image"><arg type="i"/><arg type="i"/></signal>
+</interface></node>'''
+
+
+def log(*a): print(*a, file=sys.stderr, flush=True)
+
+
+def load(path, default):
+    try:
+        with open(path) as f: return json.load(f)
+    except (OSError, ValueError): return default
+
+
+def save(path, data):
+    with open(path + '.new', 'w') as f:
+        os.fchmod(f.fileno(), 0o600); json.dump(data, f, indent=1); f.flush(); os.fsync(f.fileno())
+    os.replace(path + '.new', path)
+
+
+def die_with_us(): ctypes.CDLL(None).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
+
+
+class FpError(Exception):
+    def __init__(self, name, text): super().__init__(text); self.name = f'{FP}.Error.{name}'
+
+
+class Touch:
+    """Presses in the sensor zone. The touchscreen is only read while somebody waits for a finger."""
+    def __init__(self, cb): self.cb, self.fd, self.src = cb, None, 0
+
+    def start(self):
+        if self.fd is not None: return
+        for p in glob.glob('/sys/class/input/event*/device/name'):
+            if 'Goodix' in open(p).read():
+                self.fd = os.open('/dev/input/' + p.split('/')[4], os.O_RDONLY | os.O_NONBLOCK)
+                break
+        else: return log('no touchscreen found')
+        self.x = self.y = 0; self.touch = self.down = False
+        # Positions are only reported when they change, so start from the current ones
+        def last(code):                 # EVIOCGMTSLOTS, first finger
+            buf = bytearray(struct.pack('<Ii', code, 0)); fcntl.ioctl(self.fd, 0x80000000 | len(buf) << 16 | 0x450a, buf); return struct.unpack('<Ii', buf)[1]
+        try: self.x, self.y = last(0x35), last(0x36)
+        except OSError as e: log('touchscreen position:', e)
+        self.src = GLib.unix_fd_add_full(GLib.PRIORITY_HIGH, self.fd, GLib.IOCondition.IN, self.read)
+
+    def stop(self):
+        if self.fd is None: return
+        GLib.source_remove(self.src); os.close(self.fd); self.fd = None
+        if self.down: self.down = False; self.cb(False, self.x, self.y)
+
+    def read(self, fd, cond):
+        try: b = os.read(fd, 24 * 64)
+        except BlockingIOError: return True
+        except OSError as e: log('touchscreen:', e); self.src = 0; return False
+        for o in range(0, len(b) - 23, 24):
+            t, c, v = struct.unpack_from('<HHi', b, o + 16)
+            if t == 3 and c == 0x35: self.x = v
+            elif t == 3 and c == 0x36: self.y = v
+            elif t == 1 and c == 0x14a: self.touch = bool(v)
+            elif t == 0 and c == 0:
+                inside = AREA[0] <= self.x <= AREA[2] and AREA[1] <= self.y <= AREA[3]
+                want = self.touch and (self.down or inside)
+                if want != self.down:
+                    self.down = want; self.cb(want, self.x, self.y)
+                    if self.fd is None: return False
+        return True
+
+
+class Service:
+    def __init__(self, bus):
+        self.bus = bus; self.fingers = load(DB, {}); self.settings = {'unlock': True, **load(SETTINGS, {})}
+        self.claim = self.claim_user = self.watch = None
+        self.mode = None                # None, 'verify', 'enroll' or 'unlock'
+        self.ready = self.closing = False; self.hal = self.tee = None; self.left = STAGES
+        self.wrong = 0; self.session = None; self.locked = False; self.removing = {}
+        self.prompting = False; self.own_prompt = False; self.scan = {}
+        self.touch = Touch(self.on_touch); self.fails = 0
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        for path, i in (('/net/reactivated/Fprint/Manager', 0), (DEVPATH, 1), (DEVPATH, 2)):
+            bus.register_object(path, node.interfaces[i], self.on_call, self.on_get, None)
+        L = 'org.freedesktop.login1'
+        bus.signal_subscribe(L, 'org.freedesktop.DBus.Properties', 'PropertiesChanged', None, None, 0,
+                             lambda *a: self.check_lock())
+        for s in ('SessionNew', 'SessionRemoved'):
+            bus.signal_subscribe(L, L + '.Manager', s, None, None, 0, lambda *a: self.check_lock())
+        self.start_sensor()
+
+    # --- vivo's programs
+    def start_sensor(self):
+        if self.closing: return False
+        r = subprocess.run([ENV, 'up'])
+        if r.returncode: log('could not prepare the sensor'); return self.retry()
+        if not self.tee or self.tee.poll() is not None:
+            self.tee = subprocess.Popen([ENV, 'daemon'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=die_with_us)
+            GLib.timeout_add_seconds(3, self.start_hal)
+        else: self.start_hal()
+        return False
+
+    def retry(self):
+        self.fails += 1
+        if self.fails > 6: log('giving up on the sensor'); return False
+        GLib.timeout_add_seconds(min(60, 5 * self.fails), self.start_sensor); return False
+
+    def start_hal(self):
+        if self.closing: return False
+        self.hal = subprocess.Popen([ENV, 'run', '/system/fphald'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=die_with_us)
+        self.buf, self.errbuf = b'', b''
+        for f, cb in ((self.hal.stdout, self.on_out), (self.hal.stderr, self.on_err)):
+            os.set_blocking(f.fileno(), False)
+            GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, f.fileno(), GLib.IOCondition.IN | GLib.IOCondition.HUP, cb, self.hal)
+        return False
+
+    def send(self, text):
+        try: self.hal.stdin.write(text.encode()); self.hal.stdin.flush()
+        except (OSError, AttributeError, ValueError) as e: log('sensor helper:', e)
+
+    def on_err(self, fd, cond, hal):
+        try: b = os.read(fd, 65536)
+        except BlockingIOError: return True
+        if not b: return False
+        lines = (self.errbuf + b).split(b'\n'); self.errbuf = lines.pop()[-4096:]
+        if self.claim:                  # picture quality for the diagnostics page
+            for l in lines:
+                m = re.search(rb'\bq=(\d+), c=(\d+)', l) or re.search(rb'image_quality=(\d+).*?coverage=(\d+)', l)
+                if m: self.emit(EXT, 'Image', '(ii)', int(m[1]), int(m[2])); self.scan.update(quality=int(m[1]), covers=int(m[2]))
+                for key, name in ((rb'image_quality=(-?\d+)', 'quality'), (rb'coverage=(-?\d+)', 'covers'), (rb'match_score=(-?\d+)', 'score')):
+                    m = re.search(key, l)
+                    if m: self.scan[name] = int(m[1])
+        return True
+
+    def on_out(self, fd, cond, hal):
+        try: b = os.read(fd, 4096)
+        except BlockingIOError: return True
+        if not b:
+            code = hal.wait(); log('sensor helper ended', code); self.ready = False; self.hal = None
+            for f in (hal.stdin, hal.stdout, hal.stderr):
+                try: f.close()
+                except OSError: pass
+            self.finish('disconnected'); self.retry(); return False
+        lines = (self.buf + b).split(b'\n'); self.buf = lines.pop()
+        for l in lines: self.on_line(l.decode('ascii', 'replace').split())
+        return True
+
+    def on_line(self, w):
+        if not w: return
+        if w[0] == 'ready': log('sensor ready'); self.ready = True; self.fails = 0; self.check_lock()
+        elif w[0] == 'failed': log('sensor helper failed:', *w[1:])
+        elif w[0] == 'result' and w[2] != '0':
+            log('command', w[1], 'answered', w[2])
+            if w[1] in 'ea' and self.mode: self.finish('disconnected' if self.mode != 'enroll' else 'failed')
+        elif w[0] == 'event':
+            t, a, b = int(w[1]), int(w[2], 16), int(w[3], 16)
+            if t == 1 and a in RETRY: self.on_bad_image(RETRY[a])
+            elif t == 3 and self.mode == 'enroll': self.on_enroll(a, b)
+            elif t == 5: self.on_match(a)
+            elif t == 4 and a:
+                self.fingers.pop(f'{a:x}', None); save(DB, self.fingers)
+
+    # --- fingers
+    def on_touch(self, down, x, y):
+        if down and self.mode == 'unlock' and not self.screen_on(): self.touch.down = False; return
+        self.pressed |= down; self.send('d' if down else 'u'); log(f'{time.monotonic():.2f} finger', 'down' if down else 'up', x, y, 'for', self.mode)
+        if self.mode == 'unlock': self.lock_sign('down' if down else 'up')
+        if self.mode == 'verify': self.prompt('down' if down else 'up')
+        if self.claim: self.emit(EXT, 'Touch', '(bii)', down, x, y)
+
+    @staticmethod
+    def screen_on():
+        try: return any(open(p).read().strip() == 'On' for p in glob.glob('/sys/class/drm/card*-DSI-*/dpms'))
+        except OSError: return True
+
+    def begin(self, mode):
+        log(f'{time.monotonic():.2f} waiting for', mode); self.mode = mode; self.pressed = False; self.send('e' if mode == 'enroll' else 'a'); self.touch.start()
+        if mode == 'unlock': self.lock_sign('wait')
+
+    def end(self):
+        if self.mode == 'unlock': self.lock_sign('hide')
+        if self.mode: self.mode = None; self.touch.stop(); self.send('c')
+
+    def finish(self, status):
+        """End the current job and tell whoever asked for it."""
+        mode = self.mode
+        if self.hal: self.end()
+        else:
+            if mode == 'unlock': self.lock_sign('hide')
+            self.mode = None; self.touch.stop()
+        if mode == 'verify': self.emit(FP + '.Device', 'VerifyStatus', '(sb)', 'verify-' + status, True)
+        if mode == 'enroll': self.emit(FP + '.Device', 'EnrollStatus', '(sb)', 'enroll-' + status, True)
+
+    def prompt(self, state):
+        """Tell the on-screen overlay that a program such as sudo waits for a finger."""
+        if state in ('done', 'down', 'up') and not self.prompting: return
+        if self.own_prompt or not self.claim: return
+        self.prompting = state not in ('done', 'ok')
+        self.bus.emit_signal(None, DEVPATH, EXT, 'Prompt', GLib.Variant('(ss)', (state, self.program)))
+
+    def lock_sign(self, state):
+        """Circle on the lock screen: wait, down, up, wrong or hide."""
+        self.bus.emit_signal(None, DEVPATH, EXT, 'Lock', GLib.Variant('(s)', (state,)))
+
+    def report(self, result):
+        """One line for the live feed, once the library has logged its numbers."""
+        def go():
+            d = {'result': GLib.Variant('s', result), **{k: GLib.Variant('i', v) for k, v in self.scan.items()}}
+            self.scan = {}; self.emit(EXT, 'Scan', '(a{sv})', d); return False
+        if self.claim: GLib.timeout_add(80, go)
+
+    def on_bad_image(self, why):
+        self.report(why)
+        if self.mode == 'verify': self.prompt('retry')
+        if self.mode == 'verify': self.emit(FP + '.Device', 'VerifyStatus', '(sb)', 'verify-' + why, False)
+        if self.mode == 'enroll': self.emit(FP + '.Device', 'EnrollStatus', '(sb)', 'enroll-' + why, False)
+
+    def on_enroll(self, fid, left):
+        self.emit(EXT, 'EnrollLeft', '(i)', left)
+        for _ in range(max(0, self.left - left) if left else 0):
+            self.emit(FP + '.Device', 'EnrollStatus', '(sb)', 'enroll-stage-passed', False)
+        self.left = left
+        if left == 0:
+            self.fingers[f'{fid:x}'] = {'user': self.claim_user, 'finger': self.enroll_name}
+            save(DB, self.fingers); log('finger added'); self.finish('completed')
+
+    def on_match(self, fid):
+        log(f'{time.monotonic():.2f} sensor says', 'match' if fid else 'no match', 'for', self.mode, '- finger on screen:', self.touch.down)
+        rec = self.fingers.get(f'{fid:x}') if fid and self.pressed else None   # never without a touch
+        if self.mode == 'verify':
+            ok = rec and rec['user'] == self.claim_user and self.verify_name in ('any', rec['finger'])
+            self.emit(EXT, 'Recognised', '(s)', rec['finger'] if ok else '')
+            self.report('match' if ok else 'no-match'); self.prompt('ok' if ok else 'wrong')
+            self.finish('match' if ok else 'no-match')
+        elif self.mode == 'unlock':
+            if rec and self.session and rec['user'] == self.session[1]:
+                self.wrong = 0; self.end(); log('unlocking')
+                self.login1('UnlockSession', GLib.Variant('(s)', (self.session[0],)))
+                GLib.timeout_add(1500, lambda: self.check_lock() and False)
+            else:
+                self.wrong += 1; self.lock_sign('wrong')
+                if fid: self.end(); self.check_lock()     # a match closed the request
+                if self.wrong >= MAX_WRONG: log('too many wrong fingers, password needed'); self.end()
+
+    # --- lock screen
+    def login1(self, method, args, path='/org/freedesktop/login1', iface='org.freedesktop.login1.Manager'):
+        return self.bus.call_sync('org.freedesktop.login1', path, iface, method, args, None, 0, 3000, None)
+
+    def check_lock(self):
+        """Watch for fingers exactly while the graphical session is locked."""
+        found = None
+        try:
+            for sid, uid, user, seat, path in self.login1('ListSessions', None).unpack()[0]:
+                if not seat: continue
+                p = self.login1('GetAll', GLib.Variant('(s)', ('org.freedesktop.login1.Session',)), path, 'org.freedesktop.DBus.Properties').unpack()[0]
+                if p.get('Class') == 'user' and p.get('Active') and not p.get('Remote'): found = (sid, user, bool(p.get('LockedHint')))
+        except GLib.Error as e: log('login1:', e.message)
+        self.session = found and found[:2]; self.locked = bool(found and found[2])
+        if not self.locked: self.wrong = 0
+        want = (self.ready and self.locked and self.settings['unlock'] and self.wrong < MAX_WRONG and not self.claim
+                and any(f['user'] == self.session[1] for f in self.fingers.values()))
+        if want and self.mode is None: self.begin('unlock')
+        elif not want and self.mode == 'unlock': self.end()
+
+    # --- D-Bus
+    def emit(self, iface, name, sig, *args):
+        if self.claim: self.bus.emit_signal(self.claim, DEVPATH, iface, name, GLib.Variant(sig, args))
+
+    def on_get(self, bus, sender, path, iface, prop):
+        return {'name': GLib.Variant('s', 'Goodix GUM5328'), 'num-enroll-stages': GLib.Variant('i', STAGES),
+                'scan-type': GLib.Variant('s', 'press'), 'finger-present': GLib.Variant('b', self.touch.fd is not None and self.touch.down),
+                'finger-needed': GLib.Variant('b', self.mode is not None)}.get(prop)
+
+    def on_call(self, bus, sender, path, iface, method, params, inv):
+        try:
+            f = getattr(self, 'do_' + method); args = params.unpack()
+            uid = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixUser',
+                                GLib.Variant('(s)', (sender,)), None, 0, 3000, None).unpack()[0]
+            if method in ('EnrollStart', 'SetUnlock') or method.startswith('DeleteEnrolled'):
+                self.check_args(method, sender, uid, args)
+                return self.authorise(sender, uid, inv, lambda: self.reply(inv, f, sender, uid, args))
+            self.reply(inv, f, sender, uid, args)
+        except FpError as e: inv.return_dbus_error(e.name, str(e))
+        except (GLib.Error, KeyError) as e: inv.return_dbus_error(f'{FP}.Error.Internal', str(e))
+
+    def reply(self, inv, f, sender, uid, args):
+        try: inv.return_value(f(sender, uid, *args))
+        except FpError as e: inv.return_dbus_error(e.name, str(e))
+        except Exception as e: log(f.__name__, repr(e)); inv.return_dbus_error(f'{FP}.Error.Internal', 'internal error')
+
+    def authorise(self, sender, uid, inv, go):
+        """Adding or deleting fingers needs the password, asked for by the desktop."""
+        if uid == 0: return go()
+        def done(bus, res):
+            try: ok = bus.call_finish(res).unpack()[0][0]
+            except GLib.Error as e: log('polkit:', e.message); ok = False
+            go() if ok else inv.return_dbus_error(f'{FP}.Error.PermissionDenied', 'Not authorised')
+        self.bus.call('org.freedesktop.PolicyKit1', '/org/freedesktop/PolicyKit1/Authority', 'org.freedesktop.PolicyKit1.Authority',
+                      'CheckAuthorization', GLib.Variant('((sa{sv})sa{ss}us)', (('system-bus-name', {'name': GLib.Variant('s', sender)}),
+                      'io.github.egorgdps.fingerprint.manage', {}, 1, '')), None, 0, 180000, None, done)
+
+    @staticmethod
+    def user(uid, name):
+        me = pwd.getpwuid(uid).pw_name
+        if name and name != me and uid != 0: raise FpError('PermissionDenied', 'Not your fingerprints')
+        return name or me
+
+    def mine(self, sender):
+        if self.claim != sender: raise FpError('ClaimDevice', 'Claim the device first')
+
+    def of(self, user): return {k: v for k, v in self.fingers.items() if v['user'] == user}
+
+    def check_args(self, method, sender, uid, args):
+        if method == 'SetUnlock': return
+        if method == 'DeleteEnrolledFingers': self.user(uid, args[0]); return
+        self.mine(sender)
+        if method == 'EnrollStart' and args[0] not in FINGERS: raise FpError('InvalidFingername', 'Unknown finger name')
+
+    def do_GetDevices(self, s, uid): return GLib.Variant('(ao)', ([DEVPATH],))
+    def do_GetDefaultDevice(self, s, uid): return GLib.Variant('(o)', (DEVPATH,))
+
+    def do_ListEnrolledFingers(self, s, uid, name):
+        l = [v['finger'] for v in self.of(self.user(uid, name)).values()]
+        if not l: raise FpError('NoEnrolledPrints', 'No fingers saved')
+        return GLib.Variant('(as)', (l,))
+
+    def do_Claim(self, s, uid, name):
+        user = self.user(uid, name)
+        if self.claim: raise FpError('AlreadyInUse', 'The sensor is in use')
+        if not self.ready: raise FpError('Internal', 'The sensor is not ready')
+        self.claim, self.claim_user, self.own_prompt, self.program = s, user, False, 'A program'
+        try:
+            pid = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+                                     GLib.Variant('(s)', (s,)), None, 0, 3000, None).unpack()[0]
+            self.program = open(f'/proc/{pid}/comm').read().strip()
+        except (GLib.Error, OSError): pass
+        self.watch = Gio.bus_watch_name_on_connection(self.bus, s, 0, None, lambda *a: self.drop())
+        if self.mode == 'unlock': self.end()
+
+    def drop(self):
+        if self.watch: Gio.bus_unwatch_name(self.watch)
+        self.prompt('done'); self.watch = self.claim = self.claim_user = None; self.end(); self.check_lock()
+
+    def do_Release(self, s, uid): self.mine(s); self.drop()
+
+    def idle(self, s):
+        self.mine(s)
+        if self.mode: raise FpError('AlreadyInUse', 'Already waiting for a finger')
+        if not self.ready: raise FpError('Internal', 'The sensor is not ready')
+
+    def do_VerifyStart(self, s, uid, finger):
+        self.idle(s); have = [v['finger'] for v in self.of(self.claim_user).values()]
+        if not have or finger not in ('', 'any', *have): raise FpError('NoEnrolledPrints', 'This finger is not saved')
+        self.verify_name = finger or 'any'; self.begin('verify'); self.prompt('press')
+        self.emit(FP + '.Device', 'VerifyFingerSelected', '(s)', self.verify_name)
+
+    def do_VerifyStop(self, s, uid):
+        self.mine(s)
+        if self.mode == 'verify': self.end()
+
+    def do_EnrollStart(self, s, uid, finger):
+        self.idle(s)
+        if len(self.fingers) >= MAX_FINGERS: raise FpError('Internal', f'Only {MAX_FINGERS} fingers fit')
+        if any(v['finger'] == finger for v in self.of(self.claim_user).values()): raise FpError('Internal', 'This finger is already saved')
+        self.enroll_name, self.left = finger, STAGES; self.begin('enroll')
+
+    def do_EnrollStop(self, s, uid):
+        self.mine(s)
+        if self.mode == 'enroll': self.end()
+
+    def remove(self, items):
+        if not items: raise FpError('NoEnrolledPrints', 'No such finger')
+        if not self.ready or self.mode: raise FpError('AlreadyInUse', 'The sensor is busy')
+        for k in items: self.send(f'r{k}\n'); self.fingers.pop(k)
+        save(DB, self.fingers)
+
+    def do_DeleteEnrolledFingers(self, s, uid, name):
+        if self.mode == 'unlock': self.end()
+        self.remove(self.of(self.user(uid, name)))
+    def do_DeleteEnrolledFingers2(self, s, uid): self.mine(s); self.remove(self.of(self.claim_user))
+    def do_DeleteEnrolledFinger(self, s, uid, finger):
+        self.mine(s); self.remove({k: v for k, v in self.of(self.claim_user).items() if v['finger'] == finger})
+
+    def do_GetInfo(self, s, uid):
+        me = pwd.getpwuid(uid).pw_name
+        info = {'ready': ('b', self.ready), 'driver': ('b', os.path.exists('/dev/goodix_fp')), 'secure-os': ('b', os.path.exists('/dev/mobicore')),
+                'sensor': ('s', 'Goodix GUM5328 (ultrasonic)'), 'unlock': ('b', self.settings['unlock']), 'max-fingers': ('i', MAX_FINGERS),
+                'stages': ('i', STAGES), 'fingers': ('as', [v['finger'] for v in self.of(me).values()]), 'lock-waiting': ('b', self.mode == 'unlock'), 'in-use': ('b', bool(self.claim)), 'area': ('(iiii)', AREA)}
+        return GLib.Variant('(a{sv})', ({k: GLib.Variant(*v) for k, v in info.items()},))
+
+    def do_OwnPrompt(self, s, uid): self.mine(s); self.own_prompt = True
+
+    def do_Dismiss(self, s, uid):
+        """"Use password": end the wait, which makes pam_fprintd step aside."""
+        if self.claim and self.mode == 'verify' and pwd.getpwuid(uid).pw_name in ('root', self.claim_user):
+            self.prompt('done'); self.finish('disconnected')
+
+    def do_SetUnlock(self, s, uid, on): self.settings['unlock'] = on; save(SETTINGS, self.settings); self.check_lock()
+
+    def close(self):
+        self.closing = True; self.end()
+        for p in (self.hal, self.tee):
+            if p and p.poll() is None:
+                if p is self.hal: p.stdin.close()
+                else: p.terminate()
+                try: p.wait(4)
+                except subprocess.TimeoutExpired: p.kill()
+
+
+def main():
+    os.umask(0o077); os.makedirs(STATE, exist_ok=True)
+    loop = GLib.MainLoop(); bus = Gio.bus_get_sync(Gio.BusType.SYSTEM); svc = Service(bus)
+    Gio.bus_own_name_on_connection(bus, FP, 0, None, lambda *a: (log('bus name lost'), loop.quit()))
+    for s in (signal.SIGTERM, signal.SIGINT): GLib.unix_signal_add(GLib.PRIORITY_HIGH, s, loop.quit)
+    loop.run(); svc.close()
+
+
+if __name__ == '__main__': main()

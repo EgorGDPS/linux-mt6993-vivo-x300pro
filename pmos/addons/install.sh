@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the PD2502 add-ons on the phone: Wi-Fi, Bluetooth, sound,
-# vibration, torch, sensors, SMS and calls.
+# vibration, torch, sensors, SMS and calls, fingerprint.
 # Run as root from the unpacked folder. Writes files only, never partitions.
 # DESTDIR=/some/folder installs there instead, to have a look first.
 set -eu
@@ -56,6 +56,17 @@ put 755 app/mt6993-modem-start /usr/local/sbin/mt6993-modem-start
 put 440 app/mt6993-modem.sudoers /etc/sudoers.d/z-mt6993-modem
 put 644 app/io.github.EgorGDPS.ModemStatus.desktop /usr/share/applications/io.github.EgorGDPS.ModemStatus.desktop
 put 644 app/org.mobian_project.CallAudio.service /usr/local/share/dbus-1/services/org.mobian_project.CallAudio.service
+# fingerprint; sudo is left alone, see README.md
+FP=/var/lib/mt6993-fingerprint
+mkdir -p "$D$FP"; chmod 700 "$D$FP"
+for f in fphald shim.so; do put 755 fingerprint/$f $FP/root/system/$f; done
+for f in mt6993-fingerprintd mt6993-fingerprint-env; do put 755 fingerprint/$f /usr/local/libexec/$f; done
+put 755 fingerprint/mt6993-fingerprint.initd /etc/init.d/mt6993-fingerprint
+put 755 fingerprint/fingerprint /usr/local/bin/fingerprint
+put 644 fingerprint/io.github.EgorGDPS.Fingerprint.desktop /usr/share/applications/io.github.EgorGDPS.Fingerprint.desktop
+put 644 fingerprint/mt6993-fingerprint-overlay.desktop /etc/xdg/autostart/mt6993-fingerprint-overlay.desktop
+put 644 fingerprint/net.reactivated.Fprint.conf /usr/share/dbus-1/system.d/net.reactivated.Fprint.conf
+put 644 fingerprint/io.github.egorgdps.fingerprint.policy /usr/share/polkit-1/actions/io.github.egorgdps.fingerprint.policy
 mkdir -p "$D/root/modem/fs"
 
 [ -d "$BK" ] && echo "old versions are in $BK"

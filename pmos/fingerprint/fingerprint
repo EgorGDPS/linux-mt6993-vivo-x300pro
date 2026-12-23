@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Fingerprints: add, remove and test fingers, and see what the sensor is doing."""
+import ctypes, sys, time
+import gi
+gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango
+
+APP_ID = 'io.github.EgorGDPS.Fingerprint'
+FP, EXT, DEV = 'net.reactivated.Fprint', 'io.github.EgorGDPS.Fingerprint1', '/net/reactivated/Fprint/Device/0'
+SCREEN = (1260, 2800)
+NAMES = {f'{h}-{f}': f'{h.title()} {t}' for h in ('right', 'left') for f, t in
+         (('thumb', 'thumb'), ('index-finger', 'index finger'), ('middle-finger', 'middle finger'),
+          ('ring-finger', 'ring finger'), ('little-finger', 'little finger'))}
+HINTS = {'finger-not-centered': 'Only part of the finger was seen. Press flatter, in the middle',
+         'retry-scan': 'Not clear, try again', 'swipe-too-short': 'Too quick, hold a little longer'}
+CSS = '''
+.led { min-width: 14px; min-height: 14px; border-radius: 7px; background: #e01b24; }
+.onblack { background: #3d3d3d; color: #ffffff; min-height: 52px; min-width: 200px; font-size: 1.15em; }
+window.clear { background: transparent; box-shadow: none; }
+.led.on { background: #2ec27e; box-shadow: 0 0 6px alpha(#2ec27e, .8); }
+'''
+
+
+def rgb(r, g, b, a=1):
+    c = Gdk.RGBA(); c.red, c.green, c.blue, c.alpha = r, g, b, a; return c
+
+
+class Device:
+    """The fingerprint service on the system bus."""
+    def __init__(self, on_signal):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.bus.signal_subscribe(FP, None, None, DEV, None, 0, lambda c, s, p, i, name, args: on_signal(name, args.unpack()))
+
+    def call(self, iface, method, args, done, timeout=8000):
+        def finish(bus, res):
+            try: r = bus.call_finish(res)
+            except GLib.Error as e:
+                Gio.DBusError.strip_remote_error(e); done(None, e.message)
+            else: done(r.unpack() if r else (), None)
+        self.bus.call(FP, DEV, iface, method, args, None, 0, timeout, None, finish)
+
+    def dev(self, method, done, *args, timeout=8000):
+        self.call(FP + '.Device', method, GLib.Variant('(%s)' % ('s' * len(args)), args) if args else None, done, timeout)
+
+
+def load_css():
+    css = Gtk.CssProvider(); css.load_from_string(CSS)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+class Target(Gtk.Widget):
+    """Black page with a circle exactly over the sensor."""
+    def __init__(self):
+        super().__init__(hexpand=True, vexpand=True)
+        self.area, self.title, self.lines, self.down, self.progress, self.tint = (362, 1933, 898, 2274), '', [], None, None, None
+
+    def do_snapshot(self, sn):
+        w, h = self.get_width(), self.get_height(); sx, sy = w / SCREEN[0], h / SCREEN[1]
+        l, t, r, b = self.area; cx, cy, rad = (l + r) / 2 * sx, (t + b) / 2 * sy, w * .115
+        def rect(x, y, ww, hh): return Graphene.Rect().init(x, y, ww, hh)
+        def circle(x, y, rr, col):
+            box = rect(x - rr, y - rr, 2 * rr, 2 * rr)
+            sn.push_rounded_clip(Gsk.RoundedRect().init_from_rect(box, rr)); sn.append_color(col, box); sn.pop()
+        sn.append_color(rgb(0, 0, 0), rect(0, 0, w, h))
+        if self.tint: circle(cx, cy, rad * 1.14, self.tint)
+        circle(cx, cy, rad, rgb(.2, .8, .4) if self.down else rgb(.25, .45, .9))
+        if self.down: circle(self.down[0] * sx, self.down[1] * sy, w * .02, rgb(1, 1, 1, .9))
+        if self.progress is not None:
+            sn.append_color(rgb(.25, .25, .25), rect(w * .15, h * .5, w * .7, 6))
+            sn.append_color(rgb(.2, .8, .4), rect(w * .15, h * .5, w * .7 * self.progress, 6))
+        y = h * .12
+        for i, text in enumerate([self.title, *self.lines]):
+            p = self.create_pango_layout(None); p.set_width(int(w * .88) * Pango.SCALE); p.set_alignment(Pango.Alignment.CENTER)
+            p.set_wrap(Pango.WrapMode.WORD_CHAR)
+            p.set_markup(f'<span size="{18 if i == 0 else 12}pt">{GLib.markup_escape_text(text)}</span>', -1)
+            sn.save(); sn.translate(Graphene.Point().init(w * .06, y)); sn.append_layout(p, rgb(1, 1, 1)); sn.restore()
+            y += p.get_pixel_size()[1] + (22 if i == 0 else 8)
+
+
+class Ring(Gtk.Widget):
+    """Outline over the sensor for the lock screen; what is below stays readable."""
+    colour = None
+
+    def do_snapshot(self, sn):
+        w = self.get_width(); c = self.colour or rgb(1, 1, 1, .75); box = Graphene.Rect().init(0, 0, w, w); r = Gsk.RoundedRect().init_from_rect(box, w / 2)
+        if self.colour: sn.push_rounded_clip(r); sn.append_color(rgb(c.red, c.green, c.blue, .35), box); sn.pop()
+        sn.append_border(r, [4] * 4, [c] * 4)
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title='Fingerprint', default_width=400, default_height=800)
+        self.app, self.info, self.job, self.inhibit_id = app, {}, None, 0
+        self.dev = Device(self.on_signal)
+        self.toasts = Adw.ToastOverlay(); self.stack = Gtk.Stack(); self.toasts.set_child(self.stack); self.set_content(self.toasts)
+        views = Adw.ViewStack()
+        views.add_titled_with_icon(self.fingers_page(), 'fingers', 'Fingers', 'auth-fingerprint-symbolic')
+        views.add_titled_with_icon(self.diag_page(), 'diag', 'Diagnostics', 'utilities-system-monitor-symbolic')
+        tv = Adw.ToolbarView(content=views); head = Adw.HeaderBar(); head.set_title_widget(Adw.WindowTitle(title='Fingerprint'))
+        tv.add_top_bar(head); tv.add_bottom_bar(Adw.ViewSwitcherBar(stack=views, reveal=True)); self.stack.add_named(tv, 'main')
+        over = Gtk.Overlay(); self.target = Target(); over.set_child(self.target)
+        self.cancel = Gtk.Button(label='Stop', halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=36)
+        self.cancel.add_css_class('pill'); self.cancel.add_css_class('onblack'); self.cancel.connect('clicked', lambda *_: self.stop_job()); over.add_overlay(self.cancel)
+        self.stack.add_named(over, 'scan')
+        self.refresh(); GLib.timeout_add_seconds(3, self.refresh)
+        self.connect('close-request', lambda *_: self.stop_job() and False)
+        self.connect('notify::is-active', lambda *_: self.job and not self.is_active() and self.stop_job())
+
+    # --- pages
+    def fingers_page(self):
+        page = Adw.PreferencesPage()
+        self.saved = Adw.PreferencesGroup(title='Saved fingers'); self.rows = []
+        self.add_btn = Gtk.Button(label='Add a finger', halign=Gtk.Align.CENTER, margin_top=12)
+        for c in ('pill', 'suggested-action'): self.add_btn.add_css_class(c)
+        self.add_btn.connect('clicked', lambda *_: self.choose()); page.add(self.saved)
+        g = Adw.PreferencesGroup(); g.add(self.add_btn); page.add(g)
+        g = Adw.PreferencesGroup(title='Use for', description='Your password always keeps working.')
+        self.unlock = Adw.SwitchRow(title='Unlock the lock screen', subtitle='Press the sensor while the screen is on')
+        self.unlock_id = self.unlock.connect('notify::active', self.set_unlock); g.add(self.unlock)
+        g.add(Adw.ActionRow(title='sudo in the terminal', subtitle='Press the sensor when sudo waits; after 15 seconds it asks for the password'))
+        page.add(g); return page
+
+    def diag_page(self):
+        page = Adw.PreferencesPage(); g = Adw.PreferencesGroup(title='Sensor'); self.leds = {}
+        for k, t, s in (('service', 'Fingerprint service', 'Runs in the background'), ('driver', 'Sensor driver', 'Kernel module goodix_fp'),
+                        ('secure-os', 'Secure chip system', 'Compares fingers; keeps them encrypted'), ('ready', 'Sensor detected and ready', '')):
+            row = Adw.ActionRow(title=t, subtitle=s); led = Gtk.Box(valign=Gtk.Align.CENTER); led.add_css_class('led')
+            row.add_suffix(led); g.add(row); self.leds[k] = (row, led)
+        page.add(g)
+        g = Adw.PreferencesGroup(title='Live test', description='Shows where you touch, how good each scan was and which saved finger it recognised. '
+                                 'This sensor does not hand out the fingerprint picture itself.')
+        self.test_btn = Gtk.Button(label='Start live test', halign=Gtk.Align.CENTER, margin_top=6)
+        for c in ('pill', 'suggested-action'): self.test_btn.add_css_class(c)
+        self.test_btn.connect('clicked', lambda *_: self.start_job('test')); g.add(self.test_btn); page.add(g)
+        g = Adw.PreferencesGroup(title='Live feed', description='Newest scan first'); self.last = Adw.ActionRow(title='No scans yet')
+        g.add(self.last); self.feed = []; self.feed_group = g; page.add(g)
+        return page
+
+    # --- state
+    def toast(self, text): self.toasts.add_toast(Adw.Toast(title=text, timeout=4))
+
+    def refresh(self):
+        if not self.job: self.dev.call(EXT, 'GetInfo', None, self.show_info)
+        return True
+
+    def show_info(self, r, err):
+        i = r[0] if r else {}; old, self.info = self.info, i
+        for k, (row, led) in self.leds.items():
+            (led.add_css_class if (bool(i) if k == 'service' else i.get(k)) else led.remove_css_class)('on')
+        self.leds['ready'][0].set_subtitle(i.get('sensor') or 'The service is not running')
+        fingers = i.get('fingers', []); ok = bool(i.get('ready'))
+        self.add_btn.set_sensitive(ok and len(fingers) < i.get('max-fingers', 0)); self.test_btn.set_sensitive(ok and bool(fingers))
+        self.unlock.set_sensitive(bool(i))
+        if i:
+            self.target.area = i['area']
+            self.unlock.handler_block(self.unlock_id); self.unlock.set_active(i['unlock']); self.unlock.handler_unblock(self.unlock_id)
+        if old.get('fingers') != fingers or not self.rows:
+            for row in self.rows: self.saved.remove(row)
+            self.rows = []
+            for f in fingers:
+                row = Adw.ActionRow(title=NAMES.get(f, f)); b = Gtk.Button(icon_name='user-trash-symbolic', valign=Gtk.Align.CENTER, tooltip_text='Remove')
+                b.add_css_class('flat'); b.connect('clicked', lambda _, f=f: self.ask_remove(f)); row.add_suffix(b); self.saved.add(row); self.rows.append(row)
+            if not fingers: row = Adw.ActionRow(title='No fingers saved'); self.saved.add(row); self.rows = [row]
+
+    def set_unlock(self, row, _):
+        self.dev.call(EXT, 'SetUnlock', GLib.Variant('(b)', (row.get_active(),)), lambda r, e: (e and self.toast('Not changed'), self.refresh()), 180000)
+
+    def choose(self):
+        d = Adw.AlertDialog(heading='Which finger?'); d.add_response('no', 'Cancel'); d.add_response('ok', 'Continue')
+        d.set_response_appearance('ok', Adw.ResponseAppearance.SUGGESTED); d.set_default_response('ok')
+        free = [k for k in NAMES if k not in self.info.get('fingers', [])]
+        pick = Gtk.DropDown.new_from_strings([NAMES[k] for k in free]); d.set_extra_child(pick)
+        d.connect('response', lambda _, r: r == 'ok' and self.start_job('enroll', free[pick.get_selected()])); d.present(self)
+
+    def ask_remove(self, f):
+        d = Adw.AlertDialog(heading=f'Remove {NAMES.get(f, f).lower()}?', body='It can no longer unlock the phone.')
+        d.add_response('no', 'Cancel'); d.add_response('ok', 'Remove'); d.set_response_appearance('ok', Adw.ResponseAppearance.DESTRUCTIVE)
+        def removed(r, e): self.dev.dev('Release', lambda *_: self.refresh()); self.toast('Not removed: ' + e if e else 'Finger removed')
+        def claimed(r, e): self.toast(e) if e else self.dev.dev('DeleteEnrolledFinger', removed, f, timeout=180000)
+        d.connect('response', lambda _, r: r == 'ok' and self.dev.dev('Claim', claimed, '')); d.present(self)
+
+    # --- enrolling and testing
+    def start_job(self, kind, finger=None):
+        if self.job: return
+        def started(r, e):
+            if e: self.dev.dev('Release', lambda *_: None); return self.toast('Could not start: ' + e)
+            self.job = kind; self.finger = finger; self.yes = self.no = 0; self.touch = 'Waiting for a touch'; self.seen = ''; self.scans = []; self.closing = False
+            t = self.target; t.down = t.tint = None; t.progress = 0 if kind == 'enroll' else None
+            t.title = 'Press the circle' if kind == 'test' else f'Press the circle with your {NAMES[finger].lower()}'
+            t.lines = ['Lift and press again. Move the finger a little each time'] if kind == 'enroll' else []
+            self.stack.set_visible_child_name('scan'); self.fullscreen(); t.queue_draw()
+            self.inhibit_id = self.app.inhibit(self, Gtk.ApplicationInhibitFlags.IDLE, 'Reading a finger')
+        def claimed(r, e):
+            if e: return self.toast('Could not start: ' + e)
+            if kind == 'enroll': self.dev.dev('EnrollStart', started, finger, timeout=180000)
+            else: self.dev.call(EXT, 'OwnPrompt', None, lambda *_: self.dev.dev('VerifyStart', started, 'any'))
+        self.dev.dev('Claim', claimed, '')
+
+    def stop_job(self, message=None):
+        if not self.job: return True
+        kind, self.job = self.job, None
+        self.dev.dev('EnrollStop' if kind == 'enroll' else 'VerifyStop', lambda *_: self.dev.dev('Release', lambda *_: self.refresh()))
+        if self.inhibit_id: self.app.uninhibit(self.inhibit_id); self.inhibit_id = 0
+        self.unfullscreen(); self.stack.set_visible_child_name('main')
+        if message: self.toast(message)
+        return True
+
+    def add_scan(self, d):
+        res = d['result']; good = res == 'match'
+        what = {'match': f'Recognised: {NAMES.get(self.seen, self.seen)}', 'no-match': 'Not recognised'}.get(res, HINTS.get(res, res))
+        nums = [f'{t} {d[k]}{u}' for k, t, u in (('quality', 'quality', ''), ('covers', 'coverage', '%'), ('score', 'match score', '')) if k in d]
+        row = Adw.ActionRow(title=what, subtitle=' · '.join([time.strftime('%H:%M:%S'), *nums]))
+        led = Gtk.Box(valign=Gtk.Align.CENTER); led.add_css_class('led'); good and led.add_css_class('on'); row.add_prefix(led)
+        if self.last: self.feed_group.remove(self.last); self.last = None
+        for r in self.feed: self.feed_group.remove(r)
+        self.feed = [row, *self.feed][:12]
+        for r in self.feed: self.feed_group.add(r)
+        self.scans = [what + (' (' + ', '.join(nums) + ')' if nums else ''), *self.scans][:6]
+
+    def show_live(self):
+        self.target.lines = [x for x in (f'{self.yes} recognised, {self.no} not recognised', self.touch, '', *self.scans) if x is not None]
+
+    def on_signal(self, name, a):
+        t = self.target
+        if not self.job: return
+        if name == 'Touch':
+            t.down = (a[1], a[2]) if a[0] else None
+            if a[0]: self.touch = f'Touch at {a[1]}, {a[2]}'
+        elif name == 'Scan' and self.job == 'test': self.add_scan(a[0])
+        elif name == 'EnrollLeft' and self.job == 'enroll':
+            total = self.info.get('stages', 14); t.progress = 1 - a[0] / total; t.lines = [f'{a[0]} presses left' if a[0] != 1 else '1 press left']
+        elif name == 'EnrollStatus':
+            s = a[0].removeprefix('enroll-')
+            if s == 'completed': return self.stop_job('Finger saved')
+            if a[1]: return self.stop_job('Adding the finger failed')
+            if s in HINTS: t.lines = t.lines[:1] + [HINTS[s]]
+        elif name == 'Recognised' and self.job == 'test':
+            self.seen = a[0]
+            if a[0]: self.yes += 1; t.title = NAMES.get(a[0], a[0]) + ' recognised'; t.tint = rgb(.2, .8, .4)
+            else: self.no += 1; t.title = 'Not recognised'; t.tint = rgb(.88, .11, .14)
+        elif name == 'VerifyStatus':
+            s = a[0].removeprefix('verify-')
+            if s in HINTS: t.title = HINTS[s]; t.tint = None
+            elif s == 'disconnected': return self.stop_job('The sensor stopped answering')
+            if a[1]: self.dev.dev('VerifyStart', lambda r, e: e and self.stop_job(e), 'any')
+        if self.job == 'test': self.show_live()
+        t.queue_draw()
+
+
+class Overlay(Adw.Application):
+    """Covers the screen while a program such as sudo waits for a finger (fingerprint --overlay)."""
+    def __init__(self): super().__init__(application_id=APP_ID + '.Overlay', flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def do_activate(self):
+        gi.require_version('Gtk4LayerShell', '1.0'); from gi.repository import Gtk4LayerShell as LS
+        load_css(); self.hold(); self.win = w = Gtk.Window(application=self, title='Fingerprint'); self.target = Target()
+        LS.init_for_window(w); LS.set_namespace(w, 'fingerprint'); LS.set_layer(w, LS.Layer.OVERLAY); LS.set_exclusive_zone(w, -1)
+        LS.set_keyboard_mode(w, LS.KeyboardMode.EXCLUSIVE)
+        for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT): LS.set_anchor(w, e, True)
+        o = Gtk.Overlay(); o.set_child(self.target); w.set_child(o)
+        b = Gtk.Button(label='Use password', halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=36); b.add_css_class('pill'); b.add_css_class('onblack')
+        b.connect('clicked', lambda *_: (w.set_visible(False), self.dev.call(EXT, 'Dismiss', None, lambda *_: None))); o.add_overlay(b)
+        self.dev = Device(self.on_signal); self.stop, self.closing = 0, False
+        # Ring on the lock screen, just the size of the circle
+        self.ring_win = r = Gtk.Window(application=self, title='Fingerprint', decorated=False); self.ring = Ring(); r.set_child(self.ring); r.add_css_class('clear')
+        LS.init_for_window(r); LS.set_namespace(r, 'fingerprint-lock'); LS.set_layer(r, LS.Layer.OVERLAY); LS.set_exclusive_zone(r, -1)
+        LS.set_keyboard_mode(r, LS.KeyboardMode.NONE); LS.set_anchor(r, LS.Edge.TOP, True); self.LS = LS
+        r.connect('realize', lambda *_: r.get_surface().connect_after('layout', lambda *_: self.pass_touches()))
+        r.connect('map', lambda *_: GLib.idle_add(self.pass_touches)); self.clear = 0
+        self.dev.call(EXT, 'GetInfo', None, lambda i, e: i and i[0].get('lock-waiting') and self.on_lock('wait'))
+        # Never leave the screen covered if the service disappears
+        Gio.bus_watch_name_on_connection(self.dev.bus, FP, 0, None, lambda *_: (w.set_visible(False), r.set_visible(False)))
+
+    def on_signal(self, name, a):
+        if name == 'Lock': return self.on_lock(a[0])
+        if name != 'Prompt': return
+        state, program = a; t = self.target; shown = self.win.get_visible()
+        if state in ('down', 'up'):
+            centre = ((t.area[0] + t.area[2]) / 2, (t.area[1] + t.area[3]) / 2)
+            t.down = centre if state == 'down' else None; t.queue_draw(); return
+        t.down = None
+        if state in ('ok', 'done'):
+            # Stay a moment, so that the answer can be read and a late press hits nothing below
+            if not shown: return
+            if state == 'ok': t.title, t.lines, t.tint = 'Approved', [], rgb(.2, .8, .4)
+            else: t.title, t.lines = 'No finger recognised', [f'Type your password for {program}']
+            t.queue_draw(); return self.close_in(600 if state == 'ok' else 1200)
+        t.title = f'{program} wants your fingerprint'
+        if state == 'press':
+            # The next try starts right after a wrong one: leave that message up for now
+            if not shown or self.closing: t.lines, t.tint = ['Press the circle to allow it'], None
+        else: t.lines, t.tint = ['Not recognised, try again' if state == 'wrong' else 'Not clear, press flat on the circle'], rgb(.88, .11, .14)
+        t.queue_draw(); self.win.present(); self.close_in(25000, False)
+
+    def pass_touches(self):
+        """An empty input region: swipes and the keypad below keep working."""
+        s = self.ring_win.get_surface(); cairo, gtk = ctypes.CDLL('libcairo.so.2'), ctypes.CDLL('libgtk-4.so.1')
+        if not s: return False
+        cairo.cairo_region_create.restype = ctypes.c_void_p; reg = ctypes.c_void_p(cairo.cairo_region_create())
+        gtk.gdk_surface_set_input_region(ctypes.c_void_p(hash(s)), reg); cairo.cairo_region_destroy(reg); return False
+
+    def on_lock(self, state):
+        if state == 'hide': self.ring_win.set_visible(False); self.ring.colour = None; return
+        if state == 'wait' and not self.ring_win.get_visible():
+            g = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry(); l, t, r, b = self.target.area; size = int(g.width * .23)
+            self.ring.set_size_request(size, size); self.ring_win.set_default_size(size, size)
+            self.LS.set_margin(self.ring_win, self.LS.Edge.TOP, int((t + b) / 2 / SCREEN[1] * g.height - size / 2)); self.ring_win.present()
+        if state == 'wait': return
+        if self.clear: GLib.source_remove(self.clear); self.clear = 0
+        self.ring.colour = {'down': rgb(.2, .8, .4), 'wrong': rgb(.88, .11, .14)}.get(state, self.ring.colour if state == 'up' else None)
+        if state != 'down': self.clear = GLib.timeout_add(900, self.ring_idle)
+        self.ring.queue_draw()
+
+    def ring_idle(self): self.clear = 0; self.ring.colour = None; self.ring.queue_draw(); return False
+
+    def close_in(self, ms, closing=True):
+        if self.stop: GLib.source_remove(self.stop)
+        self.closing = closing; self.stop = GLib.timeout_add(ms, self.give_up)
+
+    def give_up(self): self.stop = 0; self.closing = False; self.win.set_visible(False); return False
+
+
+class App(Adw.Application):
+    def __init__(self): super().__init__(application_id=APP_ID)
+
+    def do_activate(self):
+        load_css(); (self.get_active_window() or Window(self)).present()
+
+
+if __name__ == '__main__': (Overlay() if '--overlay' in sys.argv else App()).run([])

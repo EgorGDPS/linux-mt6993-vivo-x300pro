@@ -7,8 +7,10 @@
 # --slot  the slot that holds stock Android (default a)
 # --dest  put everything below this folder instead of / to have a look first
 #
-# Vendor files (MediaTek, vivo):  not redistributable: Wi-Fi and Bluetooth firmware, speaker tuning
-# Private to this one phone:      modem calibration, Bluetooth address, crystal trim
+# Vendor files (MediaTek, vivo):  not redistributable: Wi-Fi and Bluetooth firmware, speaker tuning,
+#                                 fingerprint programs
+# Private to this one phone:      modem calibration, Bluetooth address, crystal trim,
+#                                 fingerprint sensor calibration
 #                                 Never share those.
 set -eu
 umask 077
@@ -17,7 +19,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--slot) SLOT=${2:?}; shift 2 ;;
 	--dest) D=${2:?}; shift 2 ;;
-	*) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+	*) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
 	esac
 done
 case $SLOT in a|b) ;; *) echo "slot is a or b" >&2; exit 1 ;; esac
@@ -26,6 +28,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 P=/dev/disk/by-partlabel
 OFFSET=$HERE/super-offset.py
 [ -f "$OFFSET" ] || OFFSET=$HERE/../files/bluetooth/super-offset.py
+FPLIST=$HERE/android-files.txt
+[ -f "$FPLIST" ] || FPLIST=$HERE/../files/fingerprint/android-files.txt
 for t in dump.erofs python3 debugfs; do
 	command -v $t >/dev/null || { echo "$t is missing: apk add erofs-utils python3 e2fsprogs-extra" >&2; exit 1; }
 done
@@ -55,6 +59,33 @@ for f in BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin WIFI_MT6653_PATCH_MCU_dx5_2g2a_1_
 	vendor $f mediatek/mt6653
 done
 vendor aw88460_acf_PD2502F_EX.bin vivo
+
+# fingerprint: vivo's programs, the secure apps and the libraries they need
+FP=/var/lib/mt6993-fingerprint
+SOFF=$(python3 "$OFFSET" $P/super "system_$SLOT")
+# the helper calls into this program at fixed places, so only the known build will do
+GK=a67a4d706800c8e2b8a526745821d3c511a4b40cce2c51b33040a586515c0abb
+if [ "$(dump.erofs --offset="$VOFF" --cat --path=/bin/hw/android.hardware.gatekeeper-service.trustonic $P/super 2>/dev/null | sha256sum | cut -c1-64)" != $GK ]; then
+	echo "fingerprint skipped: this Android build is not the one it was made for" >&2; failed=1
+else
+	mkdir -p "$D$FP"; chmod 700 "$D$FP"; n=0
+	while read -r part path target; do
+		case $part in vendor) o=$VOFF ;; system) o=$SOFF ;; *) continue ;; esac
+		if dump.erofs --offset="$o" --cat --path="$path" $P/super > "$T/f" 2>/dev/null && [ -s "$T/f" ]; then
+			keep 755 "$T/f" "$FP/root/$target" | grep -v '^ok' || true; n=$((n + 1))
+		else
+			echo "could not read $path" >&2; failed=1
+		fi
+	done < "$FPLIST"
+	echo "ok  $n fingerprint files in $FP/root"
+	for f in fingerprint/cali_data_0.so mcRegistry/Store_1.tf; do
+		if debugfs -R "cat /$f" $P/persist > "$T/f" 2>/dev/null && [ -s "$T/f" ]; then
+			keep 600 "$T/f" "$FP/root/mnt/vendor/persist/$f"
+		else
+			echo "could not read $f from persist" >&2; failed=1
+		fi
+	done
+fi
 
 # modem: its file requests are answered from copies, see linux-mt6993/modem
 FS=/root/modem/fs

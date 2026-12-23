@@ -1,0 +1,23 @@
+#!/bin/sh
+# Closed-off folder for vivo's fingerprint programs: /dev holds only what they need,
+# so no disk and no secure storage is within their reach.
+R=/var/lib/mt6993-fingerprint/root; K=/usr/local/lib/mt6993; T=/vendor/app/mcRegistry
+case $1 in
+up)
+	[ -x $R/system/fphald ] && [ -e $R/vendor/lib64/libgum5328_hal.so ] || { echo "files from the phone are missing in $R, see FIRMWARE.md" >&2; exit 1; }
+	rm -f $R/data/vendor/mcRegistry/tee-ps/debugsession_[0-9]*	# 1 MB each, one per start
+	for m in ffa-core ffa-module mcDrvModule-ffa goodix_fp; do [ -d /sys/module/$(echo $m | tr - _) ] || insmod $K/$m.ko || exit 1; done
+	i=0; while [ ! -e /dev/goodix_fp ] || [ ! -e /dev/mobicore-user ]; do i=$((i + 1)); [ $i -lt 50 ] || exit 1; sleep .1; done
+	mkdir -p $R/dev $R/proc $R/data/vendor/fingerprint $R/data/vendor/mcRegistry $R/data/vendor_de/0/fpdata $R/mnt/vendor/persist
+	grep -q " $R/dev " /proc/mounts || {
+		mount -t tmpfs -o mode=755 fpdev $R/dev
+		for d in null zero random urandom mobicore mobicore-user goodix_fp; do : >$R/dev/$d; mount --bind /dev/$d $R/dev/$d; done
+		mount -t proc -o ro proc $R/proc
+	} ;;
+down) for d in null zero random urandom mobicore mobicore-user goodix_fp; do umount $R/dev/$d; done; umount $R/dev; umount $R/proc ;;
+run) shift; exec env -i PATH=/system/bin LD_LIBRARY_PATH=/vendor/lib64:/system/lib64 LD_PRELOAD=/system/shim.so "$(command -v chroot)" $R "$@" ;;
+# Drivers inside the secure OS: bus access, SPI7, helper, key handling. Never 0715 (RPMB).
+daemon) exec "$0" run /vendor/bin/mcDriverDaemon --P1 /mnt/vendor/persist/mcRegistry -p $T \
+	-r $T/05120000000000000000000000000001.drbin -r $T/037c0000000000000000000000000000.drbin \
+	-r $T/05070000000000000000000000000000.drbin -r $T/07170000000000000000000000000000.drbin ;;
+esac

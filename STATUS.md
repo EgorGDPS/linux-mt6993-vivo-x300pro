@@ -21,6 +21,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | Speakers | test sound plays (EL2; not listened to at EL1); needs the [tuning file from your phone](FIRMWARE.md) |
 | ✅ | Phone microphones | all three record; speech checked on the main one (EL2) |
 | ✅ | Bluetooth | pairing and music playback, see [files/bluetooth](files/bluetooth) |
+| ✅ | Fingerprint reader | under the display, ultrasonic; adding fingers, lock screen and `sudo`; needs [files from your phone](FIRMWARE.md); not tested at EL1; see [files/fingerprint](files/fingerprint) |
 | ✅ | Vibration, torch | not tried by hand at EL1 |
 
 ## Partial
@@ -41,7 +42,6 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | | Feature | Notes |
 |---|---|---|
 | ❌ | Cameras | not ported |
-| ❌ | Fingerprint reader | not ported |
 | ❌ | NFC | not ported |
 | ❌ | GPS / GNSS | not usable |
 | ❌ | USB host (OTG) | not set up |

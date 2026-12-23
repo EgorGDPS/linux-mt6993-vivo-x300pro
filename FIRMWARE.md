@@ -18,17 +18,21 @@ look at first.
 |---|---|---|
 | Wi-Fi and Bluetooth firmware | `super`, `vendor/firmware` | MediaTek's, no licence to share it |
 | Speaker and earpiece tuning `aw88460_acf_PD2502F_EX.bin` | `super`, `vendor/firmware` | vivo's, no licence to share it |
+| Fingerprint programs, secure apps and their libraries ([list](files/fingerprint/android-files.txt)) | `super`, `vendor` and `system` | vivo's, Goodix's and Trustonic's, no licence to share them |
+| Fingerprint sensor calibration | `persist` | private to your phone |
 | Modem calibration `nvdata`, `nvcfg`, `protect1`, `protect2` | the partitions | private to your phone |
 | Bluetooth address and crystal trim | `nvdata` | private to your phone |
 
 **Never share the private ones**, and never write to those partitions.
+
+Saved fingers are never copied or taken from Android: add them again in the Fingerprint app.
 
 Without the speaker tuning the speakers and the earpiece stay off.
 
 The modem and sensor firmware need no copy: the phone's bootloader loads them. The patched
 bootloader for EL2/KVM is vivo's code and is not shared either; everything else works without it.
 
-## Wi-Fi and Bluetooth firmware
+## Firmware and programs from Android
 
 | File (in `/vendor/firmware/`) | For |
 |---|---|
@@ -39,6 +43,10 @@ bootloader for EL2/KVM is vivo's code and is not shared either; everything else 
 | `aw88460_acf_PD2502F_EX.bin` | speakers, earpiece |
 
 The tuning goes to `/lib/firmware/vivo/` on the phone, all others to `/lib/firmware/mediatek/mt6653/`.
+
+The fingerprint files go to `/var/lib/mt6993-fingerprint/root/`. They only fit the Android build named
+below: the scripts check that and leave them out for any other. The sensor's calibration comes only
+with `get-phone-files.sh`.
 
 ### With the script
 

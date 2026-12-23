@@ -47,7 +47,7 @@ scripts/build.sh            # needs gcc-aarch64-linux-gnu, kernel build tools, c
 ```
 
 - `build/out/boot.img`: kernel, init files and boot shim ([uniLoader](https://github.com/EgorGDPS/uniLoader-mt6993)) for the boot partition.
-- `build/out/addons/`: Wi-Fi, Bluetooth, sound, sensor and modem modules with their services
+- `build/out/addons/`: Wi-Fi, Bluetooth, sound, sensor, modem and fingerprint modules with their services
   and an `install.sh`; see [pmos/addons](pmos/addons/README.md).
 
 It uses `configs/pd2502.config`, the exact configuration of the test phone's kernel. Use that
@@ -86,6 +86,7 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | SMS and calls ([pmos/modem](pmos/modem)) | not tested | SMS works; calls work on 2G/3G |
 | Sensors ([files/sensors](files/sensors)) | not tested | rotation and automatic brightness work; proximity does not |
 | Microphones | not tested | recording works on all three, speech clear on the main one |
+| Fingerprint ([files/fingerprint](files/fingerprint)) | not tested | lock screen and `sudo` work |
 | Bluetooth ([files/bluetooth](files/bluetooth)) | music playback works | pairing and music playback work; headset microphone does not |
 
 Not set up at either level: CPU frequency scaling and the hardware clock.

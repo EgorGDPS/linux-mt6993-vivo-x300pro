@@ -1,0 +1,9 @@
+#!/sbin/openrc-run
+description="Under-display fingerprint sensor (vivo X300 Pro)"
+supervisor=supervise-daemon
+command=/usr/local/libexec/mt6993-fingerprintd
+error_log=/var/log/mt6993-fingerprint.log
+respawn_delay=10
+respawn_max=5
+depend() { need dbus localmount; after elogind polkit mt6993-periph; }
+stop_post() { /usr/local/libexec/mt6993-fingerprint-env down 2>/dev/null; return 0; }

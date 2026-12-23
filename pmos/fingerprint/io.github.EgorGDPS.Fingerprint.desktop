@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Fingerprint
+Comment=Add, remove and test fingers
+Exec=/usr/local/bin/fingerprint
+Icon=auth-fingerprint-symbolic
+Terminal=false
+Categories=Settings;System;GTK;
+X-Purism-FormFactor=Workstation;Mobile;

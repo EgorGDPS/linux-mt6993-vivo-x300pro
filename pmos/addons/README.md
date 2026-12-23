@@ -1,6 +1,6 @@
-# PD2502 add-ons for v0.2
+# PD2502 add-ons
 
-Wi-Fi, Bluetooth, sound, vibration, torch, sensors, SMS and phone calls for the
+Wi-Fi, Bluetooth, sound, vibration, torch, sensors, SMS, phone calls and fingerprint for the
 **vivo X300 Pro (PD2502) only**, for the kernel in `boot41-7.4.img` or one built with
 `scripts/build.sh` (`7.4.0-rc7-mt6993-mainline`), with postmarketOS edge and Phosh.
 
@@ -12,17 +12,18 @@ It has only been used on one phone.
 On the phone, as root, in the unpacked folder:
 
     apk add modemmanager iio-sensor-proxy alsa-utils py3-gobject3 libadwaita chatty calls \
-        python3 erofs-utils e2fsprogs-extra
+        python3 erofs-utils e2fsprogs-extra gtk4-layer-shell
     ./install.sh
     ./get-phone-files.sh
-    for s in kmod-sets local mt6993-audio mt6993-periph mt6993-sensors mt6653-wifi mt6653-bluetooth; do
+    for s in kmod-sets local mt6993-audio mt6993-periph mt6993-sensors mt6653-wifi mt6653-bluetooth mt6993-fingerprint; do
         rc-update add $s default
     done
 
 `install.sh` keeps a copy of every file it replaces. `get-phone-files.sh` takes the files that
 cannot be shared from **your own phone** (use `--slot b` if stock Android is in slot B): Wi-Fi and
-Bluetooth firmware, vivo's speaker tuning, the modem's calibration. It only reads the partitions.
-Never share the calibration copies in `/root/modem/fs`.
+Bluetooth firmware, vivo's speaker tuning and fingerprint programs, the modem's and the fingerprint
+sensor's calibration. It only reads the partitions. Never share the copies in `/root/modem/fs` and
+`/var/lib/mt6993-fingerprint`.
 
 Restart the phone. The desktop user must be called `user` with id 1000, as on the test phone.
 
@@ -30,6 +31,8 @@ Restart the phone. The desktop user must be called `user` with id 1000, as on th
 - **Modem:** open the "Modem" app and press Start. It does not start by itself.
 - **SMS:** Chatty.
 - **Calls:** choose 2G/3G in the Modem app first, then use Calls. On 4G/5G calls end at once.
+- **Fingerprint:** open the "Fingerprint" app to add a finger. It then unlocks the lock screen. For
+  `sudo` see [files/fingerprint](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/files/fingerprint/README.md#sudo).
 - **Rotation and automatic brightness:** switch them on in Phosh. Keep suspend off.
 
 A fix for hangups that did not reach the other side is included, but has not been tried in a

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Fingerprint prompt
+Comment=Shows where to press when a program asks for a finger
+Exec=env LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so.0 /usr/local/bin/fingerprint --overlay
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
