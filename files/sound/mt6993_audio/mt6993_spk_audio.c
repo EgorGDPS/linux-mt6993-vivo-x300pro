@@ -109,6 +109,7 @@ struct mt6993_spk {
 	struct hrtimer mic_timer;
 	bool mic_powered;
 	bool mic_running;
+	bool mic_started;	/* past MIC_LAG */
 	u32 mic_period;
 	u32 mic_buf;
 	u32 mic_last;
@@ -761,11 +762,23 @@ static int mic_power(struct mt6993_spk *spk, bool on)
 	return 0;
 }
 
+/*
+ * The hardware position runs ahead of what has landed in memory, so stay a little
+ * behind it: readers that go right up to the position would get stale samples.
+ */
+#define MIC_LAG		256U		/* bytes, 0.7 ms */
+
 static u32 mic_pos(struct mt6993_spk *spk)
 {
 	u32 cur = readl(spk->afe + AFE_VUL0_CUR) - (u32)(AUDIO_SRAM_PHYS + MIC_SRAM_OFS);
 
-	return cur < spk->mic_buf ? cur : spk->mic_last;
+	if (cur >= spk->mic_buf)
+		return spk->mic_last;
+	if (cur >= MIC_LAG)
+		spk->mic_started = true;
+	else if (!spk->mic_started)
+		return 0;
+	return (cur + spk->mic_buf - MIC_LAG) % spk->mic_buf;
 }
 
 static enum hrtimer_restart mic_timer_fn(struct hrtimer *t)
@@ -872,6 +885,7 @@ static int mic_trigger(struct snd_pcm_substream *ss, int cmd)
 		afe_rmw(spk, AFE_VUL0_CON0, 0, VUL0_ON);
 		spk->mic_last = 0;
 		spk->mic_acc = 0;
+		spk->mic_started = false;
 		spk->mic_running = true;
 		hrtimer_start(&spk->mic_timer, ms_to_ktime(2), HRTIMER_MODE_REL);
 		spin_unlock_irqrestore(&spk->lock, flags);
@@ -1009,6 +1023,7 @@ static const struct snd_kcontrol_new mic_ctls[] = {
 #define BTV_RING		0x1000U		/* in: 512 frames of S32, out: 1024 of S16 */
 #define BTV_FRAMES		(BTV_RING / 4)
 #define BTV_IN_FRAMES		(BTV_RING / 8)
+#define BTV_IN_LAG		32		/* 4 ms behind the hardware */
 #define BTV_LEAD		160		/* 20 ms ahead of the hardware */
 #define ETDM_IN6_CON0		0x1420
 #define ETDM_OUT6_CON0		0x1600
@@ -1152,7 +1167,8 @@ bool pd2502_bt_voice_read(s16 *buf, unsigned int n)
 		writel(0, btv_spk->sram + BTV_OUT_OFS + btv_clr * 4);
 
 	pos = btv_pos(AFE_VUL1_CUR, BTV_IN_OFS, 8);
-	if ((pos + BTV_IN_FRAMES - btv_rd) % BTV_IN_FRAMES < n)
+	/* the newest samples may not have landed in memory yet, see MIC_LAG */
+	if ((pos + BTV_IN_FRAMES - btv_rd) % BTV_IN_FRAMES < n + BTV_IN_LAG)
 		goto out;
 	for (i = 0; i < n; i++) {
 		buf[i] = readl(btv_spk->sram + BTV_IN_OFS + btv_rd * 8) >> 16;

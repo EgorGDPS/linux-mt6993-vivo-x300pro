@@ -30,6 +30,7 @@
 
 #define DRV "btmt6653"
 #define BOOT_TRIES 3
+#define VOICE_SAMPLES 60		/* one HCI voice packet: 7.5 ms at 8 kHz */
 #define FW_NAME "mediatek/mt6653/BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin"
 
 static unsigned int speed = 4000000;
@@ -130,6 +131,7 @@ struct bt6653 {
 	u16 voice_handle;
 	unsigned long voice_rx, voice_tx;
 	int voice_level, voice_gain;	/* 8.8 fixed point */
+	s16 voice_held[VOICE_SAMPLES];
 };
 
 static struct bt6653 bt;
@@ -827,7 +829,6 @@ static void bt_reload_work(struct work_struct *work)
  * and stops taking any UART data once it is sent one. The sound driver runs the wire;
  * here its samples become the HCI packets that everything above expects. CVSD only.
  */
-#define VOICE_SAMPLES	60		/* 7.5 ms at 8 kHz */
 
 int pd2502_bt_voice_start(void);
 void pd2502_bt_voice_stop(void);
@@ -856,34 +857,41 @@ static void voice_put(void)
 	voice_write = NULL;
 }
 
+static bool voice_agc = true;
+module_param(voice_agc, bool, 0644);
+MODULE_PARM_DESC(voice_agc, "raise the level of quiet headset microphones");
+
 /*
  * Headset microphones can arrive 40 dB below full scale: automatic gain. Follows the
  * peak level, at once when it gets louder and over about 2 s when it gets quieter.
+ * Works one packet late, so the gain is already down when a loud packet begins and
+ * never has to jump.
  */
 #define VOICE_TARGET	12000		/* peak level aimed for */
-#define VOICE_MIN_LEVEL	150		/* limits the gain to 80, 38 dB */
+#define VOICE_MIN_LEVEL	400		/* limits the gain to 30, 30 dB */
 #define VOICE_MUTE	90		/* packets: the decoder starts with a loud burst */
 
 static void bt_voice_gain(s16 *buf)
 {
+	s16 next[VOICE_SAMPLES];
 	int i, gain, peak = 0;
 
-	if (bt.voice_rx < VOICE_MUTE) {
-		memset(buf, 0, VOICE_SAMPLES * sizeof(*buf));
-		return;
-	}
+	if (bt.voice_rx < VOICE_MUTE)
+		memset(buf, 0, sizeof(next));
+	memcpy(next, buf, sizeof(next));
 	for (i = 0; i < VOICE_SAMPLES; i++)
-		peak = max(peak, abs((int)buf[i]));
+		peak = max(peak, abs((int)next[i]));
 	bt.voice_level -= bt.voice_level / 256;
 	bt.voice_level = max3(bt.voice_level, peak << 8, VOICE_MIN_LEVEL << 8);
 	gain = max((VOICE_TARGET << 16) / bt.voice_level, 256);	/* 8.8 fixed point */
+	if (!voice_agc)
+		gain = 256;
 	for (i = 0; i < VOICE_SAMPLES; i++) {
-		/* glide up, drop at once */
-		int g = gain <= bt.voice_gain ? gain :
-			bt.voice_gain + (gain - bt.voice_gain) * i / VOICE_SAMPLES;
+		int g = bt.voice_gain + (gain - bt.voice_gain) * i / VOICE_SAMPLES;
 
-		buf[i] = clamp(buf[i] * g / 256, S16_MIN, S16_MAX);
+		buf[i] = clamp(bt.voice_held[i] * g / 256, S16_MIN, S16_MAX);
 	}
+	memcpy(bt.voice_held, next, sizeof(next));
 	bt.voice_gain = gain;
 }
 
@@ -948,6 +956,7 @@ static void bt_voice_begin(u16 handle, u8 air_mode)
 		bt.voice_tx = 0;
 		bt.voice_level = 0;
 		bt.voice_gain = 256;
+		memset(bt.voice_held, 0, sizeof(bt.voice_held));
 		bt.voice = true;
 		hrtimer_start(&bt.voice_timer, us_to_ktime(2500), HRTIMER_MODE_REL);
 		bt_dev_info(bt.hdev, "call audio on");

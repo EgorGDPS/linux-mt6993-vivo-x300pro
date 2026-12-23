@@ -95,6 +95,11 @@ Only the basic call codec (CVSD, 8 kHz) works, so turn wideband off in
 
     load-module module-bluetooth-discover enable_msbc=false
 
+Galaxy Buds2 Pro send speech about 40 dB below full level. The automatic gain adds up
+to 30 dB (`voice_agc` module parameter turns it off). Plain recordings were
+understandable, but Firefox voice messages and Telegram Web calls were silent or
+crackling; fixes made since have not been tested with a voice.
+
 Galaxy Buds2 Pro close the call link after about a second when they are not worn.
 
 ## If Bluetooth doesn't start

@@ -3,7 +3,7 @@
 Out-of-tree modules and userspace that boot the MediaTek MD1 modem on mainline
 Linux and carry mobile data (LTE + 5G NSA) through ModemManager.
 
-Tested only on vivo X300 Pro (`PD2502`, early silicon, `sw_ver` 1) on Linux 7.3,
+Tested only on vivo X300 Pro (`PD2502`, early silicon, `sw_ver` 1) on Linux 7.3 and 7.4,
 about 99 Mbit/s down and 39 up. SMS and calls are untested; there is no IMS/VoLTE.
 
 | File | Role |
