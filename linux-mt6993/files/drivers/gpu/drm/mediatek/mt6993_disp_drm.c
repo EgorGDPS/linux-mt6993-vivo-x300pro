@@ -115,7 +115,11 @@
 #define DSI_CMDQ_DCS_LONG_PKT		0x00053902U
 #define DSI_CMDQ_DCS_RAMWR_PKT		0x002c3909U
 
-#define NT37708_MAX_BRIGHTNESS		8191
+/*
+ * Slider maximum. The panel goes up to 16383, but that is for short use in the sun
+ * (hbm attribute): full drive all day heats and wears the OLED. 65% is fine to keep on.
+ */
+#define NT37708_MAX_BRIGHTNESS		10650
 #define NT37708_HBM_BRIGHTNESS		16383
 #define NT37708_DEFAULT_BRIGHTNESS	4095
 
@@ -359,8 +363,7 @@ static int mt6993_dsi_set_backlight_locked(struct mt6993_disp *disp, u32 level)
 
 	disp->cur_brightness = level;
 	hw = disp->hbm_enabled ?
-		((level >= NT37708_MAX_BRIGHTNESS) ? NT37708_HBM_BRIGHTNESS : level * 2U) :
-		level;
+		level * NT37708_HBM_BRIGHTNESS / NT37708_MAX_BRIGHTNESS : level;
 	disp->hw_brightness = hw;
 	return mt6993_dsi_send_bl_raw_locked(disp, hw);
 }
@@ -389,8 +392,9 @@ static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
 	disp->hbm_enabled = enable;
 	bd = disp->backlight;
 	if (!prev && enable) {
-		/* Keep panel brightness unchanged; halve slider so 50..100% covers 8191..16383 */
-		disp->cur_brightness = disp->hw_brightness / 2U;
+		/* Keep panel brightness unchanged; the slider now covers 0..16383 */
+		disp->cur_brightness = disp->hw_brightness * NT37708_MAX_BRIGHTNESS /
+				       NT37708_HBM_BRIGHTNESS;
 	} else if (prev && !enable) {
 		if (disp->hw_brightness > NT37708_MAX_BRIGHTNESS) {
 			disp->hw_brightness = NT37708_MAX_BRIGHTNESS;
@@ -1406,6 +1410,8 @@ static int mt6993_disp_probe(struct platform_device *pdev)
 		struct backlight_properties bl_props = {
 			.type = BACKLIGHT_RAW,
 			.max_brightness = NT37708_MAX_BRIGHTNESS,
+			/* desktops would add a log curve and go nearly black */
+			.scale = BACKLIGHT_SCALE_NON_LINEAR,
 			.brightness = disp->cur_brightness,
 		};
 
