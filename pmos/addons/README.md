@@ -1,8 +1,8 @@
 # PD2502 add-ons
 
-Wi-Fi, Bluetooth, sound, vibration, torch, sensors, SMS, phone calls and fingerprint for the
-**vivo X300 Pro (PD2502) only**, for the kernel in `boot41-7.4.img` or one built with
-`scripts/build.sh` (`7.4.0-rc7-mt6993-mainline`), with postmarketOS edge and Phosh.
+Wi-Fi, Bluetooth, sound, vibration, torch, sensors, SMS, phone calls, fingerprint, CPU speed caps and
+9 V charging for the
+**vivo X300 Pro (PD2502) only**, for a kernel built with the same version of `scripts/build.sh` (`7.4.0-rc7-mt6993-mainline`), with postmarketOS edge and Phosh.
 
 > Unofficial, no warranty, at your own risk. Running the modem uses your SIM card and can cost money.
 
@@ -15,7 +15,8 @@ On the phone, as root, in the unpacked folder:
         python3 erofs-utils e2fsprogs-extra gtk4-layer-shell
     ./install.sh
     ./get-phone-files.sh
-    for s in kmod-sets local mt6993-audio mt6993-periph mt6993-sensors mt6653-wifi mt6653-bluetooth mt6993-fingerprint; do
+    for s in kmod-sets local mt6993-audio mt6993-periph mt6993-sensors mt6653-wifi mt6653-bluetooth mt6993-fingerprint \
+        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge; do
         rc-update add $s default
     done
 
@@ -33,7 +34,9 @@ Restart the phone. The desktop user must be called `user` with id 1000, as on th
 - **Calls:** choose 2G/3G in the Modem app first, then use Calls. On 4G/5G calls end at once.
 - **Fingerprint:** open the "Fingerprint" app to add a finger. It then unlocks the lock screen. For
   `sudo` see [files/fingerprint](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/files/fingerprint/README.md#sudo).
-- **Rotation and automatic brightness:** switch them on in Phosh. Keep suspend off.
+- **Charging:** 9 V starts by itself with a USB PD charger. See
+  [pmos/battery](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/pmos/battery/README.md).
+- **Rotation and automatic brightness:** switch them on in Phosh. Keep automatic suspend off.
 
 A fix for hangups that did not reach the other side is included, but has not been tried in a
 call yet. If in doubt, make sure the other side hangs up too.

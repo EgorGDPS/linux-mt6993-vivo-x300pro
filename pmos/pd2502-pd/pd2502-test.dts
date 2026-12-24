@@ -11,7 +11,7 @@
 			compatible = "usb-c-connector";
 			power-role = "sink";
 			data-role = "device";
-			sink-pdos = <0x190c8>;
+			sink-pdos = <0x190c8 0x2d082>;
 			op-sink-microwatt = <2500000>;
 		};
 	};

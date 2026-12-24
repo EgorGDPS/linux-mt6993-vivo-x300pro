@@ -63,7 +63,7 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | Battery and charger | reported, charging | reported, charging |
 | Speakers | sound card appears, not listened to | sound card appears, not listened to |
 
-Not set up at either level: CPU frequency scaling and the hardware clock. SMS and
+CPU frequency scaling, thermal limits, the hardware clock and suspend were tested at EL2 only. SMS and
 calls are untested.
 
 **Changing the bootloader can leave the phone unable to start.** Keep a copy of

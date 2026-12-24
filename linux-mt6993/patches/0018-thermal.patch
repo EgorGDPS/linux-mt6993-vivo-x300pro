@@ -1,0 +1,26 @@
+diff --git a/drivers/thermal/mediatek/Kconfig b/drivers/thermal/mediatek/Kconfig
+index d82c86d9b..24a8d7595 100644
+--- a/drivers/thermal/mediatek/Kconfig
++++ b/drivers/thermal/mediatek/Kconfig
+@@ -28,6 +28,13 @@ config MTK_LVTS_THERMAL
+           thermal controllers to collect temperatures via ASIF
+           (Analog Serial Interface).
+ 
++config MTK_MT6993_THERMAL
++	tristate "MediaTek MT6993 temperature sensors"
++	depends on HAS_IOMEM
++	help
++	  Reads the CPU and SoC temperature sensors of the MT6993, which the
++	  firmware has already started, for thermal limits.
++
+ config MTK_LVTS_THERMAL_DEBUGFS
+        bool "LVTS thermal debugfs"
+        depends on MTK_LVTS_THERMAL && DEBUG_FS
+diff --git a/drivers/thermal/mediatek/Makefile b/drivers/thermal/mediatek/Makefile
+index 1c6daa1e6..2dc1bbaef 100644
+--- a/drivers/thermal/mediatek/Makefile
++++ b/drivers/thermal/mediatek/Makefile
+@@ -1,2 +1,3 @@
+ obj-$(CONFIG_MTK_SOC_THERMAL)	+= auxadc_thermal.o
+ obj-$(CONFIG_MTK_LVTS_THERMAL)	+= lvts_thermal.o
++obj-$(CONFIG_MTK_MT6993_THERMAL) += mt6993_lvts.o

@@ -34,8 +34,9 @@ struct mt_pd {
 	struct task_struct *thread;
 	struct mutex input_lock;
 	struct device *dev;
-	unsigned int offered;
+	unsigned int caps[7];
 	bool failed;
+	bool pps;
 	atomic_t resample;
 	atomic_t tx_pending;
 	u8 masks[3];
@@ -72,15 +73,24 @@ static int limit(struct tcpc_dev *t, u32 ma, u32 mv)
 {
 	struct mt_pd *p = to_pd(t);
 	union power_supply_propval v;
-	unsigned int target = input_ma(ma, mv);
-	int ret;
+	/* On PPS the charge pumps carry the current, keep the buck at its floor. */
+	unsigned int target = READ_ONCE(p->pps) ? 100 : input_ma(ma, mv);
+	int ret, i;
 
 	if (READ_ONCE(p->failed))
 		return -EIO;
 	if (target > 500) {
-		ret = power_supply_get_property(p->usb, POWER_SUPPLY_PROP_VOLTAGE_NOW, &v);
-		if (ret || v.intval < 4750000 || v.intval > 5250000)
+		for (i = 0; i < 3; i++) {
+			ret = power_supply_get_property(p->usb, POWER_SUPPLY_PROP_VOLTAGE_NOW, &v);
+			if (!ret && valid_vbus(v.intval, mv))
+				break;
+			usleep_range(5000, 6000);
+		}
+		if (i == 3) {
+			dev_warn(p->dev, "Input is not at %u mV (%d uV, %d), staying at 100 mA\n",
+				 mv, ret ? 0 : v.intval, ret);
 			target = 100;
+		}
 	}
 	return apply_limit(p, target);
 }
@@ -98,6 +108,15 @@ static int configure_phy(struct mt_pd *p, const u8 *values)
 			result = ret ?: -EIO;
 	}
 	return result;
+}
+
+static void forget_caps(struct mt_pd *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(p->caps); i++)
+		WRITE_ONCE(p->caps[i], 0);
+	WRITE_ONCE(p->pps, false);
 }
 
 /* Stock mt6379_protocol_reset pulses only the PD logic, with RX off. */
@@ -147,7 +166,7 @@ static int init_port(struct tcpc_dev *t)
 	int ret;
 	__le16 pending;
 
-	WRITE_ONCE(p->offered, 0);
+	forget_caps(p);
 	atomic_set(&p->tx_pending, MT_TX_NONE);
 	ret = regmap_read_poll_timeout(p->map, MT_REG(TCPC_POWER_STATUS), val,
 				       !(val & TCPC_POWER_STATUS_UNINIT), 1000, 200000);
@@ -237,7 +256,7 @@ static int set_vbus(struct tcpc_dev *t, bool source, bool sink)
 	if (source)
 		return -EOPNOTSUPP;
 	if (!sink) {
-		WRITE_ONCE(to_pd(t)->offered, 0);
+		forget_caps(to_pd(t));
 		return apply_limit(to_pd(t), 100);
 	}
 	return 0;
@@ -313,8 +332,10 @@ static int transmit(struct tcpc_dev *t, enum tcpm_transmit_type type,
 	if (hdr & BIT(15))
 		return -EOPNOTSUPP;
 	if (n && pd_header_type(hdr) == PD_DATA_REQUEST &&
-	    (n != 1 || !valid_request(le32_to_cpu(msg->payload[0]), READ_ONCE(p->offered))))
+	    (n != 1 || !valid_request(le32_to_cpu(msg->payload[0]), p->caps)))
 		return -EINVAL;
+	if (n && pd_header_type(hdr) == PD_DATA_REQUEST)
+		WRITE_ONCE(p->pps, is_pps(p->caps[(le32_to_cpu(msg->payload[0]) >> 28) - 1]));
 	buf[0] = 2 + 4 * n;
 	put_unaligned_le16(hdr, buf + 1);
 	memcpy(buf + 3, msg->payload, 4 * n);
@@ -360,7 +381,7 @@ static int receive(struct mt_pd *p)
 {
 	struct pd_message msg = {};
 	u8 buf[32];
-	unsigned int hdr;
+	unsigned int hdr, i;
 	int ret;
 
 	/* Read byte count, frame type and 2-byte PD header first (4 bytes). */
@@ -379,7 +400,9 @@ static int receive(struct mt_pd *p)
 	msg.header = cpu_to_le16(hdr);
 	memcpy(msg.payload, buf + 4, buf[0] - 3);
 	if (pd_header_cnt(hdr) && pd_header_type(hdr) == PD_DATA_SOURCE_CAP)
-		WRITE_ONCE(p->offered, source_ma(le32_to_cpu(msg.payload[0])));
+		for (i = 0; i < 7; i++)
+			WRITE_ONCE(p->caps[i], i < pd_header_cnt(hdr) ?
+				   le32_to_cpu(msg.payload[i]) : 0);
 	tcpm_pd_receive(p->port, &msg, TCPC_TX_SOP);
 	return 0;
 }
@@ -394,11 +417,11 @@ static int poll_alert(struct mt_pd *p)
 	if (ret || !raw)
 		return ret;
 	status = le16_to_cpu(raw);
-	dev_info_ratelimited(p->dev, "TCPCI alert %04x\n", status);
+	dev_dbg_ratelimited(p->dev, "TCPCI alert %04x\n", status);
 	if (status & (TCPC_ALERT_FAULT | TCPC_ALERT_RX_BUF_OVF))
 		return -EIO;
 	if (status & TCPC_ALERT_RX_HARD_RST) {
-		WRITE_ONCE(p->offered, 0);
+		forget_caps(p);
 		atomic_set(&p->tx_pending, MT_TX_NONE);
 		ret = apply_limit(p, 100);
 		if (ret)
@@ -407,7 +430,7 @@ static int poll_alert(struct mt_pd *p)
 	} else if (status & TCPC_ALERT_RX_STATUS) {
 		ret = receive(p);
 		if (ret == -EBADMSG)
-			WRITE_ONCE(p->offered, 0);
+			forget_caps(p);
 		else if (ret)
 			return ret;
 	}
@@ -510,7 +533,8 @@ static int probe_pd(struct platform_device *pdev)
 	struct mt_pd *p;
 	struct fwnode_handle *node;
 	unsigned int reg, i;
-	u32 pdo;
+	u32 pdo[2] = {};
+	int npdo;
 	u8 id[4];
 	int ret;
 
@@ -568,11 +592,12 @@ static int probe_pd(struct platform_device *pdev)
 	if (!node)
 		return -EINVAL;
 	ret = -EINVAL;
+	npdo = fwnode_property_count_u32(node, "sink-pdos");
 	if (device_get_child_node_count(dev) != 1 ||
 	    fwnode_get_child_node_count(node) ||
-	    fwnode_property_count_u32(node, "sink-pdos") != 1 ||
-	    fwnode_property_read_u32(node, "sink-pdos", &pdo) ||
-	    pdo != PD2502_SINK_PDO ||
+	    npdo < 1 || npdo > 2 ||
+	    fwnode_property_read_u32_array(node, "sink-pdos", pdo, npdo) ||
+	    pdo[0] != PD2502_SINK_PDO || (npdo == 2 && pdo[1] != PD2502_SINK_PDO_9V) ||
 	    fwnode_property_match_string(node, "power-role", "sink") != 0 ||
 	    fwnode_property_match_string(node, "data-role", "device") != 0 ||
 	    fwnode_property_present(node, "source-pdos"))
@@ -645,4 +670,4 @@ static struct platform_driver pd_driver = {
 };
 module_platform_driver(pd_driver);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Experimental PD2502 MT6379 fixed 5V USB PD sink");
+MODULE_DESCRIPTION("Experimental PD2502 MT6379 fixed 5 V and 9 V USB PD sink");

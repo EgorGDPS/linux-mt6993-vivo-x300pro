@@ -1,5 +1,5 @@
 diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
-index ba5a63669e5f5bb4f18dad8d041acb71f688c0b6..6fef2edbde271efa8c0b8fa7677c0527df451c04 100644
+index ba5a63669..6fef2edbd 100644
 --- a/drivers/usb/mtu3/mtu3.h
 +++ b/drivers/usb/mtu3/mtu3.h
 @@ -91,7 +91,7 @@ struct mtu3_request;
@@ -32,7 +32,7 @@ index ba5a63669e5f5bb4f18dad8d041acb71f688c0b6..6fef2edbde271efa8c0b8fa7677c0527
  	int u3_ports;
  	int u2p_dis_msk;
 diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
-index fc274646fcdebb33e59b23245c0856c4ecf2bf56..38905e442683b06bf58d3237b31ddab198a9be5b 100644
+index fc274646f..84e693d23 100644
 --- a/drivers/usb/mtu3/mtu3_core.c
 +++ b/drivers/usb/mtu3/mtu3_core.c
 @@ -115,6 +115,10 @@ static int mtu3_device_enable(struct mtu3 *mtu)
@@ -106,8 +106,67 @@ index fc274646fcdebb33e59b23245c0856c4ecf2bf56..38905e442683b06bf58d3237b31ddab1
  	mtu3_dev_power_down(mtu);
  }
  
+@@ -1027,6 +1059,45 @@ bool ssusb_gadget_ip_sleep_check(struct ssusb_mtk *ssusb)
+ 	return false;
+ }
+ 
++/* For controllers that lose their registers during system sleep */
++void ssusb_gadget_shutdown(struct ssusb_mtk *ssusb)
++{
++	struct mtu3 *mtu = ssusb->u3d;
++	unsigned long flags;
++
++	spin_lock_irqsave(&mtu->lock, flags);
++	if (mtu->is_active) {
++		if (mtu->softconnect)
++			mtu3_dev_on_off(mtu, 0);
++		if (mtu->g.speed != USB_SPEED_UNKNOWN)
++			mtu3_gadget_disconnect(mtu);
++		mtu3_stop(mtu);
++	}
++	spin_unlock_irqrestore(&mtu->lock, flags);
++	synchronize_irq(mtu->irq);
++}
++
++int ssusb_gadget_restart(struct ssusb_mtk *ssusb)
++{
++	struct mtu3 *mtu = ssusb->u3d;
++	unsigned long flags;
++	int ret;
++
++	mtu3_device_reset(mtu);
++	ret = mtu3_device_enable(mtu);
++	if (ret)
++		return ret;
++	mtu3_regs_init(mtu);
++
++	spin_lock_irqsave(&mtu->lock, flags);
++	if (mtu->gadget_driver)
++		mtu3_start(mtu);
++	else
++		mtu3_stop(mtu);
++	spin_unlock_irqrestore(&mtu->lock, flags);
++	return 0;
++}
++
+ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
+ {
+ 	struct mtu3 *mtu = ssusb->u3d;
+diff --git a/drivers/usb/mtu3/mtu3_dr.h b/drivers/usb/mtu3/mtu3_dr.h
+index e325508bd..0c1ca3e83 100644
+--- a/drivers/usb/mtu3/mtu3_dr.h
++++ b/drivers/usb/mtu3/mtu3_dr.h
+@@ -57,6 +57,8 @@ static inline void ssusb_wakeup_set(struct ssusb_mtk *ssusb, bool enable)
+ #if IS_ENABLED(CONFIG_USB_MTU3_GADGET) || IS_ENABLED(CONFIG_USB_MTU3_DUAL_ROLE)
+ int ssusb_gadget_init(struct ssusb_mtk *ssusb);
+ void ssusb_gadget_exit(struct ssusb_mtk *ssusb);
++void ssusb_gadget_shutdown(struct ssusb_mtk *ssusb);
++int ssusb_gadget_restart(struct ssusb_mtk *ssusb);
+ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg);
+ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg);
+ bool ssusb_gadget_ip_sleep_check(struct ssusb_mtk *ssusb);
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
-index e50e32c27a4b69f5fdf994abe990d9dc54964e66..18b6ce7403cbb1f9b7b0c8d2f8acfaf9f93a6f7e 100644
+index e50e32c27..732a6af2e 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -13,12 +13,21 @@
@@ -382,7 +441,46 @@ index e50e32c27a4b69f5fdf994abe990d9dc54964e66..18b6ce7403cbb1f9b7b0c8d2f8acfaf9
  	return resume_ip_and_ports(ssusb, msg);
  
  phy_err:
-@@ -613,6 +772,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
+@@ -578,13 +737,38 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
+ 	return ret;
+ }
+ 
++/* With its clocks off, this controller goes back to reset: start over after sleep. */
++static bool ssusb_loses_state(struct ssusb_mtk *ssusb)
++{
++	return ssusb->clkgate && ssusb->dr_mode == USB_DR_MODE_PERIPHERAL;
++}
++
+ static int __maybe_unused mtu3_suspend(struct device *dev)
+ {
++	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
++
++	if (ssusb_loses_state(ssusb)) {
++		ssusb_gadget_shutdown(ssusb);
++		ssusb_rscs_exit(ssusb);
++		return 0;
++	}
++
+ 	return mtu3_suspend_common(dev, PMSG_SUSPEND);
+ }
+ 
+ static int __maybe_unused mtu3_resume(struct device *dev)
+ {
++	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
++
++	if (ssusb_loses_state(ssusb)) {
++		int ret = ssusb_rscs_init(ssusb);
++
++		if (ret)
++			return ret;
++		ssusb_ip_sw_reset(ssusb);
++		return ssusb_gadget_restart(ssusb);
++	}
++
+ 	return mtu3_resume_common(dev, PMSG_SUSPEND);
+ }
+ 
+@@ -613,6 +797,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
  #define DEV_PM_OPS (IS_ENABLED(CONFIG_PM) ? &mtu3_pm_ops : NULL)
  
  static const struct of_device_id mtu3_of_match[] = {

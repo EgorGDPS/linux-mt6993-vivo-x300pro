@@ -88,8 +88,9 @@
 #define LK_LOG_BASE		0x47ff70000ULL
 #define LK_LOG_SIZE		0x80000
 
-enum { CTRL_DISABLE, CTRL_ENABLE, CTRL_SHARE_MEMORY = 11 };
-enum { EVENT_DATA, EVENT_FULL, EVENT_WIDE, EVENT_WIDE_FULL, EVENT_READY, EVENT_BUFFER = 9 };
+enum { CTRL_DISABLE, CTRL_ENABLE, CTRL_CONFIG = 4, CTRL_SHARE_MEMORY = 11 };
+enum { EVENT_DATA, EVENT_FULL, EVENT_WIDE, EVENT_WIDE_FULL, EVENT_READY,
+       EVENT_CUSTOM = 8, EVENT_BUFFER };
 
 #define LIST_BYTES		4096
 #define LIST_ENTRY		44
@@ -135,6 +136,17 @@ struct scp {
 static bool log_raw;
 module_param(log_raw, bool, 0644);
 MODULE_PARM_DESC(log_raw, "Log every sample as the firmware sent it");
+
+/*
+ * Both are properties of one phone and come from user space. Without its baseline
+ * the under-display proximity sensor cannot tell a face from the display itself.
+ */
+static int ps_bias;
+module_param(ps_bias, int, 0444);
+MODULE_PARM_DESC(ps_bias, "Proximity baseline from vivo's calibration (0: none)");
+static int panel_id;
+module_param(panel_id, int, 0444);
+MODULE_PARM_DESC(panel_id, "Display panel ID for the light sensor (0: none)");
 
 static u8 scp_crc8(const u8 *p, int n)
 {
@@ -226,8 +238,8 @@ static int scp_ctrl(struct scp *scp, u8 type, u8 cmd, const void *data, u8 len)
 	return ret;
 }
 
-/* Notification: the firmware answers, if at all, with one of its own. */
-static int scp_notify(struct scp *scp, u8 cmd, const void *data, u8 len,
+/* Notification: the firmware answers with one of its own, or not at all (done NULL). */
+static int scp_notify(struct scp *scp, u8 type, u8 cmd, const void *data, u8 len,
 		      struct completion *done, int ms)
 {
 	u8 m[28] = {};
@@ -238,14 +250,16 @@ static int scp_notify(struct scp *scp, u8 cmd, const void *data, u8 len,
 	mutex_lock(&scp->msg_lock);
 	for (try = 0; try < 3; try++) {
 		m[0] = scp->seq++;
+		m[1] = type;
 		m[2] = cmd;
 		m[3] = len;
 		m[4] = scp_crc8(m, 4);
 		if (len)
 			memcpy(m + 8, data, len);
-		reinit_completion(done);
+		if (done)
+			reinit_completion(done);
 		ret = scp_send(scp, MB1_NOTIFY_PIN, m, sizeof(m));
-		if (ret)
+		if (ret || !done)
 			break;
 		if (wait_for_completion_timeout(done, msecs_to_jiffies(ms)))
 			break;
@@ -570,7 +584,7 @@ static int scp_add_sensors(struct scp *scp)
 
 	h[0] = cpu_to_le32(~crc32_le(~0, (u8 *)&h[1], 16));
 	memcpy_toio(scp->shm + SHM_TX + 4, h, sizeof(h));
-	ret = scp_notify(scp, EVENT_BUFFER, &h[1], 12, &scp->reply, 200);
+	ret = scp_notify(scp, 0, EVENT_BUFFER, &h[1], 12, &scp->reply, 200);
 	if (ret)
 		return ret;
 
@@ -602,6 +616,24 @@ static int scp_add_sensors(struct scp *scp)
 		}
 	}
 	return 0;
+}
+
+/* What vivo's sensor service tells the firmware at start. */
+static void scp_send_calibration(struct scp *scp)
+{
+	/* custom command { 11, bytes sent, bytes expected, 0 }, panel */
+	__le32 cmd[2] = { cpu_to_le32(0x010b), cpu_to_le32(panel_id) };
+	__le32 bias = cpu_to_le32(ps_bias);
+	int ret;
+
+	if (panel_id > 0) {
+		ret = scp_notify(scp, 5, EVENT_CUSTOM, cmd, sizeof(cmd), NULL, 0);
+		dev_info(scp->dev, "panel ID %d: %d\n", panel_id, ret);
+	}
+	if (ps_bias > 0) {
+		ret = scp_ctrl(scp, 8, CTRL_CONFIG, &bias, sizeof(bias));
+		dev_info(scp->dev, "proximity baseline %d: %d\n", ps_bias, ret);
+	}
 }
 
 /* LK places the shared memory and does not tell Linux; its log does. */
@@ -761,7 +793,7 @@ static int scp_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	/* Answered only once per SCP start, so a reloaded driver gets no reply. */
-	ret = scp_notify(scp, EVENT_READY, NULL, 0, &scp->ready, 300);
+	ret = scp_notify(scp, 0, EVENT_READY, NULL, 0, &scp->ready, 300);
 	if (ret && !(scp->was_running && ret == -ETIMEDOUT))
 		return dev_err_probe(dev, ret, "sensor hub did not answer\n");
 	/* the firmware marks its buffers some time after it starts */
@@ -781,6 +813,7 @@ static int scp_probe(struct platform_device *pdev)
 	ret = scp_add_sensors(scp);
 	if (ret)
 		return dev_err_probe(dev, ret, "sensor list\n");
+	scp_send_calibration(scp);
 	return 0;
 }
 

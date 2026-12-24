@@ -1,0 +1,46 @@
+diff --git a/drivers/mailbox/mtk-gpueb-mailbox.c b/drivers/mailbox/mtk-gpueb-mailbox.c
+index cb5d830f7..013dc6bce 100644
+--- a/drivers/mailbox/mtk-gpueb-mailbox.c
++++ b/drivers/mailbox/mtk-gpueb-mailbox.c
+@@ -116,8 +116,14 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
+ 
+ 		mtk_gpueb_mbox_read_rx(buf, ch);
+ 		writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
++		/*
++		 * Open the channel first: the client may send its next message as
++		 * soon as it has this reply. A message refused as busy stays queued
++		 * until another one is sent, and each reply then answers the wrong
++		 * request.
++		 */
++		atomic_set_release(&ch->rx_status, 0);
+ 		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
+-		atomic_set(&ch->rx_status, 0);
+ 		return IRQ_HANDLED;
+ 	}
+ 
+@@ -163,8 +169,10 @@ static int mtk_gpueb_mbox_startup(struct mbox_chan *chan)
+ 
+ 	writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
+ 
++	/* The GPU is powered down and up while device interrupts are off for system sleep. */
+ 	ret = devm_request_threaded_irq(ch->ebm->dev, ch->ebm->irq, mtk_gpueb_mbox_isr,
+-					mtk_gpueb_mbox_thread, IRQF_SHARED | IRQF_ONESHOT,
++					mtk_gpueb_mbox_thread,
++					IRQF_SHARED | IRQF_ONESHOT | IRQF_NO_SUSPEND,
+ 					ch->full_name, ch);
+ 	if (ret) {
+ 		dev_err(ch->ebm->dev, "Failed to request IRQ: %pe\n",
+@@ -197,6 +205,13 @@ static bool mtk_gpueb_mbox_last_tx_done(struct mbox_chan *chan)
+ {
+ 	struct mtk_gpueb_mbox_chan *ch = chan->con_priv;
+ 
++	/*
++	 * The EB may power down, registers included, as soon as it has read a
++	 * sleep message. The client watches the power state instead.
++	 */
++	if (!strcmp(ch->c->name, "sleep"))
++		return true;
++
+ 	return !(readl(ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_TX_STS) & BIT(ch->num));
+ }
+ 

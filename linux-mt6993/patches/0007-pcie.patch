@@ -1,5 +1,5 @@
 diff --git a/drivers/pci/controller/pcie-mediatek-gen3.c b/drivers/pci/controller/pcie-mediatek-gen3.c
-index e2fb6e372ede5fd49fa08b424d6caa7a7ff51574..8b34d6e6599bd04c4d279183ec30314f9564497d 100644
+index e2fb6e372..916b76566 100644
 --- a/drivers/pci/controller/pcie-mediatek-gen3.c
 +++ b/drivers/pci/controller/pcie-mediatek-gen3.c
 @@ -12,6 +12,7 @@
@@ -10,7 +10,75 @@ index e2fb6e372ede5fd49fa08b424d6caa7a7ff51574..8b34d6e6599bd04c4d279183ec30314f
  #include <linux/iopoll.h>
  #include <linux/irq.h>
  #include <linux/irqchip/irq-msi-lib.h>
-@@ -1408,6 +1409,99 @@ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt8192 = {
+@@ -1226,6 +1227,13 @@ static int mtk_pcie_setup(struct mtk_gen3_pcie *pcie)
+ 	return err;
+ }
+ 
++static int mtk_pcie_keep_on(struct pci_dev *pdev, void *data)
++{
++	if (!pci_is_bridge(pdev))
++		pci_d3cold_disable(pdev);
++	return 0;
++}
++
+ static int mtk_pcie_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1264,6 +1272,10 @@ static int mtk_pcie_probe(struct platform_device *pdev)
+ 	if (err)
+ 		goto err_power_down_pcie;
+ 
++	/* The link can only rest in L1.2 while the port itself stays on. */
++	if (device_property_read_bool(dev, "mediatek,suspend-mode-l12"))
++		pci_walk_bus(host->bus, mtk_pcie_keep_on, NULL);
++
+ 	return 0;
+ 
+ err_power_down_pcie:
+@@ -1352,11 +1364,32 @@ static int mtk_pcie_turn_off_link(struct mtk_gen3_pcie *pcie)
+ 				   50 * USEC_PER_MSEC);
+ }
+ 
++static int mtk_pcie_stays_on(struct pci_dev *pdev, void *data)
++{
++	if (!pci_is_bridge(pdev)) {
++		pdev->state_saved = false;
++		pdev->skip_bus_pm = true;
++		pdev->current_state = PCI_D0;
++	}
++	return 0;
++}
++
+ static int mtk_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct mtk_gen3_pcie *pcie = dev_get_drvdata(dev);
+ 	int err;
+ 
++	/*
++	 * The link stays in L1.2 and the device keeps its power and state. Its
++	 * firmware sleeps until the driver wakes it, and writing the saved
++	 * configuration back before that hangs the bus.
++	 */
++	if (device_property_read_bool(dev, "mediatek,suspend-mode-l12")) {
++		pci_walk_bus(pci_host_bridge_from_priv(pcie)->bus,
++			     mtk_pcie_stays_on, NULL);
++		return 0;
++	}
++
+ 	/* Trigger link to L2 state */
+ 	err = mtk_pcie_turn_off_link(pcie);
+ 	if (err) {
+@@ -1378,6 +1411,9 @@ static int mtk_pcie_resume_noirq(struct device *dev)
+ 	struct mtk_gen3_pcie *pcie = dev_get_drvdata(dev);
+ 	int err;
+ 
++	if (device_property_read_bool(dev, "mediatek,suspend-mode-l12"))
++		return 0;
++
+ 	err = pcie->soc->power_up(pcie);
+ 	if (err)
+ 		return err;
+@@ -1408,6 +1444,99 @@ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt8192 = {
  	},
  };
  
@@ -110,7 +178,7 @@ index e2fb6e372ede5fd49fa08b424d6caa7a7ff51574..8b34d6e6599bd04c4d279183ec30314f
  static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt8196 = {
  	.power_up = mtk_pcie_power_up,
  	.phy_resets = {
-@@ -1428,10 +1522,20 @@ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_en7581 = {
+@@ -1428,10 +1557,20 @@ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_en7581 = {
  	.flags = SKIP_PCIE_RSTB,
  };
  

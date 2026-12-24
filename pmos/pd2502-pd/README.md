@@ -1,4 +1,16 @@
-# PD2502 Linux USB Power Delivery experiment
+# PD2502 USB Power Delivery
+
+`mt6379_pd.ko` is a sink-only port driver for Linux TCPM on the MT6379. It asks for 5 V at up to 2 A or
+9 V at up to 1.3 A. The service in [pmos/battery](../battery) loads it and makes the phone use the 9 V;
+without that service the charge pumps cut the 9 V off. `scripts/build.sh` builds it. On Linux 7.4 it has
+negotiated 9 V with one 100 W charger; a laptop port did not answer PD and stays at 5 V.
+
+`policy.h` also lets a test program ask for PPS at 7 to 10 V and 1 to 2 A. Nothing here uses that.
+
+The rest of this file is the development log from the first 5 V builds on Linux 7.3. Where it says that
+only 5 V is possible or that 9 V is untested, the text above is newer.
+
+# Development log
 
 Prototypes for the Vivo X300 Pro and 7.3.0-mt6993-mainline. Build 16 includes the PD port node and charger handoff. The modules are separate and the charge pumps remain untouched. Until the PD module binds, the kernel uses the build 13 CC policy.
 

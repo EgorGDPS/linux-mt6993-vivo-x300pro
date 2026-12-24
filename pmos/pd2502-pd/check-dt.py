@@ -9,7 +9,7 @@ def prop(node, key, fmt="s"):
 assert prop("/tcpc", "status") == "okay"
 assert prop("/tcpc/connector", "power-role") == "sink"
 assert prop("/tcpc/connector", "data-role") == "device"
-assert prop("/tcpc/connector", "sink-pdos", "x") == "190c8"
+assert prop("/tcpc/connector", "sink-pdos", "x") == "190c8 2d082"
 assert prop("/charger", "input-current-limit-microamp", "u") == "1500000"
 assert prop("/charger", "constant-charge-current-max-microamp", "u") == "2000000"
 print("DT checks passed")

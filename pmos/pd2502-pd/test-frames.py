@@ -47,7 +47,7 @@ enum tcpm_transmit_type {TCPC_TX_SOP, TCPC_TX_HARD_RESET=5};
 enum tcpm_transmit_status {TCPC_TX_SUCCESS=0, TCPC_TX_DISCARDED=1, TCPC_TX_FAILED=2};
 struct pd_message {uint16_t header; uint32_t payload[7];};
 struct regmap;
-struct mt_pd {unsigned int offered; int failed; atomic_t tx_pending; struct regmap *map; int port;};
+struct mt_pd {unsigned int caps[7]; int failed; int pps; atomic_t tx_pending; struct regmap *map; int port;};
 struct tcpc_dev {struct mt_pd *pd;};
 static u8 mem[0x480];
 static int fault, receives, sends;
@@ -105,7 +105,7 @@ int main(void){
   assert(!memcmp(received.payload,rx+4,4*n));
   assert(received.header==((n<<12)|1));
  }
- assert(receives==8 && p.offered==3000);
+ assert(receives==8 && source_ma(p.caps[0])==3000);
  assert(!transmit(&t,TCPC_TX_SOP,&req,2));
  assert(sends==1 && mem[0x450]==0x20 && mem[0x451]==6);
  assert(mem[0x452]==2 && mem[0x453]==0x10 && !memcmp(mem+0x454,req.payload,4));
@@ -120,7 +120,7 @@ int main(void){
  assert(receives==8);
  rx[0]=31;rx[1]=1;assert(receive(&p)==-EBADMSG);
  rx[1]=0;memcpy(rx+4,&(uint32_t){0x6412c},4);
- assert(!receive(&p) && !p.offered);
+ assert(!receive(&p) && !source_ma(p.caps[0]));
  assert(transmit(&t,TCPC_TX_SOP,&req,2)==-EINVAL && sends==1);
  p.failed=1;assert(transmit(&t,TCPC_TX_SOP,&req,2)==-EIO);
  p.failed=0;

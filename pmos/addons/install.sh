@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the PD2502 add-ons on the phone: Wi-Fi, Bluetooth, sound,
-# vibration, torch, sensors, SMS and calls, fingerprint.
+# vibration, torch, sensors, SMS and calls, fingerprint, power and fast charging.
 # Run as root from the unpacked folder. Writes files only, never partitions.
 # DESTDIR=/some/folder installs there instead, to have a look first.
 set -eu
@@ -38,6 +38,7 @@ for f in modules/mt6653/*.ko modules/mt6653/bt/*.ko; do
 	put 644 "$f" "/usr/local/lib/$n"
 	put 644 "$f" "/var/lib/kmod-sets/$KREL/usr/local/lib/$n"
 done
+for f in modules/pd2502-pd/*.ko; do put 644 "$f" "/usr/lib/pd2502-pd/${f##*/}"; done
 for f in modules/modem/*.ko; do
 	n=${f##*/}
 	put 644 "$f" "/root/modem/$n"
@@ -47,6 +48,7 @@ for f in modem/*.py modem/*.sh; do put 755 "$f" "/root/modem/${f##*/}"; done
 # mm_up.sh swaps this daemon in when the modem starts and keeps the stock one
 [ ! -e modem/ModemManager ] || put 755 modem/ModemManager /root/mmroot/src/output/src/ModemManager
 for f in services/*.initd; do n=${f##*/}; put 755 "$f" "/etc/init.d/${n%.initd}"; done
+for f in mt6993-heal gauge-save fast-charge; do put 755 services/$f /usr/local/sbin/$f; done
 put 755 services/hbm-perms.start /etc/local.d/hbm-perms.start
 put 755 app/sun-mode-toggle /usr/local/bin/sun-mode-toggle
 put 644 app/sun-mode.desktop /usr/share/applications/sun-mode.desktop

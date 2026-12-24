@@ -12,6 +12,10 @@ SCREEN = (1260, 2800)
 NAMES = {f'{h}-{f}': f'{h.title()} {t}' for h in ('right', 'left') for f, t in
          (('thumb', 'thumb'), ('index-finger', 'index finger'), ('middle-finger', 'middle finger'),
           ('ring-finger', 'ring finger'), ('little-finger', 'little finger'))}
+# The fprintd interface wants a finger name; people only need to tell their fingers apart.
+# The app gives out the first five names and shows them as numbers.
+SLOTS = list(NAMES)[:5]
+NAMES.update({k: f'Finger {i}' for i, k in enumerate(SLOTS, 1)})
 HINTS = {'finger-not-centered': 'Only part of the finger was seen. Press flatter, in the middle',
          'retry-scan': 'Not clear, try again', 'swipe-too-short': 'Too quick, hold a little longer'}
 CSS = '''
@@ -113,7 +117,7 @@ class Window(Adw.ApplicationWindow):
         self.saved = Adw.PreferencesGroup(title='Saved fingers'); self.rows = []
         self.add_btn = Gtk.Button(label='Add a finger', halign=Gtk.Align.CENTER, margin_top=12)
         for c in ('pill', 'suggested-action'): self.add_btn.add_css_class(c)
-        self.add_btn.connect('clicked', lambda *_: self.choose()); page.add(self.saved)
+        self.add_btn.connect('clicked', lambda *_: self.add_finger()); page.add(self.saved)
         g = Adw.PreferencesGroup(); g.add(self.add_btn); page.add(g)
         g = Adw.PreferencesGroup(title='Use for', description='Your password always keeps working.')
         self.unlock = Adw.SwitchRow(title='Unlock the lock screen', subtitle='Press the sensor while the screen is on')
@@ -166,12 +170,10 @@ class Window(Adw.ApplicationWindow):
     def set_unlock(self, row, _):
         self.dev.call(EXT, 'SetUnlock', GLib.Variant('(b)', (row.get_active(),)), lambda r, e: (e and self.toast('Not changed'), self.refresh()), 180000)
 
-    def choose(self):
-        d = Adw.AlertDialog(heading='Which finger?'); d.add_response('no', 'Cancel'); d.add_response('ok', 'Continue')
-        d.set_response_appearance('ok', Adw.ResponseAppearance.SUGGESTED); d.set_default_response('ok')
-        free = [k for k in NAMES if k not in self.info.get('fingers', [])]
-        pick = Gtk.DropDown.new_from_strings([NAMES[k] for k in free]); d.set_extra_child(pick)
-        d.connect('response', lambda _, r: r == 'ok' and self.start_job('enroll', free[pick.get_selected()])); d.present(self)
+    def add_finger(self):
+        free = [k for k in SLOTS if k not in self.info.get('fingers', [])]
+        if free: self.start_job('enroll', free[0])
+        else: self.toast('Remove a finger first')
 
     def ask_remove(self, f):
         d = Adw.AlertDialog(heading=f'Remove {NAMES.get(f, f).lower()}?', body='It can no longer unlock the phone.')
@@ -187,7 +189,7 @@ class Window(Adw.ApplicationWindow):
             if e: self.dev.dev('Release', lambda *_: None); return self.toast('Could not start: ' + e)
             self.job = kind; self.finger = finger; self.yes = self.no = 0; self.touch = 'Waiting for a touch'; self.seen = ''; self.scans = []; self.closing = False
             t = self.target; t.down = t.tint = None; t.progress = 0 if kind == 'enroll' else None
-            t.title = 'Press the circle' if kind == 'test' else f'Press the circle with your {NAMES[finger].lower()}'
+            t.title = 'Press the circle' if kind == 'test' else f'Press the circle to add {NAMES[finger].lower()}'
             t.lines = ['Lift and press again. Move the finger a little each time'] if kind == 'enroll' else []
             self.stack.set_visible_child_name('scan'); self.fullscreen(); t.queue_draw()
             self.inhibit_id = self.app.inhibit(self, Gtk.ApplicationInhibitFlags.IDLE, 'Reading a finger')

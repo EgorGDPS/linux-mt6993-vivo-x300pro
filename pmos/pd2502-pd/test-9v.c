@@ -53,15 +53,15 @@ static void control(struct sim *s, unsigned int type, unsigned int measured_mv)
 
 int main(void)
 {
-	const unsigned int pdo[] = { 0x1912c, 0x2d12c, 0x4b12c, 0x6412c };
+	const unsigned int pdo[7] = { 0x1912c, 0x2d12c, 0x4b12c, 0x6412c };
 	unsigned int bad[] = { 0x1912c, 0 };
 	struct sim s;
 	unsigned int i;
 
 	offer(&s, pdo, 4);
 	assert(s.phase == REQUEST && s.rdo == 0x20020882 && s.ma == 100);
-	/* Shipping test module must still reject this host-only request. */
-	assert(!valid_request(s.rdo, source_ma(pdo[0])));
+	/* The module accepts exactly this request. */
+	assert(valid_request(s.rdo, pdo));
 	control(&s, 3, 5000);
 	assert(s.phase == ACCEPTED && s.ma == 100);
 	control(&s, 6, 9000);
@@ -97,6 +97,6 @@ int main(void)
 	offer(&s, pdo, 4);
 	control(&s, 4, 5000); /* Reject */
 	assert(s.phase == BASE && s.ma == 100);
-	assert(valid_request(0x100320c8, source_ma(pdo[0])));
+	assert(valid_request(0x100320c8, pdo));
 	puts("Simulated rejection, detach, unexpected PS_RDY and 5 V fallback checks passed");
 }

@@ -19,11 +19,21 @@
 		spmi1 = &spmi_p;
 	};
 
-	/* Dedicated I2C11 pins from the PD2502 board overlay. */
-	cell_temp_bus: i2c-cell-temp {
+	/* SC8550 charge pumps at 0x66: device 0 on I2C13 pads, device 1 on I2C1 pads. */
+	charge_pump0: i2c-charge-pump0 {
 		compatible = "i2c-gpio";
-		sda-gpios = <&pio 185 GPIO_OPEN_DRAIN>;
-		scl-gpios = <&pio 184 GPIO_OPEN_DRAIN>;
+		sda-gpios = <&pio 199 GPIO_OPEN_DRAIN>;
+		scl-gpios = <&pio 198 GPIO_OPEN_DRAIN>;
+		i2c-gpio,delay-us = <5>;
+		i2c-gpio,timeout-ms = <100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	charge_pump1: i2c-charge-pump1 {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 197 GPIO_OPEN_DRAIN>;
+		scl-gpios = <&pio 196 GPIO_OPEN_DRAIN>;
 		i2c-gpio,delay-us = <5>;
 		i2c-gpio,timeout-ms = <100>;
 		#address-cells = <1>;
@@ -34,7 +44,7 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte arm64.nogcs arm64.nompam clk_ignore_unused pd_ignore_unused panic=5 rdinit=/pmos_init";
+		bootargs = "earlycon=earlyramoops keep_bootcon console=tty0 fbcon=font:TER16x32 arm64.nomops arm64.nomte arm64.nogcs arm64.nompam clk_ignore_unused pd_ignore_unused irqaffinity=0-3 panic=5 rdinit=/pmos_init";
 
 		framebuffer0: framebuffer@fd470000 {
 			compatible = "simple-framebuffer";
@@ -125,7 +135,45 @@
 };
 
 &mt6379_charger {
-	vivo,sh366101-temp-bus = <&cell_temp_bus>;
+	vivo,cell-ntc-on-baton;
+	#thermal-sensor-cells = <0>;
+};
+
+&thermal_zones {
+	/* Bursts may use full speed; a warm battery limits the CPU to about 2 GHz. */
+	battery-thermal {
+		polling-delay-passive = <2000>;
+		polling-delay = <5000>;
+		thermal-sensors = <&mt6379_charger>;
+
+		trips {
+			battery_warm: warm {
+				temperature = <43000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			battery_hot: hot {
+				temperature = <48000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&battery_warm>;
+				cooling-device = <&cpu0 0 7>, <&cpu4 0 13>, <&cpu7 0 14>;
+			};
+
+			map1 {
+				trip = <&battery_hot>;
+				cooling-device = <&cpu0 7 THERMAL_NO_LIMIT>,
+						 <&cpu4 13 THERMAL_NO_LIMIT>,
+						 <&cpu7 14 THERMAL_NO_LIMIT>;
+			};
+		};
+	};
 };
 
 &mt6379 {
@@ -136,7 +184,7 @@
 			compatible = "usb-c-connector";
 			power-role = "sink";
 			data-role = "device";
-			sink-pdos = <0x000190c8>;
+			sink-pdos = <0x000190c8 0x0002d082>;
 			op-sink-microwatt = <2500000>;
 		};
 	};
@@ -236,6 +284,7 @@
 
 &pcie0 {
 	mediatek,axi-tag;
+	mediatek,suspend-mode-l12;
 	pmic-en-gpios = <&pio 251 GPIO_ACTIVE_HIGH>;
 	por-reset-gpios = <&pio 248 GPIO_ACTIVE_HIGH>;
 	wf-rst-gpios = <&pio 250 GPIO_ACTIVE_HIGH>;

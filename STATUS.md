@@ -1,6 +1,6 @@
 # Port status: vivo X300 Pro (PD2502)
 
-Linux 7.4-rc7 with postmarketOS (Phosh) on slot B, last updated 2026-12-24.
+Linux 7.4-rc7 with postmarketOS (Phosh) on slot B, last updated 2026-12-25.
 Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 
 ✅ works  ❗ partial, read the note  ❌ dead (not working or not ported)
@@ -22,6 +22,9 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | Phone microphones | all three record; speech checked on the main one (EL2) |
 | ✅ | Bluetooth | pairing and music playback, see [files/bluetooth](files/bluetooth) |
 | ✅ | Fingerprint reader | under the display, ultrasonic; adding fingers, lock screen and `sudo`; needs [files from your phone](FIRMWARE.md); not tested at EL1; see [files/fingerprint](files/fingerprint) |
+| ✅ | CPU frequency scaling, idle | all three core groups; [`cpu-cap`](pmos/system/cpu-cap.initd) keeps the middle cores at 3.0 GHz and the big one at 3.2 GHz: at full speed one core passes 90 °C in half a second |
+| ✅ | Thermal limits | CPU slows from 60 °C and again from 75 °C, and with a warm battery |
+| ✅ | Hardware clock (RTC) | keeps time, alarms wake the phone from suspend |
 | ✅ | Vibration, torch | not tried by hand at EL1 |
 
 ## Partial
@@ -31,7 +34,9 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ❗ | Wi-Fi | Works with MediaTek's vendor driver ([build it](wifi)) and [firmware from your phone](FIRMWARE.md). Upload link rate is low. |
 | ❗ | Touchscreen | Works; fast typing can register some touches twice. |
 | ❗ | Headset microphone | Not usable; headsets are set up for playback only. Use the phone microphone. See [files/bluetooth](files/bluetooth/README.md#headsets-playback-only). |
-| ❗ | Battery and charging | Charges and reports; the percentage is estimated from voltage, so it is rough. |
+| ❗ | Battery and charging | 5 V, and 9 V USB PD at up to about 11 W through a [service](pmos/battery). No FlashCharge. The percentage counts charge current but only estimates discharge, so it can be a few percent off. |
+| ❗ | Suspend | Sleeps and wakes with an alarm or the power key, screen, Wi-Fi, Bluetooth and USB come back. Power use asleep is not measured, and calls and SMS do not wake it: keep automatic suspend off. |
+| ❗ | Unexpected resets | The phone sometimes resets on its own; the cause is not known. Wi-Fi is then dead until one more restart, which `mt6993-heal` does by itself. |
 | ❗ | Rebooting | The phone can land in fastboot; `fastboot set_active b && fastboot reboot` gets it back. |
 | ❗ | Turning the screen off from a shell | `wlr-randr --off` crashes Phosh. |
 | ❗ | Phone calls | In and out with sound both ways, on **2G and 3G only**: choose that network mode first, on 4G/5G calls end at once (no IMS/VoLTE). Earpiece and speaker mode. If mobile data connected during a call, hanging up did not reach the other side; a fix is in, but has not been tried in a call yet. See [pmos/modem](pmos/modem). |
@@ -45,6 +50,3 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ❌ | NFC | not ported |
 | ❌ | GPS / GNSS | not usable |
 | ❌ | USB host (OTG) | not set up |
-| ❌ | CPU frequency scaling, thermal management | not set up; affects heat and battery life |
-| ❌ | Hardware clock (RTC) | not set up |
-| ❌ | Suspend | never tested; keep it switched off |

@@ -1,5 +1,5 @@
 diff --git a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
-index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce9d757aff 100644
+index 093f8fac2..f0bd290f5 100644
 --- a/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
 +++ b/drivers/pmdomain/mediatek/mtk-mfg-pmdomain.c
 @@ -5,6 +5,7 @@
@@ -10,7 +10,17 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  #include <linux/completion.h>
  #include <linux/clk.h>
  #include <linux/clk-provider.h>
-@@ -39,6 +40,17 @@
+@@ -14,7 +15,9 @@
+ #include <linux/mailbox_client.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/interrupt.h>
+ #include <linux/of_address.h>
++#include <linux/of_irq.h>
+ #include <linux/of_platform.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/overflow.h>
+@@ -39,6 +42,17 @@
  #define   GHPM_STATE_M		GENMASK(7, 0)
  #define   GHPM_PWR_STATE_M	BIT(16)
  
@@ -28,7 +38,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  #define GF_REG_MAGIC			0x0000
  #define GF_REG_GPU_OPP_IDX		0x0004
  #define GF_REG_STK_OPP_IDX		0x0008
-@@ -262,11 +274,14 @@ struct mtk_mfg {
+@@ -262,11 +276,14 @@ struct mtk_mfg {
  	struct clk_hw clk_stack_hw;
  	struct regulator_bulk_data *gpu_regs;
  	void __iomem *rpc;
@@ -44,7 +54,16 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  	u32 ipi_magic;
  	unsigned short num_gpu_opps;
  	unsigned short num_stack_opps;
-@@ -284,6 +299,8 @@ struct mtk_mfg_variant {
+@@ -274,6 +291,8 @@ struct mtk_mfg {
+ 	struct dev_pm_opp_data *stack_opps;
+ 	struct mtk_mfg_mbox *gf_mbox;
+ 	struct mtk_mfg_mbox *slp_mbox;
++	int mbox_irq;
++	bool mbox_irq_off;
+ 	const struct mtk_mfg_variant *variant;
+ };
+ 
+@@ -284,6 +303,8 @@ struct mtk_mfg_variant {
  	unsigned int num_regulators;
  	/** @turbo_below: opp indices below this value are considered turbo */
  	unsigned int turbo_below;
@@ -53,7 +72,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  	int (*init)(struct mtk_mfg *mfg);
  };
  
-@@ -299,7 +316,43 @@ static inline void mtk_mfg_update_reg_bits(void __iomem *addr, u32 mask, u32 val
+@@ -299,7 +320,43 @@ static inline void mtk_mfg_update_reg_bits(void __iomem *addr, u32 mask, u32 val
  
  static inline bool mtk_mfg_is_powered_on(struct mtk_mfg *mfg)
  {
@@ -98,7 +117,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  }
  
  static unsigned long mtk_mfg_recalc_rate_gpu(struct clk_hw *hw,
-@@ -353,7 +406,11 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
+@@ -353,7 +410,11 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
  	if (mtk_mfg_is_powered_on(mfg))
  		return 0;
  
@@ -111,7 +130,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  				 !(val & (GHPM_PWR_STATE_M | GHPM_STATE_M)),
  				 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
  	if (ret) {
-@@ -361,19 +418,27 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
+@@ -361,19 +422,27 @@ static int mtk_mfg_eb_on(struct mtk_mfg *mfg)
  		return ret;
  	}
  
@@ -126,11 +145,11 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  				GHPM_ON_SEQ_M);
  
 -	mtk_mfg_update_reg_bits(mfg->rpc + mfg->ghpm_en_reg, GHPM_ENABLE_M, 0);
--
 +	/* MT6993 GHPM leaves GHPM_ENABLE_M latched high; only MT8196 clears it. */
 +	if (!mfg->spm_mfg0)
 +		mtk_mfg_update_reg_bits(mfg->ghpm_en_addr, GHPM_ENABLE_M, 0);
  
+-
 -	ret = readl_poll_timeout(mfg->rpc + RPC_PWR_CON, val,
 -				 (val & PWR_ACK_M) == PWR_ACK_M,
 -				 GPUEB_POLL_US, GPUEB_TIMEOUT_US);
@@ -147,7 +166,22 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  	if (ret) {
  		dev_err(dev, "timed out waiting for EB power ack, val = 0x%X\n",
  			val);
-@@ -408,16 +473,23 @@ static int mtk_mfg_eb_off(struct mtk_mfg *mfg)
+@@ -402,22 +471,38 @@ static int mtk_mfg_eb_off(struct mtk_mfg *mfg)
+ 	u32 val;
+ 	int ret;
+ 
++	/*
++	 * The mailbox registers lose power with the EB, and reading them then
++	 * hangs the bus. Keep the interrupt handlers away from them.
++	 */
++	if (mfg->mbox_irq > 0 && !mfg->mbox_irq_off) {
++		disable_irq(mfg->mbox_irq);
++		mfg->mbox_irq_off = true;
++	}
++
+ 	ret = mbox_send_message(mfg->slp_mbox->ch, &msg);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Cannot send sleep command: %pe\n", ERR_PTR(ret));
  		return ret;
  	}
  
@@ -176,7 +210,20 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  }
  
  /**
-@@ -459,31 +531,81 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
+@@ -439,6 +524,12 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
+ 
+ 	msg->magic = mfg->ipi_magic;
+ 
++	/* A reply that came after a timeout must not pass for the next one. */
++	if (completion_done(&mfg->gf_mbox->rx_done))
++		dev_warn_ratelimited(dev, "Dropping a stale EB reply before command %u\n",
++				     msg->cmd);
++	reinit_completion(&mfg->gf_mbox->rx_done);
++
+ 	ret = mbox_send_message(mfg->gf_mbox->ch, msg);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Cannot send GPUFreq IPI command: %pe\n", ERR_PTR(ret));
+@@ -459,31 +550,81 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
  	return 0;
  }
  
@@ -266,7 +313,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  static int mtk_mfg_power_control(struct mtk_mfg *mfg, bool enabled)
  {
  	struct mtk_mfg_ipi_msg msg = {};
-@@ -550,7 +672,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+@@ -550,7 +691,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
  	}
  
  	for (i = 0; i < mfg->num_gpu_opps; i++) {
@@ -275,7 +322,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  			      sizeof(e));
  		if (mem_is_zero(&e, sizeof(e))) {
  			dev_err(dev, "ran into an empty GPU OPP at index %u\n",
-@@ -565,7 +687,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+@@ -565,7 +706,7 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
  	}
  
  	for (i = 0; i < mfg->num_stack_opps; i++) {
@@ -284,7 +331,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  			      sizeof(e));
  		if (mem_is_zero(&e, sizeof(e))) {
  			dev_err(dev, "ran into an empty Stack OPP at index %u\n",
-@@ -579,6 +701,13 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
+@@ -579,6 +720,13 @@ static int mtk_mfg_read_opp_tables(struct mtk_mfg *mfg)
  			mfg->stack_opps[i].turbo = true;
  	}
  
@@ -298,7 +345,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  	return 0;
  }
  
-@@ -605,25 +734,84 @@ static int mtk_mfg_mt8196_init(struct mtk_mfg *mfg)
+@@ -605,25 +753,84 @@ static int mtk_mfg_mt8196_init(struct mtk_mfg *mfg)
  
  	clk_prepare_enable(mfg->clk_eb);
  
@@ -385,7 +432,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  static void mtk_mfg_mbox_rx_callback(struct mbox_client *cl, void *mssg)
  {
  	struct mtk_mfg_mbox *mb = container_of(cl, struct mtk_mfg_mbox, cl);
-@@ -702,10 +890,12 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
+@@ -702,10 +909,12 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
  	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
  	int ret;
  
@@ -402,7 +449,19 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  
  	ret = clk_prepare_enable(mfg->clk_eb);
  	if (ret)
-@@ -742,7 +932,9 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
+@@ -719,6 +928,11 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
+ 	if (ret)
+ 		goto err_disable_clks;
+ 
++	if (mfg->mbox_irq_off) {
++		mfg->mbox_irq_off = false;
++		enable_irq(mfg->mbox_irq);
++	}
++
+ 	mfg->ipi_magic = readl(mfg->gpr + GPR_IPI_MAGIC);
+ 
+ 	ret = mtk_mfg_power_control(mfg, true);
+@@ -742,7 +956,9 @@ static int mtk_mfg_power_on(struct generic_pm_domain *pd)
  err_disable_eb_clk:
  	clk_disable_unprepare(mfg->clk_eb);
  err_disable_regulators:
@@ -413,7 +472,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  
  	return ret;
  }
-@@ -767,10 +959,14 @@ static int mtk_mfg_power_off(struct generic_pm_domain *pd)
+@@ -767,10 +983,14 @@ static int mtk_mfg_power_off(struct generic_pm_domain *pd)
  
  	clk_bulk_disable_unprepare(mfg->variant->num_clks, mfg->gpu_clks);
  	clk_disable_unprepare(mfg->clk_eb);
@@ -432,7 +491,36 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  	}
  
  	return 0;
-@@ -885,7 +1081,8 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
+@@ -779,6 +999,7 @@ static int mtk_mfg_power_off(struct generic_pm_domain *pd)
+ static int mtk_mfg_init_mbox(struct mtk_mfg *mfg)
+ {
+ 	struct device *dev = &mfg->pdev->dev;
++	struct of_phandle_args args;
+ 	struct mtk_mfg_mbox *gf;
+ 	struct mtk_mfg_mbox *slp;
+ 
+@@ -795,6 +1016,8 @@ static int mtk_mfg_init_mbox(struct mtk_mfg *mfg)
+ 	gf->cl.dev = dev;
+ 	gf->cl.rx_callback = mtk_mfg_mbox_rx_callback;
+ 	gf->cl.tx_tout = GPUEB_TIMEOUT_US / USEC_PER_MSEC;
++	/* No more polling of the EB after the send: it may be put to sleep next. */
++	gf->cl.tx_block = true;
+ 	gf->ch = mbox_request_channel_byname(&gf->cl, "gpufreq");
+ 	if (IS_ERR(gf->ch))
+ 		return PTR_ERR(gf->ch);
+@@ -818,6 +1041,11 @@ static int mtk_mfg_init_mbox(struct mtk_mfg *mfg)
+ 
+ 	mfg->slp_mbox = slp;
+ 
++	if (!of_parse_phandle_with_args(dev->of_node, "mboxes", "#mbox-cells", 0, &args)) {
++		mfg->mbox_irq = of_irq_get(args.np, 0);
++		of_node_put(args.np);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -885,7 +1113,8 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
  	config.dev = dev;
  	config.read_only = true;
  	config.priv = mfg;
@@ -442,7 +530,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  	config.word_size = 4;
  
  	nvdev = devm_nvmem_register(dev, &config);
-@@ -951,17 +1148,19 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+@@ -951,17 +1180,19 @@ static int mtk_mfg_probe(struct platform_device *pdev)
  	if (ret)
  		return dev_err_probe(dev, ret, "Couldn't get GPU clocks\n");
  
@@ -471,7 +559,7 @@ index 093f8fac2a2cd708af31db174b5769023b74cb32..f45aaeca1a4d21ef583be7a3fc0f67ce
  
  	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
  	if (ret)
-@@ -1046,6 +1245,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
+@@ -1046,6 +1277,7 @@ static int mtk_mfg_probe(struct platform_device *pdev)
  
  static const struct of_device_id mtk_mfg_of_match[] = {
  	{ .compatible = "mediatek,mt8196-gpufreq", .data = &mtk_mfg_mt8196_variant },

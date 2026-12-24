@@ -1,0 +1,43 @@
+diff --git a/drivers/spi/spi-mt65xx.c b/drivers/spi/spi-mt65xx.c
+index 8b4deef91..33af85600 100644
+--- a/drivers/spi/spi-mt65xx.c
++++ b/drivers/spi/spi-mt65xx.c
+@@ -370,7 +370,13 @@ static int mtk_spi_hw_init(struct spi_controller *host,
+ 	struct mtk_chip_config *chip_config = spi->controller_data;
+ 	struct mtk_spi *mdata = spi_controller_get_devdata(host);
+ 
+-	cpu_latency_qos_update_request(&mdata->qos_request, 500);
++	/*
++	 * Each change of the limit wakes every CPU. The newer design runs whole
++	 * messages by DMA and doesn't need it; a touchscreen that sends 130
++	 * frames per second would otherwise keep all CPUs out of deep idle.
++	 */
++	if (!mdata->dev_comp->ipm_design)
++		cpu_latency_qos_update_request(&mdata->qos_request, 500);
+ 	cpha = spi->mode & SPI_CPHA ? 1 : 0;
+ 	cpol = spi->mode & SPI_CPOL ? 1 : 0;
+ 
+@@ -479,7 +485,8 @@ static int mtk_spi_unprepare_message(struct spi_controller *host,
+ {
+ 	struct mtk_spi *mdata = spi_controller_get_devdata(host);
+ 
+-	cpu_latency_qos_update_request(&mdata->qos_request, PM_QOS_DEFAULT_VALUE);
++	if (!mdata->dev_comp->ipm_design)
++		cpu_latency_qos_update_request(&mdata->qos_request, PM_QOS_DEFAULT_VALUE);
+ 	return 0;
+ }
+ 
+diff --git a/kernel/irq/manage.c b/kernel/irq/manage.c
+index ec3ecb0e4..9aecbc1e2 100644
+--- a/kernel/irq/manage.c
++++ b/kernel/irq/manage.c
+@@ -1043,6 +1043,9 @@ static void irq_thread_check_affinity(struct irq_desc *desc, struct irqaction *a
+ 		const struct cpumask *m;
+ 
+ 		m = irq_data_get_effective_affinity_mask(&desc->irq_data);
++		/* Chips that can't be steered never set the effective mask. */
++		if (cpumask_empty(m))
++			m = irq_data_get_affinity_mask(&desc->irq_data);
+ 		cpumask_copy(mask, m);
+ 	}
+ 

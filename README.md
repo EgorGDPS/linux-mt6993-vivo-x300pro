@@ -23,6 +23,8 @@ Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of th
 
 - **`files/arch/arm64/boot/dts/mediatek/mt6993-vivo-pd2502.dts`**: PD2502 16 GiB RAM map, GPUEB shared reserved-memory (`0xf3680000`), ramoops (`0xaec00000`), simple-framebuffer (`0xfd470000`, `1260x2800`), Goodix GT9916 SPI6 touchscreen, and enabled SoC peripherals (`&gpueb_mbox`, `&gpufreq`, `&gpu`, `&simplefb_flush`, `&ufs0`, `&usb0`)
 - **`files/drivers/input/touchscreen/goodix_berlin_core.c`**: Goodix Berlin THP mutual-capacitance frame touch support for the PD2502 GT9916 panel
+- **`files/drivers/power/supply/`**: MT6379 charger with battery guard, thermistor and percentage without the hardware gauge
+- **`pmos/battery/`**: [9 V USB PD charging and the battery count](pmos/battery/README.md); **`files/sspm/`**: client for the power management processor
 - **`files/drivers/mfd/mtk-spmi-pmic.c`**: PD2502 MT6661_3 touch LDO rail (`vtouch` 1.8V + `avddvtouch` 3.0V) bringup override
 - **`scripts/`**: `build.sh` (everything), `apply_tree.sh` (patches only), `pack_boot.py`, `get-phone-files.sh`. `build_pmos_initramfs.sh`, `pack_boot_images.sh` and `pack_dt_table.py` belong to the first bring-up and are not used by `build.sh`
 - **`configs/`, `boot/`**: kernel configuration and init files of the boot image
@@ -89,7 +91,7 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | Fingerprint ([files/fingerprint](files/fingerprint)) | not tested | lock screen and `sudo` work |
 | Bluetooth ([files/bluetooth](files/bluetooth)) | music playback works | pairing and music playback work; headset microphone does not |
 
-Not set up at either level: CPU frequency scaling and the hardware clock.
+CPU frequency scaling, thermal limits, the hardware clock and suspend were tested at EL2 only.
 
 **Changing the bootloader can leave the phone unable to start.** Keep a copy of
 the current `lk` partition of the slot you change, and keep a working second slot.

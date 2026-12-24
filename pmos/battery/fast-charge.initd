@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+description="9 V USB PD charging"
+supervisor=supervise-daemon
+command=/usr/local/sbin/fast-charge
+output_log=/var/log/fast-charge.log
+error_log=/var/log/fast-charge.log
+respawn_delay=5
+respawn_max=5
+respawn_period=120
+depend() { need localmount; after bootmisc kmod-sets; }
+start_pre() { [ -e /sys/class/power_supply/mt6379-usb/online ] && [ -r /usr/lib/pd2502-pd/mt6379_pd.ko ]; }

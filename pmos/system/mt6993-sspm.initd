@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+
+description="Connect Linux to SSPM, the power management processor"
+
+depend() {
+    need localmount
+    after mt6993-heal
+    before mt6653-wifi mt6993-fingerprint greetd
+}
+
+start() {
+    ebegin "Connecting to SSPM"
+    grep -q "^mt6993_sspm " /proc/modules || insmod /usr/local/lib/mt6993/mt6993_sspm.ko stage=2
+    eend $?
+}

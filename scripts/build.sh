@@ -65,7 +65,7 @@ MODS="sound/soundcore.ko sound/core/snd.ko sound/core/snd-timer.ko sound/core/sn
 	drivers/input/ff-memless.ko drivers/hid/uhid.ko drivers/net/wwan/wwan.ko drivers/gnss/gnss.ko
 	net/rfkill/rfkill.ko net/wireless/cfg80211.ko crypto/ecc.ko crypto/ecdh_generic.ko crypto/kpp.ko
 	net/bluetooth/bluetooth.ko net/bluetooth/bnep/bnep.ko net/bluetooth/hidp/hidp.ko
-	net/bluetooth/rfcomm/rfcomm.ko"
+	net/bluetooth/rfcomm/rfcomm.ko drivers/usb/typec/typec.ko drivers/usb/typec/tcpm/tcpm.ko"
 kmake -s Image mediatek/mt6993-vivo-pd2502.dtb
 kmake -s $MODS		# only what the phone loads, not the whole configuration
 KREL=$(cat "$LINUX/include/config/kernel.release")
@@ -83,14 +83,15 @@ cp "$WORK/ramdisk.gz" "$U/blob/ramdisk"
 make -C "$U" -s ARCH=aarch64 pd2502_defconfig
 make -C "$U" -s ARCH=aarch64 "$J"
 OUT=$WORK/out; A=$OUT/addons
-rm -rf "$OUT"; mkdir -p "$A"/modules/{mt6993,modem,mt6653/bt} "$A"/{modem,app,services}
+rm -rf "$OUT"; mkdir -p "$A"/modules/{mt6993,modem,mt6653/bt,pd2502-pd} "$A"/{modem,app,services}
 gzip -9nc "$U/uniLoader" > "$WORK/uniLoader.gz"
 "$REPO/scripts/pack_boot.py" "$WORK/uniLoader.gz" "$OUT/boot.img"
 
 echo "== other modules"
 rm -rf "$WORK/ext"; mkdir -p "$WORK/ext"
-cp -r "$REPO/files/sound/mt6993_audio" "$REPO/files/periph" "$REPO/files/sensors" \
+cp -r "$REPO/files/sound/mt6993_audio" "$REPO/files/periph" "$REPO/files/sensors" "$REPO/files/sspm" \
 	"$REPO/files/bluetooth" "$REPO/linux-mt6993/modem" "$REPO"/files/fingerprint/{ffa,gud,goodix} "$WORK/ext/"
+mkdir "$WORK/ext/pd2502-pd"; cp "$REPO"/pmos/pd2502-pd/{Makefile,mt6379_pd.c,sc8550v_monitor.c,policy.h,pd2502-tcpm.h} "$WORK/ext/pd2502-pd/"
 cp "$LINUX"/drivers/firmware/arm_ffa/{bus,driver,smccc}.c "$LINUX/drivers/firmware/arm_ffa/common.h" "$WORK/ext/ffa/"
 for d in "$WORK"/ext/*/; do
 	X=; [ "$(basename "$d")" != gud ] || X=$WORK/ext/ffa/Module.symvers	# built just before
@@ -106,11 +107,13 @@ for m in $MODS; do
 	sound/*|drivers/input/*) t=mt6993 ;;
 	drivers/net/wwan/*|drivers/gnss/*) t=modem ;;
 	net/rfkill/*|net/wireless/*) t=mt6653 ;;
+	drivers/usb/typec/*) t=pd2502-pd ;;
 	*) t=mt6653/bt ;;
 	esac
 	strip_to "$LINUX/$m" "$A/modules/$t"
 done
-for m in "$WORK"/ext/{mt6993_audio,periph,sensors,ffa,gud,goodix}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
+for m in "$WORK"/ext/{mt6993_audio,periph,sensors,sspm,ffa,gud,goodix}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
+strip_to "$WORK/ext/pd2502-pd/mt6379_pd.ko" "$A/modules/pd2502-pd"
 for m in "$WORK"/ext/modem/*.ko; do strip_to "$m" "$A/modules/modem"; done
 strip_to "$WORK/ext/bluetooth/btmt6653.ko" "$A/modules/mt6653/bt"
 [ $WIFI = 0 ] || strip_to "$WORK/wifi/src/wlan/core/gen4m/wlan_drv_gen4m_6993_6653.ko" "$A/modules/mt6653"
@@ -122,7 +125,9 @@ cp "$REPO"/pmos/modem/{modem-status,mt6993-callaudio,mt6993-modem-start,mt6993-m
 	"$REPO"/pmos/system/{sun-mode-toggle,sun-mode.desktop} "$A/app/"
 cp "$REPO"/pmos/system/{mt6993-audio,mt6993-periph,mt6653-wifi}.initd "$REPO/pmos/system/hbm-perms.start" \
 	"$REPO/pmos/kmod-sets.initd" "$REPO/files/sensors/mt6993-sensors.initd" \
-	"$REPO/files/bluetooth/mt6653-bluetooth.initd" "$A/services/"
+	"$REPO/files/bluetooth/mt6653-bluetooth.initd" "$REPO"/pmos/system/{mt6993-heal,mt6993-sspm,cpu-cap}.initd \
+	"$REPO"/pmos/battery/{gauge-save,fast-charge}.initd "$REPO/pmos/system/mt6993-heal" \
+	"$REPO"/pmos/battery/{gauge-save,fast-charge} "$A/services/"
 cp "$REPO"/scripts/get-phone-files.sh "$REPO/files/bluetooth/super-offset.py" \
 	"$REPO/files/fingerprint/android-files.txt" "$REPO"/pmos/addons/{install.sh,README.md,BSD-2-Clause.txt} "$A/"
 cp "$LINUX/LICENSES/preferred/GPL-2.0" "$A/GPL-2.0.txt"

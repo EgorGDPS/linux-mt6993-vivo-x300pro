@@ -10,8 +10,12 @@ depend() {
 
 start() {
 	ebegin "Loading SCP sensor driver"
+	# This phone's proximity baseline, saved by Android. debugfs only reads.
+	bias=$(debugfs -R "cat /sensor/ps_bias.json" /dev/disk/by-partlabel/nvcfg 2>/dev/null |
+		tr -cd 0-9)
+	[ "${#bias}" -le 6 ] || bias=
 	grep -q "^mt6993_scp_sensors " /proc/modules ||
-		insmod /usr/local/lib/mt6993/mt6993_scp_sensors.ko
+		insmod /usr/local/lib/mt6993/mt6993_scp_sensors.ko ps_bias="${bias:-0}"
 	eend $? || return 1
 	# Kernels without the backlight scale fix: Phosh would make the screen nearly black.
 	scale=$(readlink -f /sys/class/backlight/mt6993-disp)/scale

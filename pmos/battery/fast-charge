@@ -1,0 +1,250 @@
+#!/usr/bin/python3 -I
+"""fast-charge: 9 V USB PD charging on PD2502.
+
+Loads the PD driver when a charger that offers at least 1.5 A is plugged in and
+unloads it after unplugging. While a 9 V contract is active it opens the input
+switch of charge pump 0 (it cuts above 6.5 V otherwise) and raises the charge
+current. The kernel's own battery guard works independently of this."""
+import ctypes, fcntl, glob, os, signal, subprocess, sys, time
+
+MODS = '/usr/lib/pd2502-pd/'
+U = '/sys/class/power_supply/mt6379-usb/'
+B = '/sys/class/power_supply/mt6379-battery/'
+FAST_UA = 2800000
+TEMP_LOAD = (150, 400)      # start fast charging inside this, tenths of a degree
+TEMP_RUN = (130, 420)       # and give it up outside this
+
+
+class Msg(ctypes.Structure):
+    _fields_ = [('addr', ctypes.c_uint16), ('flags', ctypes.c_uint16), ('len', ctypes.c_uint16), ('buf', ctypes.c_void_p)]
+
+
+class Xfer(ctypes.Structure):
+    _fields_ = [('msgs', ctypes.POINTER(Msg)), ('n', ctypes.c_uint32)]
+
+
+class Phone:
+    """Everything that touches hardware; the simulator replaces it."""
+    now = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+
+    def log(self, *a):
+        print(time.strftime('%F %T'), *a, flush=True)
+
+    def _i(self, path):
+        with open(path) as f:
+            return int(f.read())
+
+    def state(self):
+        with open(B + 'health') as f:
+            health = f.read().strip()
+        return dict(online=self._i(U + 'online'), mv=self._i(U + 'voltage_now') // 1000,
+                    lim=self._i(U + 'input_current_limit') // 1000, temp=self._i(B + 'temp'), health=health)
+
+    def online(self):
+        return self._i(U + 'online')
+
+    def loaded(self):
+        return os.path.isdir('/sys/module/mt6379_pd')
+
+    def load(self):
+        for m in ('typec', 'tcpm', 'mt6379_pd'):
+            if not os.path.isdir('/sys/module/' + m):
+                subprocess.run(['insmod', MODS + m + '.ko'], check=True)
+
+    def unload(self):
+        subprocess.run(['rmmod', 'mt6379_pd'], check=True)
+
+    def charge_ua(self, ua=None):
+        p = U + 'constant_charge_current'
+        if ua is not None:
+            with open(p, 'w') as f:
+                f.write(str(ua))
+        return self._i(p)
+
+    def normal_ua(self):
+        """The kernel's own charge current, remembered since boot."""
+        try:
+            return self._i('/run/fast-charge.normal')
+        except (OSError, ValueError):
+            ua = self.charge_ua()
+            with open('/run/fast-charge.normal', 'w') as f:
+                f.write(str(ua))
+            return ua
+
+    def _bus(self):
+        for a in glob.glob('/sys/bus/i2c/devices/i2c-*'):
+            with open(a + '/name') as f:
+                if f.read().strip() == 'i2c-charge-pump0':
+                    return os.open('/dev/' + os.path.basename(a), os.O_RDWR | os.O_CLOEXEC)
+        raise OSError('charge pump bus missing')
+
+    def _xfer(self, fd, *msgs):
+        m = (Msg * len(msgs))(*[Msg(0x66, fl, len(b), ctypes.addressof(b)) for fl, b in msgs])
+        fcntl.ioctl(fd, 0x0707, Xfer(m, len(msgs)))
+
+    def _rd(self, fd, reg):
+        r = (ctypes.c_uint8 * 1)()
+        self._xfer(fd, (0, (ctypes.c_uint8 * 1)(reg)), (1, r))
+        return r[0]
+
+    def switch(self, wide):
+        """Input cutoff of pump 0: 12 V when wide, else 6.5 V."""
+        want, err = (1 if wide else 7), None
+        for _ in range(5):
+            fd = None
+            try:
+                fd = self._bus()
+                if self._rd(fd, 0x13) & 15 != 2:
+                    raise OSError('not a SC8550')
+                v = self._rd(fd, 2)
+                if v & 7 != want:
+                    self._xfer(fd, (0, (ctypes.c_uint8 * 2)(2, v & ~7 | want)))
+                if self._rd(fd, 2) & 7 == want:
+                    return
+                err = OSError('cutoff did not change')
+            except OSError as e:
+                err = e
+            finally:
+                if fd is not None:
+                    os.close(fd)
+            self.sleep(.05)
+        raise err
+
+
+class FastCharge:
+    def __init__(self, phone):
+        self.p, self.base = phone, None
+        self.wide = self.fast = False
+        self.fault = None       # reason, kept until the charger is unplugged
+        self.strong = self.errors = 0
+        self.gone = None
+
+    def close(self):
+        """Back to the 5 V setup. Every step is tried even if one fails."""
+        ok = True
+        if self.fast:
+            try:
+                self.p.charge_ua(self.base); self.fast = False
+            except OSError as e:
+                self.p.log('charge current:', e); ok = False
+        if self.wide:
+            try:
+                self.p.switch(False); self.wide = False
+            except OSError as e:
+                self.p.log('input switch:', e); ok = False
+        return ok
+
+    def give_up(self, why):
+        if self.fault is None:
+            self.p.log('no fast charging until replugged:', why)
+            self.fault = why
+        self.close()
+
+    def step(self):
+        """One look at the charger. Returns the seconds until the next."""
+        p = self.p
+        if not p.loaded():
+            if not p.online():
+                self.fault, self.strong = None, 0
+                return 3
+            st = p.state()
+            if self.fault:
+                return 3
+            if st['lim'] < 1500 or st['health'] != 'Good' or not TEMP_LOAD[0] <= st['temp'] <= TEMP_LOAD[1]:
+                self.strong = 0
+                return 3
+            self.strong += 1
+            if self.strong < 2:
+                return 1
+            self.strong, self.gone = 0, None
+            try:
+                p.load()
+            except (OSError, subprocess.CalledProcessError) as e:
+                self.give_up('driver: %s' % e)
+                return 3
+            p.log('charger connected, asking for 9 V')
+            return 1
+        st = p.state()
+        if not st['online'] and st['mv'] < 4000:
+            # The charger also drops its output for a moment while negotiating.
+            if self.gone is None:
+                self.gone = p.now()
+            self.close()
+            if p.now() - self.gone > 8 and not self.wide:
+                p.unload()
+                p.log('unplugged')
+                self.fault = self.gone = None
+                return 3
+            return 1
+        self.gone = None
+        if st['health'] != 'Good':
+            self.give_up('battery health ' + st['health'])
+        elif st['mv'] > 9600:
+            self.give_up('input at %d mV' % st['mv'])
+        elif not TEMP_RUN[0] <= st['temp'] <= TEMP_RUN[1]:
+            self.give_up('battery at %.1f C' % (st['temp'] / 10))
+        if self.fault:
+            self.close()
+            return 1
+        if st['mv'] > 8550 and st['lim'] > 1000:
+            if not self.wide:
+                self.wide = True        # set first, so a half-done change is undone
+                p.switch(True)
+                p.log('9 V agreed, input switch open')
+            elif not self.fast:
+                self.fast = True
+                p.charge_ua(max(self.base, FAST_UA))
+        elif st['mv'] < 8000 and (self.wide or self.fast):
+            p.log('9 V ended')
+            self.close()
+        return 1
+
+    def start(self):
+        """Clean up after a crash: whatever is set now, begin at the 5 V setup."""
+        self.base = self.p.normal_ua()
+        self.wide = self.fast = True
+        self.close()
+
+    def guarded_step(self):
+        try:
+            d = self.step()
+            self.errors = 0
+            return d
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            self.errors += 1
+            self.p.log('error:', e)
+            if self.errors >= 3:
+                self.give_up('repeated errors')
+            return 1
+
+    def stop(self):
+        for _ in range(5):
+            if self.close():
+                break
+            self.p.sleep(.2)
+        if self.p.loaded():
+            try:
+                self.p.unload()
+            except subprocess.CalledProcessError as e:
+                self.p.log('unload:', e)
+
+
+def main():
+    def bye(*_):
+        raise SystemExit
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, bye)
+    fc = FastCharge(Phone())
+    fc.start()
+    try:
+        while True:
+            fc.p.sleep(fc.guarded_step())
+    finally:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        fc.stop()
+
+
+if __name__ == '__main__':
+    main()

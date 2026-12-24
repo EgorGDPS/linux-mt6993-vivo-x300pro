@@ -1,0 +1,30 @@
+diff --git a/drivers/rtc/Kconfig b/drivers/rtc/Kconfig
+index 73ec9230e..88a245361 100644
+--- a/drivers/rtc/Kconfig
++++ b/drivers/rtc/Kconfig
+@@ -1972,6 +1972,13 @@ config RTC_DRV_MT2712
+ 	  This drive can also be built as a module. If so, the module
+ 	  will be called rtc-mt2712.
+ 
++config RTC_DRV_MT6687
++	tristate "MediaTek MT6687 real-time clock"
++	depends on MFD_MTK_SPMI_PMIC
++	help
++	  The real-time clock in the MT6687 clock chip, used with the MT6993.
++	  It keeps the time while the phone is off and can wake it from sleep.
++
+ config RTC_DRV_MT6397
+ 	tristate "MediaTek PMIC based RTC"
+ 	depends on MFD_MT6397 || COMPILE_TEST
+diff --git a/drivers/rtc/Makefile b/drivers/rtc/Makefile
+index 46f1a0fc2..ec04759f6 100644
+--- a/drivers/rtc/Makefile
++++ b/drivers/rtc/Makefile
+@@ -114,6 +114,7 @@ obj-$(CONFIG_RTC_DRV_MSC313)	+= rtc-msc313.o
+ obj-$(CONFIG_RTC_DRV_SSD202D)	+= rtc-ssd202d.o
+ obj-$(CONFIG_RTC_DRV_MSM6242)	+= rtc-msm6242.o
+ obj-$(CONFIG_RTC_DRV_MT2712)	+= rtc-mt2712.o
++obj-$(CONFIG_RTC_DRV_MT6687)	+= rtc-mt6687.o
+ obj-$(CONFIG_RTC_DRV_MT6397)	+= rtc-mt6397.o
+ obj-$(CONFIG_RTC_DRV_MT7622)	+= rtc-mt7622.o
+ obj-$(CONFIG_RTC_DRV_MV)	+= rtc-mv.o

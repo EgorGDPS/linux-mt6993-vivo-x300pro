@@ -8,13 +8,16 @@
  */
 
 #include "pd2502-tcpm.h"
+#include "mt6379-gauge.h"
+#include "mt6379-ntc.h"
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
-#include <linux/i2c.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -97,51 +100,24 @@
 #define MT6379_VBAT_LIMIT_MV		4520
 #define MT6379_TJC_LIMIT_C		65
 
-/* PD2502 SH366101 external thermistor, in tenths of a kelvin. */
-#define SH366101_ADDR			0x55
-#define SH366101_TEMP_EX		0x02
+/* Battery-side ADC block. Results are little-endian, bit 15 is "ready". */
+#define MT6379_REG_AUXADC_BATON		0x0908
+#define MT6379_REG_AUXADC_VREF		0x090a
+#define MT6379_REG_AUXADC_RQST		0x0938
+#define MT6379_AUXADC_RQST_BATON	BIT(3)
+#define MT6379_AUXADC_RQST_VREF		BIT(4)
+#define MT6379_AUXADC_READY		BIT(15)
+
+/* PD2502 battery thermistor limits, in tenths of a degree. */
 #define PD2502_TJC_LIMIT_C		80
 #define PD2502_CELL_COLD_DECIC		50
 #define PD2502_CELL_HOT_DECIC		450
-
-struct mt6379_ocv_point {
-	int ocv_mv;
-	int soc;
-};
-
-/*
- * BB20 (1ICP6/67/80, 3.77 V nominal, 4.52 V limited charge, 6510 mAh Si-C)
- * OCV-to-SOC table (25C).
- */
-static const struct mt6379_ocv_point mt6379_ocv_table[] = {
-	{ 4480, 100 },
-	{ 4415,  95 },
-	{ 4350,  90 },
-	{ 4290,  85 },
-	{ 4230,  80 },
-	{ 4170,  75 },
-	{ 4110,  70 },
-	{ 4050,  65 },
-	{ 3990,  60 },
-	{ 3930,  55 },
-	{ 3870,  50 },
-	{ 3825,  45 },
-	{ 3790,  40 },
-	{ 3760,  35 },
-	{ 3730,  30 },
-	{ 3700,  25 },
-	{ 3670,  20 },
-	{ 3620,  15 },
-	{ 3560,  10 },
-	{ 3440,   5 },
-	{ 3250,   0 },
-};
 
 struct mt6379_charger {
 	struct device *dev;
 	struct regmap *regmap;
 	struct mutex adc_lock;
-	struct i2c_client *cell_therm;
+	bool cell_therm;	/* Battery thermistor on the BATON pin. */
 	struct power_supply *usb_psy;
 	struct power_supply *bat_psy;
 	struct delayed_work poll_work;
@@ -156,9 +132,11 @@ struct mt6379_charger {
 	unsigned long stable_at;
 	int boot_cv_mv;
 	int health;		/* First fault is latched for this driver lifetime. */
-	int smoothed_soc;	/* Filtered SOC (0..100), -1 if uninitialized */
-	int ocv_avg_mv;		/* IIR-filtered OCV to reject transient voltage sag */
-	unsigned long last_soc_jiffies;
+	struct mt6379_gauge gauge;
+	struct mutex gauge_lock;
+	ktime_t gauge_time;
+	int pump_ma;		/* Input current of the external charge pumps */
+	unsigned long pump_expires;
 	int last_online;
 	int last_status;
 	int last_soc;
@@ -359,96 +337,126 @@ static int mt6379_set_cv_uv(struct mt6379_charger *chg, int uv)
 				  MT6379_CV_MASK, sel);
 }
 
-static int mt6379_ocv_to_soc(int ocv_mv)
+static int mt6379_cell_temp(struct mt6379_charger *chg, int *decic);
+
+/*
+ * The ADC measures only what the buck puts into the battery. Current through
+ * the 2:1 pumps has to be reported, and counts at 1.95 times their input.
+ */
+static int mt6379_update_gauge(struct mt6379_charger *chg)
 {
-	int i, n = ARRAY_SIZE(mt6379_ocv_table);
+	int vbat_mv = 0, ibat_ma = 0, temp = 250, status, ret, dt_ms;
+	ktime_t now;
 
-	if (ocv_mv >= mt6379_ocv_table[0].ocv_mv)
-		return 100;
-	if (ocv_mv <= mt6379_ocv_table[n - 1].ocv_mv)
-		return 0;
-
-	for (i = 0; i < n - 1; i++) {
-		int v_hi = mt6379_ocv_table[i].ocv_mv;
-		int v_lo = mt6379_ocv_table[i + 1].ocv_mv;
-
-		if (ocv_mv <= v_hi && ocv_mv >= v_lo) {
-			int s_hi = mt6379_ocv_table[i].soc;
-			int s_lo = mt6379_ocv_table[i + 1].soc;
-
-			return s_lo + ((ocv_mv - v_lo) * (s_hi - s_lo)) / (v_hi - v_lo);
-		}
+	ret = mt6379_get_status(chg, &status);
+	if (!ret)
+		ret = mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat_mv);
+	if (ret)
+		return ret;
+	if (vbat_mv < 2500 || vbat_mv > 4800)
+		return -ERANGE;
+	if (status == POWER_SUPPLY_STATUS_CHARGING) {
+		ret = mt6379_adc_read(chg, MT6379_ADC_IBAT, &ibat_ma);
+		if (ret)
+			return ret;
 	}
+	if (chg->cell_therm && mt6379_cell_temp(chg, &temp))
+		temp = 250;
 
+	mutex_lock(&chg->gauge_lock);
+	if (chg->pump_ma && time_after(jiffies, chg->pump_expires))
+		chg->pump_ma = 0;
+	now = ktime_get_boottime();
+	dt_ms = clamp(ktime_ms_delta(now, chg->gauge_time), 0, INT_MAX);
+	chg->gauge_time = now;
+	gauge_update(&chg->gauge, dt_ms, vbat_mv,
+		     ibat_ma + chg->pump_ma * 195 / 100, temp,
+		     status == POWER_SUPPLY_STATUS_FULL);
+	mutex_unlock(&chg->gauge_lock);
 	return 0;
 }
 
 static int mt6379_estimate_soc(struct mt6379_charger *chg, int *soc_out)
 {
-	int vbat_mv = 0, ibat_ma = 0, status = POWER_SUPPLY_STATUS_UNKNOWN;
-	int ocv_mv, raw_soc, ret;
+	int soc, ret;
 
-	ret = mt6379_get_status(chg, &status);
-	if (ret)
-		return ret;
-
-	if (status == POWER_SUPPLY_STATUS_FULL) {
-		chg->smoothed_soc = 100;
-		*soc_out = 100;
-		return 0;
+	mutex_lock(&chg->gauge_lock);
+	soc = chg->gauge.percent;
+	mutex_unlock(&chg->gauge_lock);
+	if (soc < 0) {
+		ret = mt6379_update_gauge(chg);
+		if (ret)
+			return ret;
+		mutex_lock(&chg->gauge_lock);
+		soc = chg->gauge.percent;
+		mutex_unlock(&chg->gauge_lock);
 	}
-
-	ret = mt6379_adc_read(chg, MT6379_ADC_VBAT, &vbat_mv);
-	if (ret)
-		return ret;
-
-	if (mt6379_adc_read(chg, MT6379_ADC_IBAT, &ibat_ma))
-		ibat_ma = 0;
-
-	/*
-	 * Approximate open-circuit voltage by compensating for ~75 mOhm
-	 * pack + path resistance during charging, or ~40 mV sag when discharging.
-	 */
-	if (status == POWER_SUPPLY_STATUS_CHARGING && ibat_ma > 0)
-		ocv_mv = vbat_mv - (ibat_ma * 75) / 1000;
-	else if (status == POWER_SUPPLY_STATUS_DISCHARGING)
-		ocv_mv = vbat_mv + 40;
-	else
-		ocv_mv = vbat_mv;
-
-	if (chg->ocv_avg_mv <= 0)
-		chg->ocv_avg_mv = ocv_mv;
-	else
-		chg->ocv_avg_mv = (chg->ocv_avg_mv * 7 + ocv_mv + 4) / 8;
-
-	raw_soc = mt6379_ocv_to_soc(chg->ocv_avg_mv);
-
-	if (chg->smoothed_soc < 0) {
-		chg->smoothed_soc = raw_soc;
-		chg->last_soc_jiffies = jiffies;
-	} else if (time_after_eq(jiffies, chg->last_soc_jiffies + 10 * HZ)) {
-		int diff = raw_soc - chg->smoothed_soc;
-
-		if (status == POWER_SUPPLY_STATUS_CHARGING) {
-			if (diff >= 2)
-				chg->smoothed_soc++;
-			else if (diff <= -4)
-				chg->smoothed_soc--;
-		} else if (status == POWER_SUPPLY_STATUS_DISCHARGING) {
-			if (diff <= -2)
-				chg->smoothed_soc--;
-		} else {
-			if (diff >= 2)
-				chg->smoothed_soc++;
-			else if (diff <= -2)
-				chg->smoothed_soc--;
-		}
-		chg->last_soc_jiffies = jiffies;
-	}
-
-	*soc_out = clamp(chg->smoothed_soc, 0, 100);
+	*soc_out = soc;
 	return 0;
 }
+
+/* Written once a second by whatever drives the charge pumps, see above. */
+static ssize_t pump_input_ma_store(struct device *dev, struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct mt6379_charger *chg = dev_get_drvdata(dev);
+	unsigned int ma;
+	int ret = kstrtouint(buf, 0, &ma);
+
+	if (ret)
+		return ret;
+	if (ma > 8000)
+		return -EINVAL;
+	mutex_lock(&chg->gauge_lock);
+	chg->pump_ma = ma;
+	chg->pump_expires = jiffies + 3 * HZ;
+	mutex_unlock(&chg->gauge_lock);
+	return count;
+}
+static DEVICE_ATTR_WO(pump_input_ma);
+
+static ssize_t gauge_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mt6379_charger *chg = dev_get_drvdata(dev);
+	struct mt6379_gauge g;
+	int pump;
+
+	mutex_lock(&chg->gauge_lock);
+	g = chg->gauge;
+	pump = chg->pump_ma;
+	mutex_unlock(&chg->gauge_lock);
+	return sysfs_emit(buf, "charge_mah=%lld ibat_ma=%d ocv_mv=%d pump_ma=%d percent=%d\n",
+			  div_s64(g.q, 3600000), g.ibat_ma, g.ocv_mv, pump, g.percent);
+}
+static DEVICE_ATTR_RO(gauge);
+
+/* The charge user space saved before a restart. Refused if the voltage disagrees. */
+static ssize_t restore_mah_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct mt6379_charger *chg = dev_get_drvdata(dev);
+	unsigned int mah;
+	int ret = kstrtouint(buf, 0, &mah);
+
+	if (ret)
+		return ret;
+	mutex_lock(&chg->gauge_lock);
+	ret = gauge_restore(&chg->gauge, mah);
+	mutex_unlock(&chg->gauge_lock);
+	if (ret)
+		return -ERANGE;
+	power_supply_changed(chg->bat_psy);
+	return count;
+}
+static DEVICE_ATTR_WO(restore_mah);
+
+static struct attribute *mt6379_charger_attrs[] = {
+	&dev_attr_pump_input_ma.attr,
+	&dev_attr_gauge.attr,
+	&dev_attr_restore_mah.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(mt6379_charger);
 
 /* ==================== USB Power Supply ==================== */
 
@@ -615,71 +623,57 @@ static enum power_supply_property mt6379_bat_props[] = {
 	POWER_SUPPLY_PROP_TEMP,
 };
 
-static int mt6379_init_cell_therm(struct mt6379_charger *chg)
+static int mt6379_auxadc_read(struct mt6379_charger *chg, unsigned int request,
+			      unsigned int reg, int *raw)
 {
-#if IS_REACHABLE(CONFIG_I2C)
-	struct device_node *bus;
-	struct i2c_adapter *adapter;
-	struct i2c_client *client;
-#endif
+	__le16 out = 0;
+	int ret, tries;
 
-	if (!device_property_present(chg->dev, "vivo,sh366101-temp-bus"))
-		return 0;
-
-#if IS_REACHABLE(CONFIG_I2C)
-	bus = of_parse_phandle(chg->dev->of_node, "vivo,sh366101-temp-bus", 0);
-	if (!bus)
-		return -EINVAL;
-
-	adapter = of_get_i2c_adapter_by_node(bus);
-	of_node_put(bus);
-	if (!adapter)
-		return -EPROBE_DEFER;
-
-	client = devm_i2c_new_dummy_device(chg->dev, adapter, SH366101_ADDR);
-	i2c_put_adapter(adapter);
-	if (IS_ERR(client))
-		return PTR_ERR(client);
-
-	chg->cell_therm = client;
+	mutex_lock(&chg->adc_lock);
+	ret = regmap_write(chg->regmap, MT6379_REG_AUXADC_RQST, request);
+	for (tries = 0; !ret && tries < 12; tries++) {
+		usleep_range(1000, 1200);
+		ret = regmap_raw_read(chg->regmap, reg, &out, sizeof(out));
+		if (!ret && (le16_to_cpu(out) & MT6379_AUXADC_READY))
+			break;
+	}
+	mutex_unlock(&chg->adc_lock);
+	if (ret)
+		return ret;
+	if (!(le16_to_cpu(out) & MT6379_AUXADC_READY))
+		return -ETIMEDOUT;
+	*raw = le16_to_cpu(out) & GENMASK(11, 0);
 	return 0;
-#else
-	return -EOPNOTSUPP;
-#endif
 }
 
+/*
+ * Never substitute an old temperature: a reading that fails twice stops
+ * charging. The reference must be right too, or the thermistor cannot be.
+ */
 static int mt6379_cell_temp(struct mt6379_charger *chg, int *decic)
 {
-#if IS_REACHABLE(CONFIG_I2C)
-	int raw, attempt;
+	int ntc = 0, vref = 0, temp = -1000, ret, tries;
 
-	/* GPIO I2C can NACK or bit-flip a transient word during bus activity.
-	 * Retry twice on transport errors or implausible words (outside -40..100 C);
-	 * never substitute a cached temperature. Stop on persistent fault.
-	 */
-	for (attempt = 0; attempt < 3; attempt++) {
-		raw = i2c_smbus_read_word_data(chg->cell_therm, SH366101_TEMP_EX);
-		if (raw >= 2331 && raw <= 3731)
-			break;
-		if (raw < 0 && raw != -ENXIO && raw != -EREMOTEIO &&
-		    raw != -EAGAIN && raw != -EIO)
-			break;
-		if (attempt < 2)
-			usleep_range(2000, 2500);
+	for (tries = 0; tries < 2; tries++) {
+		ret = mt6379_auxadc_read(chg, MT6379_AUXADC_RQST_VREF,
+					 MT6379_REG_AUXADC_VREF, &vref);
+		if (!ret)
+			ret = mt6379_auxadc_read(chg, MT6379_AUXADC_RQST_BATON,
+						 MT6379_REG_AUXADC_BATON, &ntc);
+		if (ret)
+			continue;
+		ret = -ENODATA;
+		if (abs(ntc_raw_to_mv(vref) - NTC_VREF_MV) > 40)
+			continue;
+		temp = ntc_mv_to_decic(ntc_raw_to_mv(ntc));
+		if (temp > -1000) {
+			*decic = temp;
+			return 0;
+		}
 	}
-	if (raw < 2331 || raw > 3731) {
-		dev_err_ratelimited(chg->dev, "Invalid thermistor response %d\n", raw);
-		return raw < 0 ? raw : -ENODATA;
-	}
-	if (attempt)
-		dev_warn_ratelimited(chg->dev, "Thermistor read recovered after %d retries\n",
-				     attempt);
-
-	*decic = raw - 2731;
-	return 0;
-#else
-	return -EOPNOTSUPP;
-#endif
+	dev_err_ratelimited(chg->dev, "Bad thermistor reading %d, reference %d (%d)\n",
+			    ntc, vref, ret);
+	return ret;
 }
 
 static int mt6379_bat_get_prop(struct power_supply *psy,
@@ -687,7 +681,7 @@ static int mt6379_bat_get_prop(struct power_supply *psy,
 			       union power_supply_propval *val)
 {
 	struct mt6379_charger *chg = power_supply_get_drvdata(psy);
-	int adc_val = 0, soc = 0, status = 0, ret;
+	int adc_val = 0, soc = 0, ret;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
@@ -722,14 +716,12 @@ static int mt6379_bat_get_prop(struct power_supply *psy,
 		return 0;
 
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		ret = mt6379_adc_read(chg, MT6379_ADC_IBAT, &adc_val);
+		ret = mt6379_estimate_soc(chg, &soc);
 		if (ret)
 			return ret;
-		ret = mt6379_get_status(chg, &status);
-		if (!ret && status == POWER_SUPPLY_STATUS_DISCHARGING && adc_val > 0)
-			val->intval = -adc_val * 1000;
-		else
-			val->intval = adc_val * 1000;
+		mutex_lock(&chg->gauge_lock);
+		val->intval = chg->gauge.ibat_ma * 1000;
+		mutex_unlock(&chg->gauge_lock);
 		return 0;
 
 	case POWER_SUPPLY_PROP_CAPACITY:
@@ -771,6 +763,20 @@ static const struct power_supply_desc mt6379_bat_desc = {
 	.properties	= mt6379_bat_props,
 	.num_properties	= ARRAY_SIZE(mt6379_bat_props),
 	.get_property	= mt6379_bat_get_prop,
+};
+
+static int mt6379_cell_zone_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	int decic, ret;
+
+	ret = mt6379_cell_temp(thermal_zone_device_priv(tz), &decic);
+	if (!ret)
+		*temp = decic * 100;
+	return ret;
+}
+
+static const struct thermal_zone_device_ops mt6379_cell_zone_ops = {
+	.get_temp	= mt6379_cell_zone_get_temp,
 };
 
 static char *mt6379_usb_supplied_to[] = {
@@ -1136,6 +1142,7 @@ static void mt6379_charger_poll_work(struct work_struct *work)
 	mt6379_guard_charge(chg, start);
 	mt6379_get_online(chg, &online);
 	mt6379_get_status(chg, &status);
+	mt6379_update_gauge(chg);
 	mt6379_estimate_soc(chg, &soc);
 
 	if (health != chg->health || online != chg->last_online ||
@@ -1174,14 +1181,14 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 
 	mutex_init(&chg->adc_lock);
 	mutex_init(&chg->policy_lock);
-	chg->smoothed_soc = -1;
+	mutex_init(&chg->gauge_lock);
+	chg->gauge.percent = -1;
+	chg->gauge_time = ktime_get_boottime();
 	chg->last_online = -1;
 	chg->last_status = -1;
 	chg->last_soc = -1;
 
-	ret = mt6379_init_cell_therm(chg);
-	if (ret)
-		return dev_err_probe(dev, ret, "Cannot attach cell thermistor\n");
+	chg->cell_therm = device_property_read_bool(dev, "vivo,cell-ntc-on-baton");
 
 	/* Upper bound until mt6379_configure() reads the real value. */
 	chg->boot_cv_mv = MT6379_CV_LIMIT_MV;
@@ -1207,6 +1214,15 @@ static int mt6379_charger_probe(struct platform_device *pdev)
 	if (IS_ERR(chg->bat_psy))
 		return dev_err_probe(dev, PTR_ERR(chg->bat_psy),
 				     "Failed to register battery power supply\n");
+
+	/* Optional zone that slows the CPU when the battery gets warm. */
+	if (chg->cell_therm) {
+		struct thermal_zone_device *tz;
+
+		tz = devm_thermal_of_zone_register(dev, 0, chg, &mt6379_cell_zone_ops);
+		if (IS_ERR(tz) && PTR_ERR(tz) != -ENODEV)
+			dev_warn(dev, "No battery thermal zone: %pe\n", tz);
+	}
 
 	/*
 	 * A boot without a charger can fail the setup writes. That must not
@@ -1301,6 +1317,7 @@ static struct platform_driver mt6379_charger_driver = {
 		.name = "mt6379-charger",
 		.of_match_table = mt6379_charger_of_match,
 		.pm = pm_sleep_ptr(&mt6379_charger_pm),
+		.dev_groups = mt6379_charger_groups,
 	},
 	.probe = mt6379_charger_probe,
 	.remove = mt6379_charger_remove,

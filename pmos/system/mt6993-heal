@@ -1,0 +1,49 @@
+#!/usr/bin/python3 -I
+"""Restart once when the bootloader left out the Wi-Fi chip.
+
+After an unexpected reset with a cable plugged in, the bootloader takes the
+phone for a switched-off one on a charger (boot mode 8). In that mode it does
+not set up the Wi-Fi chip or its memory, so Wi-Fi cannot work until the next
+clean restart. The bootloader's own log, still in memory, says which it was.
+"""
+import mmap, os, re, struct, sys
+
+LOG, LOG_SIZE = 0x47ff70000, 0x80000
+MARK = '/var/lib/mt6993-heal'
+RGU, SCRATCH = 0x1c010000, 0x24
+
+def charging_start():
+    f = os.open('/dev/mem', os.O_RDONLY | os.O_SYNC)
+    m = mmap.mmap(f, LOG_SIZE, mmap.MAP_SHARED, mmap.PROT_READ, offset=LOG)
+    log = b''.join(m[i:i + 4096] for i in range(0, LOG_SIZE, 4096))
+    mode = re.findall(rb'g_boot_mode is (\d+)', log)
+    # Both signs must agree; anything unclear counts as a normal start.
+    return bool(mode) and mode[-1] == b'8' and b'platform_load_connsys] region[0]' not in log
+
+def skip_fastboot():
+    """The kernel asks for fastboot on every restart; take that back once."""
+    f = os.open('/dev/mem', os.O_RDWR | os.O_SYNC)
+    m = mmap.mmap(f, 4096, offset=RGU)
+    v = struct.unpack('<I', m[SCRATCH:SCRATCH + 4])[0]
+    m[SCRATCH:SCRATCH + 4] = struct.pack('<I', v & ~0xf)
+
+if not charging_start():
+    if os.path.exists(MARK):
+        os.unlink(MARK)
+    print('normal start')
+    sys.exit(0)
+if '--check' in sys.argv:
+    print('charging start: Wi-Fi was not set up')
+    sys.exit(1)
+if os.path.exists(MARK):                    # one try only, never a loop
+    print('Wi-Fi memory is still missing after a restart; carrying on without Wi-Fi')
+    sys.exit(0)
+with open(MARK, 'w') as f:
+    f.flush()
+    os.fsync(f.fileno())
+d = os.open('/var/lib', os.O_RDONLY)
+os.fsync(d)
+print('Unexpected reset: restarting once to bring Wi-Fi back')
+skip_fastboot()
+os.sync()
+os.execl('/sbin/reboot', 'reboot')

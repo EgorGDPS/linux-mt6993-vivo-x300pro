@@ -9,6 +9,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/pinctrl/mt6993-pinfunc.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	interrupt-parent = <&gic>;
@@ -19,10 +20,107 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+
+				core1 {
+					cpu = <&cpu1>;
+				};
+
+				core2 {
+					cpu = <&cpu2>;
+				};
+
+				core3 {
+					cpu = <&cpu3>;
+				};
+
+				core4 {
+					cpu = <&cpu4>;
+				};
+
+				core5 {
+					cpu = <&cpu5>;
+				};
+
+				core6 {
+					cpu = <&cpu6>;
+				};
+
+				core7 {
+					cpu = <&cpu7>;
+				};
+			};
+		};
+
+		idle-states {
+			entry-method = "psci";
+
+			cpu_off_l: cpu-off-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <97>;
+				exit-latency-us = <178>;
+				min-residency-us = <9518>;
+			};
+
+			cpu_off_m: cpu-off-m {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <87>;
+				exit-latency-us = <186>;
+				min-residency-us = <7390>;
+			};
+
+			cpu_off_b: cpu-off-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <87>;
+				exit-latency-us = <189>;
+				min-residency-us = <4291>;
+			};
+
+			cluster_off_l: cluster-off-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <250>;
+				exit-latency-us = <329>;
+				min-residency-us = <9518>;
+			};
+
+			cluster_off_m: cluster-off-m {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <250>;
+				exit-latency-us = <361>;
+				min-residency-us = <7390>;
+			};
+
+			cluster_off_b: cluster-off-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <250>;
+				exit-latency-us = <353>;
+				min-residency-us = <4996>;
+			};
+		};
+
 		cpu0: cpu@0 {
 			device_type = "cpu";
 			reg = <0x0>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <793>;
 		};
 
@@ -30,6 +128,9 @@
 			device_type = "cpu";
 			reg = <0x100>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <793>;
 		};
 
@@ -37,6 +138,9 @@
 			device_type = "cpu";
 			reg = <0x200>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <793>;
 		};
 
@@ -44,6 +148,9 @@
 			device_type = "cpu";
 			reg = <0x300>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_l &cluster_off_l>;
+			performance-domains = <&performance 0>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <793>;
 		};
 
@@ -51,6 +158,9 @@
 			device_type = "cpu";
 			reg = <0x400>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_m &cluster_off_m>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <952>;
 		};
 
@@ -58,6 +168,9 @@
 			device_type = "cpu";
 			reg = <0x500>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_m &cluster_off_m>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <952>;
 		};
 
@@ -65,6 +178,9 @@
 			device_type = "cpu";
 			reg = <0x600>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_m &cluster_off_m>;
+			performance-domains = <&performance 1>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <952>;
 		};
 
@@ -72,6 +188,9 @@
 			device_type = "cpu";
 			reg = <0x700>;
 			enable-method = "psci";
+			cpu-idle-states = <&cpu_off_b &cluster_off_b>;
+			performance-domains = <&performance 2>;
+			#cooling-cells = <2>;
 			capacity-dmips-mhz = <1024>;
 		};
 	};
@@ -130,6 +249,246 @@
 		#clock-cells = <0>;
 		clock-frequency = <2600000000>;
 		clock-output-names = "mmpll";
+	};
+
+	/*
+	 * One core at full speed heats up faster than any polling can follow, so
+	 * the top speeds need a cap as well. From 60 C drop at once to 2.3, 3.0 and
+	 * 3.2 GHz and slow down further, from 75 C drop to about 2 GHz.
+	 */
+	thermal_zones: thermal-zones {
+		cpu-little-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <250>;
+			thermal-sensors = <&lvts 0>;
+
+			trips {
+				/* No action, only switches to fast polling. */
+				watch {
+					temperature = <45000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_little_warm: warm {
+					temperature = <60000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_little_hot: hot {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_little_warm>;
+					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu_little_hot>;
+					cooling-device = <&cpu0 7 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-mid-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <250>;
+			thermal-sensors = <&lvts 1>;
+
+			trips {
+				/* No action, only switches to fast polling. */
+				watch {
+					temperature = <45000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_mid_warm: warm {
+					temperature = <60000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_mid_hot: hot {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_mid_warm>;
+					cooling-device = <&cpu4 3 THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu_mid_hot>;
+					cooling-device = <&cpu4 13 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-big-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <250>;
+			thermal-sensors = <&lvts 2>;
+
+			trips {
+				/* No action, only switches to fast polling. */
+				watch {
+					temperature = <45000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_big_warm: warm {
+					temperature = <60000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_big_hot: hot {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_big_warm>;
+					cooling-device = <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu_big_hot>;
+					cooling-device = <&cpu7 14 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-dsu-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <250>;
+			thermal-sensors = <&lvts 3>;
+
+			trips {
+				/* No action, only switches to fast polling. */
+				watch {
+					temperature = <45000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_dsu_warm: warm {
+					temperature = <60000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				cpu_dsu_hot: hot {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_dsu_warm>;
+					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>,
+							 <&cpu4 3 THERMAL_NO_LIMIT>,
+							 <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&cpu_dsu_hot>;
+					cooling-device = <&cpu0 7 THERMAL_NO_LIMIT>,
+							 <&cpu4 13 THERMAL_NO_LIMIT>,
+							 <&cpu7 14 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		soc-thermal {
+			polling-delay-passive = <50>;
+			polling-delay = <250>;
+			thermal-sensors = <&lvts 4>;
+
+			trips {
+				/* No action, only switches to fast polling. */
+				watch {
+					temperature = <45000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				soc_warm: warm {
+					temperature = <60000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				soc_hot: hot {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_warm>;
+					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>,
+							 <&cpu4 3 THERMAL_NO_LIMIT>,
+							 <&cpu7 8 THERMAL_NO_LIMIT>;
+				};
+
+				map1 {
+					trip = <&soc_hot>;
+					cooling-device = <&cpu0 7 THERMAL_NO_LIMIT>,
+							 <&cpu4 13 THERMAL_NO_LIMIT>,
+							 <&cpu7 14 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
 	};
 
 	soc {
@@ -553,12 +912,27 @@
 				reg-names = "pmif", "spmimst";
 				clocks = <&clk26m>, <&clk26m>, <&clk26m>;
 				clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+				interrupts-extended = <&pio 272 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-names = "rcs";
+				interrupt-controller;
+				#interrupt-cells = <3>;
 				#address-cells = <2>;
 				#size-cells = <0>;
 
 				mt6661_4: pmic@4 {
 					compatible = "mediatek,mt6661";
 					reg = <0x4 0x0>;
+					interrupts-extended = <&spmi_m 4 0 IRQ_TYPE_LEVEL_HIGH>;
+				};
+
+				mt6687: clock-chip@9 {
+					compatible = "mediatek,mt6687";
+					reg = <0x9 0x0>;
+
+					rtc {
+						compatible = "mediatek,mt6687-rtc";
+						interrupts-extended = <&spmi_m 9 0 IRQ_TYPE_LEVEL_HIGH>;
+					};
 				};
 			};
 		};
@@ -641,6 +1015,22 @@
 			compatible = "mediatek,mt6993-mfgpll-sc0-pll-ctrl";
 			reg = <0x0 0x4b810400 0x0 0x400>;
 			#clock-cells = <1>;
+		};
+
+		performance: performance-controller@5150400 {
+			compatible = "mediatek,mt6993-cpufreq-hw";
+			reg = <0x0 0x05150400 0x0 0x20>,
+			      <0x0 0x051c0010 0x0 0x120>,
+			      <0x0 0x051c0130 0x0 0x120>,
+			      <0x0 0x051c0250 0x0 0x120>;
+			#performance-domain-cells = <1>;
+		};
+
+		lvts: thermal-sensor@10159000 {
+			compatible = "mediatek,mt6993-lvts";
+			reg = <0x0 0x10159000 0x0 0x1000>,
+			      <0x0 0x05290000 0x0 0x1000>;
+			#thermal-sensor-cells = <1>;
 		};
 	};
 };

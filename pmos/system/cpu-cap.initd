@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Caps the hottest CPU speeds (one core at 4.2 GHz passes 90 C in half a second)"
+C=/sys/devices/system/cpu/cpufreq
+start() {
+	ebegin "Capping CPU speed"
+	echo "${MID_KHZ:-3000000}" > $C/policy4/scaling_max_freq && echo "${BIG_KHZ:-3200000}" > $C/policy7/scaling_max_freq
+	eend $?
+}
+stop() {
+	ebegin "Removing the CPU speed cap"
+	for p in 4 7; do cat $C/policy$p/cpuinfo_max_freq > $C/policy$p/scaling_max_freq; done
+	eend $?
+}

@@ -1,0 +1,25 @@
+#!/bin/sh
+# gauge-save restore|save|run: keep the battery count across restarts.
+# Used only if it is under 15 minutes old: Android may have run in between.
+D=${GAUGE_DIR:-/sys/class/power_supply/mt6379-usb/device}
+F=${GAUGE_FILE:-/var/lib/pd2502-gauge/charge}
+now() { date +%s; }
+save() {
+	m=$(sed -n 's/^charge_mah=\([0-9]*\) .*/\1/p' "$D/gauge") || return 1
+	[ -n "$m" ] || return 1
+	mkdir -p "${F%/*}" && echo "$m $(now)" > "$F.new" && mv "$F.new" "$F"
+}
+restore() {
+	[ -r "$F" ] && read -r m t < "$F" || return 0
+	case "$m$t" in ''|*[!0-9]*) return 0;; esac
+	a=$(( $(now) - t ))
+	[ $a -ge 0 ] && [ $a -le 900 ] || { echo "saved count is $a s old, not used"; return 0; }
+	if echo "$m" > "$D/restore_mah" 2>/dev/null; then echo "restored $m mAh"
+	else echo "saved $m mAh does not fit the voltage, not used"; fi
+}
+case "$1" in
+save) save ;;
+restore) restore ;;
+run) restore; while sleep 60; do save; done ;;
+*) echo "usage: gauge-save restore|save|run" >&2; exit 2 ;;
+esac

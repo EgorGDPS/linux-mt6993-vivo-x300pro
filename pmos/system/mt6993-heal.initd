@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+
+description="Restart once when an unexpected reset left Wi-Fi without its memory"
+
+depend() {
+    need localmount
+    before mt6653-wifi mt6653-bluetooth mt6993-fingerprint greetd networkmanager
+}
+
+start() {
+    ebegin "Checking the Wi-Fi memory set up by the bootloader"
+    /usr/local/sbin/mt6993-heal
+    eend 0
+}

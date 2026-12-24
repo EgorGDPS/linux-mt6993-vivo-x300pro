@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+description="Keeps the battery count across restarts"
+command=/usr/local/sbin/gauge-save
+command_args=run
+command_background=yes
+pidfile=/run/gauge-save.pid
+output_log=/run/gauge-save.log
+error_log=/run/gauge-save.log
+depend() { need localmount; after bootmisc swclock hwclock; }
+start_pre() { [ -e /sys/class/power_supply/mt6379-usb/device/restore_mah ]; }
+stop_post() { /usr/local/sbin/gauge-save save; return 0; }

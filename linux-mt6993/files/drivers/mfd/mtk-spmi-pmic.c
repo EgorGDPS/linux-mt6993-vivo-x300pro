@@ -8,10 +8,13 @@
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/input.h>
+#include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_irq.h>
 #include <linux/of_platform.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/spmi.h>
@@ -27,6 +30,24 @@ static const struct regmap_config mtk_spmi_pmic_regmap_config = {
 #define MT6661_4_PMIC_DEB_REG		0x0023
 #define MT6661_4_PWRKEY_BIT		BIT(1)
 #define MT6661_4_VOLUMEDOWN_BIT		BIT(4)
+
+/* Interrupt groups: enable registers are 3 apart, status registers 1 apart. */
+#define MT6661_RCS_INT_DONE		0x041c
+#define MT6661_PSC_INT_CON0		0x090f
+#define MT6661_PSC_INT_STATUS0		0x091b
+/* Power key and volume-down key, press and release */
+#define MT6661_KEY_INTS			(BIT(0) | BIT(2) | BIT(3) | BIT(5))
+
+static const struct {
+	u16 con, sta;
+	u8 num;
+} mt6661_int_groups[] = {
+	{ 0x1415, 0x142d, 4 },					/* bucks */
+	{ 0x1e14, 0x1e2c, 4 },					/* LDOs */
+	{ MT6661_PSC_INT_CON0, MT6661_PSC_INT_STATUS0, 2 },	/* keys, charger, voltage */
+	{ 0x002e, 0x003a, 2 },					/* bus errors */
+	{ 0x0f91, 0x0f97, 1 },					/* ADC */
+};
 
 struct mtk_mt6661_keys_state {
 	struct regmap *regmap;
@@ -54,6 +75,54 @@ static void mtk_mt6661_keys_poll(struct input_dev *input)
 		input_report_key(input, KEY_VOLUMEDOWN,
 				 !(val & MT6661_4_VOLUMEDOWN_BIT));
 	input_sync(input);
+}
+
+static irqreturn_t mtk_mt6661_keys_irq(int irq, void *data)
+{
+	struct input_dev *input = data;
+	struct mtk_mt6661_keys_state *st = input_get_drvdata(input);
+	unsigned int sta = 0;
+
+	regmap_read(st->regmap, MT6661_PSC_INT_STATUS0, &sta);
+	regmap_write(st->regmap, MT6661_PSC_INT_STATUS0, sta);
+
+	if (sta & (BIT(0) | BIT(3)))
+		pm_wakeup_event(input->dev.parent, 500);
+	mtk_mt6661_keys_poll(input);
+
+	/* The chip reports nothing more until this is written. */
+	regmap_write(st->regmap, MT6661_RCS_INT_DONE, 1);
+	return IRQ_HANDLED;
+}
+
+static int mtk_mt6661_keys_setup_irq(struct device *dev, struct input_dev *input,
+				     struct regmap *regmap)
+{
+	int irq, i, j, ret;
+
+	irq = of_irq_get(dev->of_node, 0);
+	if (irq <= 0)
+		return irq ?: -ENXIO;
+
+	for (i = 0; i < ARRAY_SIZE(mt6661_int_groups); i++) {
+		for (j = 0; j < mt6661_int_groups[i].num; j++) {
+			regmap_write(regmap, mt6661_int_groups[i].con + 3 * j, 0);
+			regmap_write(regmap, mt6661_int_groups[i].sta + j, 0xff);
+		}
+	}
+	regmap_write(regmap, MT6661_RCS_INT_DONE, 1);
+
+	ret = devm_request_threaded_irq(dev, irq, NULL, mtk_mt6661_keys_irq,
+					IRQF_ONESHOT, "mt6661-keys", input);
+	if (ret)
+		return ret;
+	regmap_write(regmap, MT6661_PSC_INT_CON0, MT6661_KEY_INTS);
+
+	device_init_wakeup(dev, true);
+	ret = devm_pm_set_wake_irq(dev, irq);
+	if (ret)
+		dev_warn(dev, "power key can't wake the system: %d\n", ret);
+	return 0;
 }
 
 static void mtk_mt6661_register_keys(struct device *dev, struct regmap *regmap)
@@ -86,12 +155,16 @@ static void mtk_mt6661_register_keys(struct device *dev, struct regmap *regmap)
 	input_set_capability(input, EV_KEY, KEY_POWER);
 	input_set_capability(input, EV_KEY, KEY_VOLUMEDOWN);
 
-	ret = input_setup_polling(input, mtk_mt6661_keys_poll);
+	ret = mtk_mt6661_keys_setup_irq(dev, input, regmap);
 	if (ret) {
-		dev_warn(dev, "mt6661_4 keys setup polling failed: %d\n", ret);
-		return;
+		dev_info(dev, "mt6661_4 keys without interrupt (%d), polling\n", ret);
+		ret = input_setup_polling(input, mtk_mt6661_keys_poll);
+		if (ret) {
+			dev_warn(dev, "mt6661_4 keys setup polling failed: %d\n", ret);
+			return;
+		}
+		input_set_poll_interval(input, 30);
 	}
-	input_set_poll_interval(input, 30);
 
 	ret = input_register_device(input);
 	if (ret)
@@ -120,6 +193,7 @@ static int mtk_spmi_pmic_probe(struct spmi_device *sdev)
 static const struct of_device_id mtk_spmi_pmic_of_match[] = {
 	{ .compatible = "mediatek,mt6379" },
 	{ .compatible = "mediatek,mt6661" },
+	{ .compatible = "mediatek,mt6687" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mtk_spmi_pmic_of_match);

@@ -20,6 +20,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/spinlock.h>
 #include <linux/workqueue.h>
@@ -41,6 +42,7 @@
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_modeset_helper.h>
 #include <drm/drm_plane.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
@@ -1456,6 +1458,24 @@ static void mt6993_disp_shutdown(struct platform_device *pdev)
 	drm_atomic_helper_shutdown(&disp->drm);
 }
 
+/* The panel keeps showing its last picture on its own, so turn it off for sleep. */
+static int mt6993_disp_suspend(struct device *dev)
+{
+	struct mt6993_disp *disp = dev_get_drvdata(dev);
+
+	return drm_mode_config_helper_suspend(&disp->drm);
+}
+
+static int mt6993_disp_resume(struct device *dev)
+{
+	struct mt6993_disp *disp = dev_get_drvdata(dev);
+
+	return drm_mode_config_helper_resume(&disp->drm);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6993_disp_pm_ops, mt6993_disp_suspend,
+				mt6993_disp_resume);
+
 static const struct of_device_id mt6993_disp_of_match[] = {
 	{ .compatible = "mediatek,mt6993-simplefb-flush" },
 	{ }
@@ -1469,6 +1489,7 @@ static struct platform_driver mt6993_disp_driver = {
 	.driver = {
 		.name = DRIVER_NAME,
 		.of_match_table = mt6993_disp_of_match,
+		.pm = pm_sleep_ptr(&mt6993_disp_pm_ops),
 	},
 };
 module_platform_driver(mt6993_disp_driver);

@@ -1,7 +1,25 @@
 diff --git a/drivers/spmi/spmi-mtk-pmif.c b/drivers/spmi/spmi-mtk-pmif.c
-index 4d5c5f2b9543d93c83333c20fdbe4880eff16f30..897d959869ee2f79363ff0580c857c98c6c87c66 100644
+index 4d5c5f2b9..2b2c65b23 100644
 --- a/drivers/spmi/spmi-mtk-pmif.c
 +++ b/drivers/spmi/spmi-mtk-pmif.c
+@@ -513,7 +513,7 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
+ 
+ 		while (val) {
+ 			u8 bit = __ffs(val);
+-			u8 bank = bit / 7;
++			u8 bank = bit / 8;
+ 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
+ 
+ 			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
+@@ -632,7 +632,7 @@ static int mtk_spmi_rcs_irq_alloc(struct irq_domain *d, unsigned int virq,
+ 		irq_set_lockdep_class(virq, &mtk_spmi_rcs_irqlock_class,
+ 				      &mtk_spmi_rcs_irqreq_class);
+ 		irq_domain_set_info(d, virq, hwirq, &mtk_spmi_rcs_irq_chip,
+-				    pbus, handle_level_irq, NULL, NULL);
++				    pbus, handle_fasteoi_irq, NULL, NULL);
+ 	}
+ 
+ 	return 0;
 @@ -664,6 +664,14 @@ static const struct pmif_data mt8196_pmif_arb = {
  	.num_spmi_buses = 2,
  };
@@ -17,7 +35,19 @@ index 4d5c5f2b9543d93c83333c20fdbe4880eff16f30..897d959869ee2f79363ff0580c857c98
  static int mtk_spmi_irq_init(struct device_node *node,
  			     const struct pmif_data *pdata,
  			     struct pmif_bus *pbus)
-@@ -811,6 +819,13 @@ static int mtk_spmi_probe(struct platform_device *pdev)
+@@ -671,8 +679,9 @@ static int mtk_spmi_irq_init(struct device_node *node,
+ 	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
+ 	unsigned int i;
+ 
+-	/* No interrupts required for SPMI 1.x controller */
+-	if (pdata->spmi_ver < 2) {
++	/* Interrupts are optional for SPMI 1.x controllers */
++	if (pdata->spmi_ver < 2 &&
++	    of_property_match_string(node, "interrupt-names", "rcs") < 0) {
+ 		pbus->dom = NULL;
+ 		return 0;
+ 	}
+@@ -811,6 +820,13 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, arb);
  
@@ -31,7 +61,7 @@ index 4d5c5f2b9543d93c83333c20fdbe4880eff16f30..897d959869ee2f79363ff0580c857c98
  	if (!arb->data->num_spmi_buses) {
  		ret = mtk_spmi_bus_probe(pdev, node, arb->data, &arb->bus[cur_bus]);
  		if (ret)
-@@ -820,6 +835,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
+@@ -820,6 +836,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  			if (!of_node_name_eq(child, "spmi"))
  				continue;
  
@@ -41,7 +71,7 @@ index 4d5c5f2b9543d93c83333c20fdbe4880eff16f30..897d959869ee2f79363ff0580c857c98
  			ret = mtk_spmi_bus_probe(pdev, child, arb->data,
  						 &arb->bus[cur_bus]);
  			if (ret)
-@@ -828,13 +846,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
+@@ -828,13 +847,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  		}
  	}
  
@@ -55,7 +85,7 @@ index 4d5c5f2b9543d93c83333c20fdbe4880eff16f30..897d959869ee2f79363ff0580c857c98
  	return 0;
  }
  
-@@ -866,6 +877,9 @@ static const struct of_device_id mtk_spmi_match_table[] = {
+@@ -866,6 +878,9 @@ static const struct of_device_id mtk_spmi_match_table[] = {
  	}, {
  		.compatible = "mediatek,mt8196-spmi",
  		.data = &mt8196_pmif_arb,
