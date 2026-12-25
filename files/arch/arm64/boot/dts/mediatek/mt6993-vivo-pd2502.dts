@@ -132,10 +132,9 @@
 		};
 	};
 
-	/* Ultrawide camera on the I2C4 pads. The sensor does not answer yet. */
+	/* Ultrawide camera on the I2C4 pads. */
 	i2c_camera_wide: i2c-camera-wide {
 		compatible = "i2c-gpio";
-		status = "disabled";
 		sda-gpios = <&pio 175 GPIO_OPEN_DRAIN>;
 		scl-gpios = <&pio 174 GPIO_OPEN_DRAIN>;
 		i2c-gpio,delay-us = <1>;
@@ -143,9 +142,9 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		camera@36 {
+		camera@2d {
 			compatible = "samsung,s5kjn1";
-			reg = <0x36>;
+			reg = <0x2d>;
 			reset-gpios = <&pio 207 GPIO_ACTIVE_LOW>;
 			clocks = <&cksys_vlp CLK_VLP_CAMTG7_SEL>;
 			assigned-clocks = <&cksys_vlp CLK_VLP_CAMTG7_SEL>;

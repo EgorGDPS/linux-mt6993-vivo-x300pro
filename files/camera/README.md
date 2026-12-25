@@ -1,8 +1,8 @@
 # Cameras
 
 The front camera (Samsung S5KJN1) works in camera apps: 4080x3072 at 30 frames per second.
-The ultrawide, main and telephoto cameras are not done yet: the ultrawide is in the device tree, disabled, because its
-sensor does not answer.
+The ultrawide is detected (its I2C address is 0x2d, not the 0x36 of the stock device tree) but not tested further yet.
+The main and telephoto cameras are not done.
 
 - `mt6993-camera.c` receives the picture from the sensor and writes it to memory, one 16-bit word per pixel.
   Nothing of MediaTek's image processor is used. The receiver set-up follows MediaTek's GPL-2.0 driver, and
@@ -25,11 +25,10 @@ Applications get the camera from PipeWire. PulseAudio keeps the sound card on th
 If loading the drivers hangs or the phone goes down while they load, the next start leaves the cameras off; the service
 prints how to try again.
 
-The driver was changed after the tests below (several ports, power only while a camera runs, sensor clock CAMTG0). The
-new version has only been run in an emulator with a simulated sensor bus.
+The driver was changed after the test below (several ports, power only while a camera runs, sensor clock CAMTG0); the
+front camera works with it in the camera app.
 
-Checked with the sensor's colour bars: every pixel arrives unchanged. Not checked: colours in daylight, picture
-orientation. The 8160x6144 mode is larger than the driver takes.
+Checked with the sensor's colour bars: every pixel arrives unchanged. The 8160x6144 mode is larger than the driver takes.
 
 MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
 `OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6993`, branch `oneplus/mt6993_b_16.0_ace_6_ultra`.
