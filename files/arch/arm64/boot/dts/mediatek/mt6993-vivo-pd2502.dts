@@ -20,6 +20,7 @@
 		i2c3 = &i2c_camera_ldo;
 		i2c4 = &i2c_camera_front;
 		i2c5 = &i2c_camera_wide;
+		i2c6 = &i2c_camera_tele;
 		serial0 = &uart0;
 		spmi0 = &spmi_m;
 		spmi1 = &spmi_p;
@@ -127,6 +128,42 @@
 					data-lanes = <1 2 3 4>;
 					link-frequencies = /bits/ 64 <700000000>;
 					remote-endpoint = <&camera_csi2>;
+				};
+			};
+		};
+	};
+
+	/* Telephoto camera on the I2C7 pads. */
+	i2c_camera_tele: i2c-camera-tele {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 191 GPIO_OPEN_DRAIN>;
+		scl-gpios = <&pio 190 GPIO_OPEN_DRAIN>;
+		i2c-gpio,delay-us = <1>;
+		i2c-gpio,timeout-ms = <100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		camera@10 {
+			compatible = "samsung,s5khp9";
+			reg = <0x10>;
+			reset-gpios = <&pio 189 GPIO_ACTIVE_LOW>;
+			clocks = <&cksys_vlp CLK_VLP_CAMTG5_SEL>;
+			assigned-clocks = <&cksys_vlp CLK_VLP_CAMTG5_SEL>;
+			assigned-clock-rates = <26000000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&camera_tele_pins>;
+			vddd-supply = <&mt6661_buck5>;
+			vdda-supply = <&camera_vdda2>;
+			vddl-supply = <&mt6661_lnc0_8>;
+			vddio-supply = <&mt6661_lnc0_10>;
+			orientation = <1>;
+			rotation = <90>;
+
+			port {
+				camera_tele_out: endpoint {
+					bus-type = <1>; /* C-PHY */
+					data-lanes = <1 2 3>;
+					remote-endpoint = <&camera_csi1>;
 				};
 			};
 		};
@@ -398,6 +435,15 @@
 			regulator-max-microvolt = <900000>;
 		};
 
+		mt6661_buck5: buck5 {
+			regulator-name = "camera-tele-vddd";
+			regulator-min-microvolt = <1050000>;
+			regulator-max-microvolt = <1050000>;
+			/* Switching it off restarts the phone. */
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
 		mt6661_lnc0_10: lnc0-10 {
 			regulator-name = "camera-vddio";
 			regulator-min-microvolt = <1800000>;
@@ -413,6 +459,16 @@
 	ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+
+			camera_csi1: endpoint {
+				bus-type = <1>; /* C-PHY */
+				data-lanes = <1 2 3>;
+				remote-endpoint = <&camera_tele_out>;
+			};
+		};
 
 		port@2 {
 			reg = <2>;
@@ -444,6 +500,12 @@
 	camera_wide_pins: camera-wide-pins {
 		pins {
 			pinmux = <PINMUX_GPIO211__FUNC_CMMCLK3>;
+		};
+	};
+
+	camera_tele_pins: camera-tele-pins {
+		pins {
+			pinmux = <PINMUX_GPIO209__FUNC_CMMCLK>;
 		};
 	};
 

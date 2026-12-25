@@ -8,7 +8,7 @@
 # --dest  put everything below this folder instead of / to have a look first
 #
 # Vendor files (MediaTek, vivo):  not redistributable: Wi-Fi and Bluetooth firmware, speaker tuning,
-#                                 fingerprint and GPS programs
+#                                 fingerprint and GPS programs, camera settings
 # Private to this one phone:      modem calibration, Bluetooth address, crystal trim,
 #                                 fingerprint sensor calibration
 #                                 Never share those.
@@ -32,6 +32,8 @@ FPLIST=$HERE/android-files.txt
 [ -f "$FPLIST" ] || FPLIST=$HERE/../files/fingerprint/android-files.txt
 GPSLIST=$HERE/gps/android-files.txt
 [ -f "$GPSLIST" ] || GPSLIST=$HERE/../files/gps/android-files.txt
+CAM=$HERE/camera/sensor2cam.py
+[ -f "$CAM" ] || CAM=$HERE/../pmos/camera/sensor2cam.py
 for t in dump.erofs python3 debugfs; do
 	command -v $t >/dev/null || { echo "$t is missing: apk add erofs-utils python3 e2fsprogs-extra" >&2; exit 1; }
 done
@@ -61,6 +63,14 @@ for f in BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin WIFI_MT6653_PATCH_MCU_dx5_2g2a_1_
 	vendor $f mediatek/mt6653
 done
 vendor aw88460_acf_PD2502F_EX.bin vivo
+
+# telephoto camera: its start-up settings, mode 0
+if dump.erofs --offset="$VOFF" --cat --path=/etc/imgsensor/mt6993/s5khp9pd2502_mipi_raw.bin $P/super > "$T/f" 2>/dev/null &&
+   python3 "$CAM" "$T/f" 0 GRBG "$T/cam"; then
+	keep 600 "$T/cam" /lib/firmware/pd2502/s5khp9.cam
+else
+	echo "could not read the telephoto camera settings" >&2; failed=1
+fi
 
 # fingerprint: vivo's programs, the secure apps and the libraries they need
 FP=/var/lib/mt6993-fingerprint

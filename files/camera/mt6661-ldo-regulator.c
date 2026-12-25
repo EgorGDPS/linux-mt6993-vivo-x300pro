@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Low voltage LDOs of the MediaTek MT6661. Only the two outputs that supply cameras are
+ * Low voltage outputs of the MediaTek MT6661. Only the three outputs that supply cameras are
  * described: the register layout of the others has not been checked on hardware.
  */
 #include <linux/module.h>
@@ -33,17 +33,25 @@ static const struct regulator_ops mt6661_ldo_ops = {
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
 };
 
-#define MT6661_LDO(_id, _name, _vsel, _en) {		\
+/* The rest of the phone runs from the buck too: without it the phone restarts. So no .disable. */
+static const struct regulator_ops mt6661_buck_ops = {
+	.enable = mt6661_ldo_enable,
+	.is_enabled = regulator_is_enabled_regmap,
+	.list_voltage = regulator_list_voltage_linear,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+};
+
+#define MT6661_SUPPLY(_id, _name, _vsel, _en, _min, _step, _n, _ops) {		\
 	.name = _name,					\
 	.of_match = _name,				\
 	.regulators_node = "regulators",		\
 	.id = _id,					\
 	.type = REGULATOR_VOLTAGE,			\
 	.owner = THIS_MODULE,				\
-	.ops = &mt6661_ldo_ops,				\
-	.min_uV = 500000,				\
-	.uV_step = 6250,				\
-	.n_voltages = 256,				\
+	.ops = _ops,					\
+	.min_uV = _min,					\
+	.uV_step = _step,				\
+	.n_voltages = _n,				\
 	.vsel_reg = _vsel,				\
 	.vsel_mask = 0xff,				\
 	.enable_reg = _en,				\
@@ -51,9 +59,13 @@ static const struct regulator_ops mt6661_ldo_ops = {
 	.enable_time = 1000,				\
 }
 
+#define MT6661_LDO(id, name, vsel, en)	MT6661_SUPPLY(id, name, vsel, en, 500000, 6250, 256, &mt6661_ldo_ops)
+#define MT6661_BUCK(id, name, vsel, en)	MT6661_SUPPLY(id, name, vsel, en, 0, 5000, 241, &mt6661_buck_ops)
+
 static const struct regulator_desc mt6661_ldos[] = {
 	MT6661_LDO(0, "lnc0-8", 0x24b, 0x2087),
 	MT6661_LDO(1, "lnc0-10", 0x24d, 0x2007),
+	MT6661_BUCK(2, "buck5", 0x244, 0x1687),
 };
 
 static const struct regmap_config mt6661_ldo_regmap = {

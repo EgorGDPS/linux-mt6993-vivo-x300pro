@@ -48,6 +48,9 @@
 #define CSI_PORT_SIZE		0x8000
 /* Data lane settle time in receiver clocks (260 MHz). 9 to 15 work with the S5KJN1, 20 does not. */
 #define CSI_SETTLE		12
+/* The same for a C-PHY trio: 70 ns, less the 6 clocks the receiver adds */
+#define CSI_SETTLE_CPHY		13
+#define CSI_HEADER_CPHY		4	/* for three trios */
 
 /* Set a field of a register; the names come from mt6993-camera-regs.h */
 #define CAM_FIELD(base, reg, field, val) do {					\
@@ -61,6 +64,7 @@
 #define SV_DCM_DIS		0x07c
 #define SV_SEN_MODE		0x140
 #define  SV_SEN_CMOS_EN		BIT(0)
+#define  SV_SEN_16_PIXELS	BIT(4)		/* per clock; 8 are too slow for the C-PHY sensors */
 #define  SV_SEN_FLUSH		BIT(11)
 #define  SV_SEN_SUB_EN		BIT(13)
 #define SV_VF_CON		0x148
@@ -105,6 +109,7 @@
 
 /* Output stage */
 #define OMUX_PATH_CFG		0x008
+#define  OMUX_PATH_16_PIXELS	BIT(0)
 #define OMUX_SOURCE_0		0x00c
 #define OMUX_SOURCE_1		0x010
 #define OMUX_SRC_SEL		0x018
@@ -159,6 +164,7 @@ struct mt6993_cam;
 struct cam_csi {
 	struct mt6993_cam *cam;
 	u32 port;
+	bool cphy;		/* three C-PHY trios instead of four D-PHY lanes */
 	struct v4l2_subdev sd;
 	struct media_pad pads[2];
 	struct v4l2_subdev *sensor;
@@ -196,7 +202,7 @@ struct mt6993_cam {
 	struct cam_buffer *active;	/* being filled */
 	u32 sequence;
 	bool frame_error;
-	u32 errors, dropped;
+	u32 errors, error_bits, dropped;
 };
 
 struct cam_format {
@@ -314,6 +320,7 @@ static void __iomem *csi_regs(struct cam_csi *csi)
 #define CSI_ANA_A(csi)		(csi_regs(csi))
 #define CSI_ANA_B(csi)		(csi_regs(csi) + 0x1000)
 #define CSI_DPHY(csi)		(csi_regs(csi) + 0x2000)
+#define CSI_CPHY(csi)		(csi_regs(csi) + 0x3000)
 #define CSI_MAC_TOP(csi)		(csi_regs(csi) + 0x4000)
 #define CSI_MAC(csi)		(csi_regs(csi) + 0x5000)
 
@@ -368,6 +375,44 @@ static void csi_ana_setup(void __iomem *b, bool clock)
 	A(CDPHY_RX_ANA_14, RG_CSI0_CDPHY_EQ_OS_IS, 0);
 }
 
+/* For 2.5 to 4.5 Gsym/s per trio */
+static void csi_ana_setup_cphy(void __iomem *b)
+{
+	A(CDPHY_RX_ANA_0, RG_CSI0_CPHY_T0_CDR_FIRST_EDGE_EN, 0);
+	A(CDPHY_RX_ANA_0, RG_CSI0_CPHY_T1_CDR_FIRST_EDGE_EN, 0);
+	A(CDPHY_RX_ANA_2, RG_CSI0_CPHY_T0_CDR_SELF_CAL_EN, 0);
+	A(CDPHY_RX_ANA_2, RG_CSI0_CPHY_T1_CDR_SELF_CAL_EN, 0);
+	A(CDPHY_RX_ASYM_AFIFO_CTRL_0, L0_AFIFO_16BIT_EN, 1);
+	A(CDPHY_RX_ASYM_AFIFO_CTRL_0, L1_AFIFO_16BIT_EN, 1);
+	A(CDPHY_RX_ASYM_AFIFO_CTRL_0, L2_AFIFO_16BIT_EN, 1);
+	A(CDPHY_RX_ANA_3, RG_CSI0_CDPHY_16BIT_SEL, 1);
+	writel(0x322, b + CDPHY_RX_ANA_SETTING_0);
+	A(CDPHY_RX_ANA_14, RG_CSI0_LDO_X26M_EN, 0);
+	A(CDPHY_RX_ANA_14, RG_CSI0_LDO_LP_EN, 1);
+	A(CDPHY_RX_ANA_3, RG_CSI0_EQ_DES_VREF_SEL, 0x14);
+	A(CDPHY_RX_ANA_0, RG_CSI0_CPHY_EN, 1);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_BW, 3);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_DG0_EN, 1);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_DG1_EN, 0);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_SR0, 1);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_SR1, 0);
+	A(CDPHY_RX_ANA_0, RG_CSI0_CPHY_T0_HSMODE_EN, 0);
+	A(CDPHY_RX_ANA_0, RG_CSI0_CPHY_T1_HSMODE_EN, 0);
+	A(CDPHY_RX_ANA_6, RG_CSI0_CPHY_T0_CDR_AB_WIDTH, 8);
+	A(CDPHY_RX_ANA_6, RG_CSI0_CPHY_T0_CDR_BC_WIDTH, 8);
+	A(CDPHY_RX_ANA_6, RG_CSI0_CPHY_T0_CDR_CA_WIDTH, 8);
+	A(CDPHY_RX_ANA_6, RG_CSI0_CPHY_T0_CDR_CK_DELAY, 6);
+	A(CDPHY_RX_ANA_7, RG_CSI0_CPHY_T1_CDR_AB_WIDTH, 8);
+	A(CDPHY_RX_ANA_7, RG_CSI0_CPHY_T1_CDR_BC_WIDTH, 8);
+	A(CDPHY_RX_ANA_7, RG_CSI0_CPHY_T1_CDR_CA_WIDTH, 8);
+	A(CDPHY_RX_ANA_7, RG_CSI0_CPHY_T1_CDR_CK_DELAY, 6);
+	A(CDPHY_RX_ANA_13, RG_CSI0_CPHY_T0_CDR_SEL_CODE, 6);
+	A(CDPHY_RX_ANA_13, RG_CSI0_CPHY_T1_CDR_SEL_CODE, 6);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_IS, 1);
+	A(CDPHY_RX_ANA_14, RG_CSI0_CDPHY_EQ_OS_IS, 0);
+	A(CDPHY_RX_ANA_5, RG_CSI0_CDPHY_EQ_IS_RDC, 0);
+}
+
 static void csi_ana_calibrate(void __iomem *b, bool on)
 {
 	A(CDPHY_RX_ANA_8, RG_CSI0_L0_T0AB_EQ_OS_CAL_EN, on);
@@ -399,15 +444,10 @@ static void csi_ana_power(void __iomem *b, bool on)
 
 #undef A
 
-static void csi_start(struct cam_csi *csi)
+static void csi_start_dphy(struct cam_csi *csi)
 {
-	struct mt6993_cam *cam = csi->cam;
-	void __iomem *dphy = CSI_DPHY(csi), *mac = CSI_MAC(csi), *mtop = CSI_MAC_TOP(csi);
-	void __iomem *csia = CSI_ANA_A(csi), *csib = CSI_ANA_B(csi);
-	int split = csi->port * 2;
+	void __iomem *dphy = CSI_DPHY(csi), *csia = CSI_ANA_A(csi), *csib = CSI_ANA_B(csi);
 
-	csi_ana_init(csia);
-	csi_ana_init(csib);
 	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE0_HS_PARAMETER, RG_DPHY_RX_LC0_HS_SETTLE_PARAMETER, 0);
 	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE1_HS_PARAMETER, RG_DPHY_RX_LC1_HS_SETTLE_PARAMETER, 0);
 	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE0_HS_PARAMETER, RG_DPHY_RX_LC0_HS_OPTION, 0);
@@ -418,48 +458,6 @@ static void csi_start(struct cam_csi *csi)
 	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE0_HS_PARAMETER, RG_DPHY_RX_LC0_HS_PREPARE_EN, 1);
 	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE1_HS_PARAMETER, RG_DPHY_RX_LC1_HS_PREPARE_PARAMETER, 0);
 	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE1_HS_PARAMETER, RG_DPHY_RX_LC1_HS_PREPARE_EN, 1);
-
-	CAM_FIELD(mtop, CSIRX_MAC_TOP_CTRL, RG_8PIX_SHARE_16PIX_DATA, 0);
-	CAM_FIELD(mtop, CSIRX_MAC_TOP_PHY_CTRL_CSI0, PHY_SENINF_MUX0_CPHY_EN, 0);
-	CAM_FIELD(mtop, CSIRX_MAC_TOP_PHY_CTRL_CSI0, PHY_SENINF_MUX0_DPHY_EN, 1);
-
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_CPHY_SEL, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_8_16_PIXEL_SEL, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_ECC_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_B2P_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_IMG_PACKET_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_SPEC_V2P0_SEL, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_MULTI_FRAME_VLD_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_VS_OUTPUT_MODE, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_VS_OUTPUT_LEN_SEL, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_VS_1T, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_EARLY_VSYNC, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_CYCLE_CNT, 0x1f);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_CYCLE_CNT_OPT, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE3_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE2_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE1_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE0_EN, 1);
-	writel(0x80000000, mac + CSIRX_MAC_CSI2_IRQ_EN);	/* status clears by writing, no interrupt */
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_DBG_CTRL, RG_CSI2_DBG_PACKET_CNT_EN, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_DMY_CYCLE, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_DMY_CNT, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_DMY_EN, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL2, RG_WC_DUMMY_VALID_EN, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_HDR_MODE_0, RG_CSI2_HEADER_MODE, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_HDR_MODE_0, RG_CSI2_HEADER_LEN, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_VC_SEL_SET0, 0);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_DT_SEL_SET0, 0x2b);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_VC_EN_SET0, 1);
-	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_DT_EN_SET0, 1);
-	writel(CSI_DT_RAW10 << 16 | 1 << 4 | 1, mac + CSIRX_MAC_CSI2_S0_DI_CTRL);
-
-	/* Both analog halves form one port, which feeds the async stage of the same number. */
-	writel(readl(cam->seninf + ASYNC_SPLIT) & ~(3 << split), cam->seninf + ASYNC_SPLIT);
-	writel(readl(cam->cam_main + CAM_MAIN_AFIFO_SPLIT) & ~(3 << split),
-	       cam->cam_main + CAM_MAIN_AFIFO_SPLIT);
-	writel((readl(cam->seninf + ASYNC_CFG) & ~BIT(csi->port)) | BIT(24 + csi->port),
-	       cam->seninf + ASYNC_CFG);
 
 	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_CSI0_ASYNC_OPTION, 4);
 	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_AFIFO_DUMMY_VALID_EN, 1);
@@ -538,6 +536,116 @@ static void csi_start(struct cam_csi *csi)
 	CAM_FIELD(dphy, DPHY_RX_DESKEW_TIMING_CTRL, RG_DPHY_RX_DESKEW_CMPLENGTH, 3);
 	CAM_FIELD(dphy, DPHY_DPHYV21_CTRL, RG_DPHYALP_EN, 0);
 	CAM_FIELD(dphy, DPHY_DPHYV21_CTRL, RG_DPHYALP_HSRX_EN_SEL, 0);
+}
+
+static void csi_start_cphy(struct cam_csi *csi)
+{
+	void __iomem *dphy = CSI_DPHY(csi), *csia = CSI_ANA_A(csi), *csib = CSI_ANA_B(csi);
+	void __iomem *cphy = CSI_CPHY(csi), *mac = CSI_MAC(csi);
+
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_CSI0_ASYNC_OPTION, 0xc);
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_AFIFO_DUMMY_VALID_EN, 1);
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_AFIFO_DUMMY_VALID_NUM, 6);
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, AFIFO_DUMMY_VALID_GAP_NUM, 1);
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_AFIFO_DUMMY_VALID_PREPARE_NUM, 0);
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, AFIFO_DUMMY_VALID_DESKEW_EN, 1);
+	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_SPLIT_EN, 0);
+
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE0_HS_PARAMETER, RG_CDPHY_RX_LD0_TRIO0_HS_SETTLE_PARAMETER, CSI_SETTLE_CPHY);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE0_HS_PARAMETER, RG_CDPHY_RX_LD0_TRIO0_HS_PREPARE_PARAMETER, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE0_HS_PARAMETER, RG_CDPHY_RX_LD0_TRIO0_HS_TRAIL_PARAMETER, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE0_HS_PARAMETER, RG_CDPHY_RX_LD0_TRIO0_HS_TRAIL_EN, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE1_HS_PARAMETER, RG_CDPHY_RX_LD1_TRIO1_HS_SETTLE_PARAMETER, CSI_SETTLE_CPHY);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE1_HS_PARAMETER, RG_CDPHY_RX_LD1_TRIO1_HS_PREPARE_PARAMETER, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE1_HS_PARAMETER, RG_CDPHY_RX_LD1_TRIO1_HS_TRAIL_PARAMETER, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE1_HS_PARAMETER, RG_CDPHY_RX_LD1_TRIO1_HS_TRAIL_EN, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE2_HS_PARAMETER, RG_CDPHY_RX_LD2_TRIO2_HS_SETTLE_PARAMETER, CSI_SETTLE_CPHY);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE2_HS_PARAMETER, RG_CDPHY_RX_LD2_TRIO2_HS_PREPARE_PARAMETER, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE2_HS_PARAMETER, RG_CDPHY_RX_LD2_TRIO2_HS_TRAIL_PARAMETER, 0);
+	CAM_FIELD(dphy, DPHY_RX_DATA_LANE2_HS_PARAMETER, RG_CDPHY_RX_LD2_TRIO2_HS_TRAIL_EN, 0);
+	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE0_HS_PARAMETER, RG_DPHY_RX_LC0_HS_PREPARE_EN, 0);
+	CAM_FIELD(dphy, DPHY_RX_CLOCK_LANE1_HS_PARAMETER, RG_DPHY_RX_LC1_HS_PREPARE_EN, 0);
+	CAM_FIELD(cphy, CPHY_RX_DETECT_CTRL_POST, RG_CPHY_RX_DATA_VALID_POST_EN, 1);
+
+	csi_ana_setup_cphy(csia);
+	csi_ana_setup_cphy(csib);
+	csi_ana_power(csia, true);
+	csi_ana_power(csib, true);
+
+	CAM_FIELD(cphy, CPHY_RX_CTRL, CPHY_RX_TR0_LPRX_EN, 1);
+	CAM_FIELD(cphy, CPHY_RX_CTRL, CPHY_RX_TR1_LPRX_EN, 1);
+	CAM_FIELD(cphy, CPHY_RX_CTRL, CPHY_RX_TR2_LPRX_EN, 1);
+	CAM_FIELD(cphy, CPHY_VALID_PIPE_EN, CPHY_TRIO0_VALID_PIPE_EN, 1);
+	CAM_FIELD(cphy, CPHY_VALID_PIPE_EN, CPHY_TRIO1_VALID_PIPE_EN, 1);
+	CAM_FIELD(cphy, CPHY_VALID_PIPE_EN, CPHY_TRIO2_VALID_PIPE_EN, 1);
+	writel(0x31, dphy + DPHY_RX_SPARE0);
+	/* The C-PHY sensors of this phone send lines without a low power pause between them (LRTE) */
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_LRTE_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL2, RG_RESYNC_LRTE_PKT_HSRST, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL2, RG_RESYNC_LRTE_WPTR_LENGTH, 2);
+	CAM_FIELD(cphy, CPHY_POST_ENCODE, CPHY_POST_ENCODE_EN, 1);
+	CAM_FIELD(cphy, CPHY_POST_ENCODE, CPHY_POST_REPLACE_EN, 1);
+	CAM_FIELD(cphy, CPHY_RX_CAL_ALP_CTRL, RG_CPHY_ALP_EN, 0);
+	writel(~0, cphy + CPHY_RX_IRQ_CLR);
+}
+
+static void csi_start(struct cam_csi *csi)
+{
+	struct mt6993_cam *cam = csi->cam;
+	void __iomem *dphy = CSI_DPHY(csi), *mac = CSI_MAC(csi), *mtop = CSI_MAC_TOP(csi);
+	void __iomem *csia = CSI_ANA_A(csi), *csib = CSI_ANA_B(csi);
+	int split = csi->port * 2;
+
+	csi_ana_init(csia);
+	csi_ana_init(csib);
+
+	CAM_FIELD(mtop, CSIRX_MAC_TOP_CTRL, RG_8PIX_SHARE_16PIX_DATA, 0);
+	CAM_FIELD(mtop, CSIRX_MAC_TOP_PHY_CTRL_CSI0, RG_PHY_SENINF_MUX0_CPHY_MODE, 0);
+	CAM_FIELD(mtop, CSIRX_MAC_TOP_PHY_CTRL_CSI0, PHY_SENINF_MUX0_CPHY_EN, csi->cphy);
+	CAM_FIELD(mtop, CSIRX_MAC_TOP_PHY_CTRL_CSI0, PHY_SENINF_MUX0_DPHY_EN, !csi->cphy);
+
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_CPHY_SEL, csi->cphy);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_8_16_PIXEL_SEL, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_ECC_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_B2P_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_IMG_PACKET_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_SPEC_V2P0_SEL, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_MULTI_FRAME_VLD_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_VS_OUTPUT_MODE, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_VS_OUTPUT_LEN_SEL, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_VS_1T, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_OPT, RG_CSI2_EARLY_VSYNC, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_CYCLE_CNT, 0x1f);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_CYCLE_CNT_OPT, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE3_EN, !csi->cphy);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE2_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE1_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_EN, CSI2_LANE0_EN, 1);
+	writel(0x80000000, mac + CSIRX_MAC_CSI2_IRQ_EN);	/* status clears by writing, no interrupt */
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_DBG_CTRL, RG_CSI2_DBG_PACKET_CNT_EN, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_DMY_CYCLE, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_DMY_CNT, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL, RG_CSI2_RESYNC_DMY_EN, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_RESYNC_MERGE_CTRL2, RG_WC_DUMMY_VALID_EN, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_HDR_MODE_0, RG_CSI2_HEADER_MODE, csi->cphy ? 2 : 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_HDR_MODE_0, RG_CSI2_HEADER_LEN, csi->cphy ? CSI_HEADER_CPHY : 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_VC_SEL_SET0, 0);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_DT_SEL_SET0, 0x2b);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_VC_EN_SET0, 1);
+	CAM_FIELD(mac, CSIRX_MAC_CSI2_SIZE_CHK_CTRL0, RG_CSI2_CHK_DT_EN_SET0, 1);
+	writel(CSI_DT_RAW10 << 16 | 1 << 4 | 1, mac + CSIRX_MAC_CSI2_S0_DI_CTRL);
+
+	/* Both analog halves form one port, which feeds the async stage of the same number. */
+	writel(readl(cam->seninf + ASYNC_SPLIT) & ~(3 << split), cam->seninf + ASYNC_SPLIT);
+	writel(readl(cam->cam_main + CAM_MAIN_AFIFO_SPLIT) & ~(3 << split),
+	       cam->cam_main + CAM_MAIN_AFIFO_SPLIT);
+	writel((readl(cam->seninf + ASYNC_CFG) & ~BIT(csi->port)) | BIT(24 + csi->port),
+	       cam->seninf + ASYNC_CFG);
+
+	if (csi->cphy)
+		csi_start_cphy(csi);
+	else
+		csi_start_dphy(csi);
 	writel(~0, dphy + DPHY_RX_IRQ_CLR);
 	writel(~0, mac + CSIRX_MAC_CSI2_IRQ_STATUS);
 }
@@ -719,6 +827,7 @@ static irqreturn_t cam_irq(int irq, void *data)
 	writel(err, cam->sv + SV_ERR);
 	if (err & (SV_ERR_SRAM_FULL | SV_ERR_GRAB | SV_ERR_OVERRUN | SV_ERR_DB_LOAD)) {
 		cam->frame_error = true;
+		cam->error_bits |= err;
 		if (cam->active)
 			cam->errors++;
 	}
@@ -790,14 +899,14 @@ static void cam_capture_start(struct mt6993_cam *cam)
 	enable_irq(cam->irq[1]);
 
 	writel(SV_DB_EN, sv + SV_DB_CTL);	/* from here at the next frame start */
-	writel(SV_SEN_SUB_EN | SV_SEN_CMOS_EN, sv + SV_SEN_MODE);
+	writel(SV_SEN_SUB_EN | SV_SEN_16_PIXELS | SV_SEN_CMOS_EN, sv + SV_SEN_MODE);
 	writel(1, sv + SV_VF_CON);
 
 	/* port -> output stage 0 -> CAMSV A */
 	writel(0x3f, cam->seninf + SENINF_ASYNC_CG);
 	writel(0x3ff, cam->seninf + SENINF_OMUX_CG);
 	writel(0x21001000, omux + OMUX_CFG_CTRL);
-	writel(0, omux + OMUX_PATH_CFG);
+	writel(OMUX_PATH_16_PIXELS, omux + OMUX_PATH_CFG);
 	writel(cam->csi->port << 4, omux + OMUX_SOURCE_0);
 	writel(cam->csi->port << 4, omux + OMUX_SRC_SEL);
 	writel(0, omux + OMUX_IRQ_EN);
@@ -822,7 +931,7 @@ static void cam_capture_stop(struct mt6993_cam *cam)
 	disable_irq(cam->irq[1]);
 
 	writel(1, sv + SV_DCM_DIS);
-	writel(SV_SEN_SUB_EN | SV_SEN_FLUSH | SV_SEN_CMOS_EN, sv + SV_SEN_MODE);
+	writel(SV_SEN_SUB_EN | SV_SEN_FLUSH | SV_SEN_16_PIXELS | SV_SEN_CMOS_EN, sv + SV_SEN_MODE);
 	writel(0, sv + SV_VF_CON);
 	usleep_range(1000, 2000);
 	writel(0, sv + SV_SEN_MODE);
@@ -914,6 +1023,7 @@ static int cam_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	cam->sequence = ~0U;
 	cam->errors = 0;
+	cam->error_bits = 0;
 	cam->dropped = 0;
 	cam_capture_start(cam);
 	spin_lock_irqsave(&cam->buf_lock, flags);
@@ -947,7 +1057,8 @@ static void cam_stop_streaming(struct vb2_queue *q)
 	dev_dbg(cam->dev, "%u frames, %u with errors, %u without a buffer\n",
 		cam->sequence + 1, cam->errors, cam->dropped);
 	if (cam->errors)
-		dev_warn(cam->dev, "%u of %u frames had errors\n", cam->errors, cam->sequence + 1);
+		dev_warn(cam->dev, "%u of %u frames had errors (%08x), %u without a buffer\n",
+			 cam->errors, cam->sequence + 1, cam->error_bits, cam->dropped);
 }
 
 static const struct vb2_ops cam_queue_ops = {
@@ -1146,21 +1257,24 @@ static void cam_csi_remove(struct mt6993_cam *cam)
 
 static int cam_csi_add(struct mt6993_cam *cam, struct fwnode_handle *ep, u32 port)
 {
-	struct v4l2_fwnode_endpoint bus = { .bus_type = V4L2_MBUS_CSI2_DPHY };
+	struct v4l2_fwnode_endpoint bus = { .bus_type = V4L2_MBUS_UNKNOWN };
 	struct v4l2_subdev *sd;
 	struct cam_async *asc;
 	struct cam_csi *csi;
 	int ret;
 
 	ret = v4l2_fwnode_endpoint_parse(ep, &bus);
-	if (ret || bus.bus.mipi_csi2.num_data_lanes != 4)
-		return dev_err_probe(cam->dev, -EINVAL, "port %u: only 4 data lanes work\n", port);
+	if (ret || !((bus.bus_type == V4L2_MBUS_CSI2_DPHY && bus.bus.mipi_csi2.num_data_lanes == 4) ||
+		     (bus.bus_type == V4L2_MBUS_CSI2_CPHY && bus.bus.mipi_csi2.num_data_lanes == 3)))
+		return dev_err_probe(cam->dev, -EINVAL, "port %u: only 4 D-PHY lanes or 3 C-PHY trios work\n",
+				     port);
 
 	csi = devm_kzalloc(cam->dev, sizeof(*csi), GFP_KERNEL);
 	if (!csi)
 		return -ENOMEM;
 	csi->cam = cam;
 	csi->port = port;
+	csi->cphy = bus.bus_type == V4L2_MBUS_CSI2_CPHY;
 	cam->csis[port] = csi;
 
 	sd = &csi->sd;

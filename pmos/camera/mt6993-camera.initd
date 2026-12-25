@@ -5,7 +5,7 @@ description="Vivo X300 Pro (MT6993) cameras"
 DIR=${MT6993_MODULES:-/usr/local/lib/mt6993}
 STATE=${MT6993_CAMERA_STATE:-/var/lib/mt6993-camera}
 MODS="mc videodev v4l2-async v4l2-fwnode v4l2-cci videobuf2-common videobuf2-v4l2 videobuf2-memops
-	videobuf2-dma-contig system_heap wl28681-regulator mt6661-ldo-regulator s5kjn1 mt6993-camera"
+	videobuf2-dma-contig system_heap wl28681-regulator mt6661-ldo-regulator s5kjn1 pd2502-camera-sensor mt6993-camera"
 
 depend() {
 	need localmount
@@ -50,6 +50,6 @@ stop() {
 	# Nothing to gain from unloading while the phone goes down, and it must not hold that up.
 	[ "$RC_GOINGDOWN" = YES ] && return 0
 	ebegin "Removing camera drivers"
-	rmmod mt6993_camera s5kjn1
+	rmmod mt6993_camera pd2502_camera_sensor s5kjn1
 	eend $?
 }
