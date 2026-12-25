@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""NFC tags: shows tags held to the back of the phone, and lets the phone act as a tag itself.
+Uses the NFC chip only while it is open."""
+import json, re, sys, time
+import gi
+gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
+from gi.repository import Adw, Gio, GLib, Gtk
+
+APP_ID = 'io.github.EgorGDPS.NfcTags'
+SHARE = ['sudo', '-n', '/usr/local/sbin/nfc-share', '--app']
+NEARD, OM, PROPS = 'org.neard', 'org.freedesktop.DBus.ObjectManager', 'org.freedesktop.DBus.Properties'
+KINDS = {'Type 1': 'Topaz', 'Type 2': 'NTAG or MIFARE Ultralight', 'Type 3': 'FeliCa',
+         'Type 4': 'smart card (bank, transit, ID)', 'Type 5': 'ISO 15693'}
+
+
+class Reader:
+    """The neard service on the system bus. Calls back with (event, path, properties)."""
+    def __init__(self, event):
+        self.bus, self.event, self.adapter, self.on = Gio.bus_get_sync(Gio.BusType.SYSTEM), event, None, False
+        for sig, cb in (('InterfacesAdded', self.added), ('InterfacesRemoved', self.removed)):
+            self.bus.signal_subscribe(NEARD, OM, sig, None, None, 0, cb)
+
+    def call(self, path, iface, method, args=None, done=None):
+        def finish(bus, res):
+            try: r, err = bus.call_finish(res).unpack(), None
+            except GLib.Error as e:
+                Gio.DBusError.strip_remote_error(e); r, err = None, e.message
+            if done: done(r, err)
+        self.bus.call(NEARD, path, iface, method, args, None, 0, 5000, None, finish)
+
+    def start(self):
+        self.on = True
+        def got(r, err):
+            self.adapter = next((p for p, i in (r or ({},))[0].items() if 'org.neard.Adapter' in i), None)
+            if not self.adapter:
+                self.event('error', None, {'text': err or 'No NFC reader found'}); return
+            on = GLib.Variant('(ssv)', ('org.neard.Adapter', 'Powered', GLib.Variant('b', True)))
+            self.call(self.adapter, PROPS, 'Set', on, lambda r, e: self.poll())
+        self.call('/', OM, 'GetManagedObjects', None, got)
+
+    def poll(self, again=True):
+        if not self.on or not self.adapter: return False
+        def done(r, err):
+            if not err: self.event('search', None, {})
+            elif again: self.call(self.adapter, 'org.neard.Adapter', 'StopPollLoop', None, lambda r, e: self.poll(False))
+            else: self.event('error', None, {'text': err})
+        self.call(self.adapter, 'org.neard.Adapter', 'StartPollLoop', GLib.Variant('(s)', ('Initiator',)), done)
+        return False
+
+    def stop(self):
+        self.on = False
+        if self.adapter:
+            try: self.bus.call_sync(NEARD, self.adapter, 'org.neard.Adapter', 'StopPollLoop', None, None, 0, 2000, None)
+            except GLib.Error: pass
+
+    def added(self, c, s, p, i, sig, args):
+        path, ifaces = args.unpack()
+        for name in ('Tag', 'Record'):
+            if 'org.neard.' + name in ifaces: self.event(name.lower(), path, ifaces['org.neard.' + name])
+
+    def removed(self, c, s, p, i, sig, args):
+        path, ifaces = args.unpack()
+        if 'org.neard.Tag' in ifaces:
+            self.event('gone', path, {}); GLib.timeout_add(300, self.poll)
+
+
+def describe(r):
+    """(title, text, link) of one stored record"""
+    kind = r.get('Type', '')
+    if r.get('URI'): return 'Link', r['URI'], r['URI']
+    if r.get('SSID'): return 'Wi-Fi network', r['SSID'], None
+    if 'Representation' in r: return 'Text', r['Representation'], None
+    return kind or 'Record', r.get('MIME', ''), None
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title='NFC Tags', default_width=360, default_height=640)
+        self.pages = Adw.ViewStack()
+        view = Adw.ToolbarView(content=self.pages)
+        view.add_top_bar(Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self.pages, policy=Adw.ViewSwitcherPolicy.WIDE)))
+        self.set_content(view)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=18, margin_bottom=18, margin_start=12, margin_end=12)
+        self.status = Adw.StatusPage(title='Starting…', icon_name='network-wireless-symbolic')
+        self.status.add_css_class('compact'); box.append(self.status)
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18); box.append(self.list)
+        self.page(box, 'read', 'Read', 'edit-find-symbolic')
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=18, margin_bottom=18, margin_start=12, margin_end=12)
+        self.sharing = Adw.StatusPage(icon_name='network-wireless-symbolic'); self.sharing.add_css_class('compact')
+        self.entry = Adw.EntryRow(title='Text or link'); self.entry.connect('changed', lambda e: self.share_state())
+        group = Adw.PreferencesGroup(); group.add(self.entry)
+        self.button = Gtk.Button(halign=Gtk.Align.CENTER); self.button.add_css_class('pill')
+        self.button.connect('clicked', lambda b: self.share_stop() if self.helper else self.share_start())
+        for w in (self.sharing, group, self.button): box.append(w)
+        self.page(box, 'share', 'Share', 'emblem-shared-symbolic')
+        self.helper, self.stopping, self.reads = None, False, 0; self.share_state()
+        self.group, self.empty, self.count = None, None, 0
+        self.reader = Reader(self.event); self.reader.start()
+        self.connect('close-request', self.closed)
+
+    def closed(self, *a):
+        if self.helper: self.share_stop()
+        else: self.reader.stop()
+        return False
+
+    def page(self, box, name, title, icon):
+        self.pages.add_titled_with_icon(Gtk.ScrolledWindow(child=Adw.Clamp(child=box), hscrollbar_policy=Gtk.PolicyType.NEVER), name, title, icon)
+
+    def share_state(self, title=None, text=None):
+        on = self.helper is not None
+        self.sharing.set_title(title or 'Share by tap')
+        self.sharing.set_description(text or 'This phone acts as an NFC tag. Other phones read it by touching its back.')
+        self.button.set_label('Stop' if on else 'Share')
+        (self.button.remove_css_class if on else self.button.add_css_class)('suggested-action')
+        self.entry.set_sensitive(not on); self.button.set_sensitive(on or bool(self.entry.get_text().strip()))
+
+    def share_start(self):
+        t = self.entry.get_text().strip()
+        self.reader.stop(); self.show('Paused', 'The phone is acting as a tag'); self.reads = 0
+        try: p = Gio.Subprocess.new(SHARE, Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE)
+        except GLib.Error as e:
+            self.share_state('Could not start', GLib.markup_escape_text(e.message)); self.reader.start(); return
+        self.helper, self.stopping = p, False; self.share_state('Starting…')
+        what = 'link' if re.match(r'(https?://|tel:|mailto:)\S+$', t) else 'text'
+        try: p.get_stdin_pipe().write_all((json.dumps({what: t}) + '\n').encode(), None)
+        except GLib.Error: pass                              # it ended already, see ended()
+        out = Gio.DataInputStream.new(p.get_stdout_pipe())
+
+        def line(stream, res):
+            try: got = stream.read_line_finish_utf8(res)[0]
+            except GLib.Error: got = None
+            if got is None: return
+            if 'ready' in got and not self.reads: self.share_state('Ready', 'Hold the other phone to the back of this one')
+            elif 'whole note' in got: self.reads += 1; self.share_state('Read', f'{self.reads} time{"s" * (self.reads > 1)}')
+            stream.read_line_async(0, None, line)
+
+        def ended(p, res):
+            p.wait_finish(res); self.helper = None
+            if self.stopping: self.share_state()
+            else: self.share_state('Sharing stopped', 'The NFC chip did not answer')
+            GLib.timeout_add(2000, lambda: self.reader.start() if not self.helper else None)   # neard is starting again
+        out.read_line_async(0, None, line); p.wait_async(None, ended)
+
+    def share_stop(self):
+        self.stopping = True; self.button.set_sensitive(False)
+        try: self.helper.get_stdin_pipe().close(None)       # the helper then hands the chip back
+        except GLib.Error: pass
+
+    def show(self, title, text=''):
+        self.status.set_title(title); self.status.set_description(text)
+
+    def event(self, what, path, p):
+        if what == 'search': self.show('Ready', 'Hold a tag to the back of the phone, near the cameras')
+        elif what == 'error': self.show('NFC is not available', GLib.markup_escape_text(p['text']))
+        elif what == 'gone': self.show('Tag removed')
+        elif what == 'tag':
+            self.count += 1; self.show('Tag found')
+            t = p.get('Type', 'Unknown type')
+            self.group = Adw.PreferencesGroup(title=f'Tag {self.count}', description=time.strftime('%H:%M:%S'))
+            self.row(t, KINDS.get(t, p.get('Protocol', '')) + (', read only' if p.get('ReadOnly') else ''))
+            self.list.prepend(self.group)
+            self.empty = self.row('Nothing readable stored', 'No link, text or other standard content')
+        elif what == 'record' and self.group:
+            if self.empty: self.group.remove(self.empty); self.empty = None
+            title, text, link = describe(p)
+            row = self.row(title, text)
+            if link and re.match(r'https?://', link):
+                b = Gtk.Button(label='Open', valign=Gtk.Align.CENTER)
+                b.connect('clicked', lambda b: Gtk.UriLauncher.new(link).launch(self, None, None)); row.add_suffix(b)
+
+    def row(self, title, text):
+        r = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(text), subtitle_selectable=True)
+        self.group.add(r); return r
+
+
+def main():
+    app = Adw.Application(application_id=APP_ID)
+    app.connect('activate', lambda a: (a.get_active_window() or Window(a)).present())
+    return app.run(sys.argv)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (PD2502) USB devices on the USB-C port (5 V output, host mode)"
+
+depend() {
+	need localmount
+	after modules kmod-sets
+}
+
+start() {
+	ebegin "Loading USB host power driver"
+	grep -q "^mt6379_otg " /proc/modules || insmod /usr/local/lib/mt6993/mt6379_otg.ko
+	eend $?
+}
+
+stop() {
+	ebegin "Removing USB host power driver"
+	rmmod mt6379_otg
+	eend $?
+}

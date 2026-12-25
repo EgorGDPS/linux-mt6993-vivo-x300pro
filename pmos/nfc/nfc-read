@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""nfc-read: print what is stored on NFC tags held to the phone (through neard). Ctrl-C stops it."""
+import sys
+from gi.repository import Gio, GLib, GLibUnix
+
+BUS, NAME = Gio.bus_get_sync(Gio.BusType.SYSTEM), 'org.neard'
+
+def call(path, iface, method, args=None):
+    return BUS.call_sync(NAME, path, iface, method, args, None, 0, 5000, None)
+
+def objects():
+    return call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects').unpack()[0]
+
+def adapter():
+    return next((p for p, i in objects().items() if 'org.neard.Adapter' in i), None)
+
+def stop(path):
+    try:
+        call(path, 'org.neard.Adapter', 'StopPollLoop')
+    except GLib.Error:
+        pass
+
+def poll():
+    path = adapter()
+    if not path:
+        sys.exit('nfc-read: no NFC reader (is the neard service running?)')
+    prop = 'org.freedesktop.DBus.Properties'
+    if not call(path, prop, 'Get', GLib.Variant('(ss)', ('org.neard.Adapter', 'Powered'))).unpack()[0]:
+        call(path, prop, 'Set', GLib.Variant('(ssv)', ('org.neard.Adapter', 'Powered', GLib.Variant('b', True))))
+    for last in (False, True):
+        try:
+            call(path, 'org.neard.Adapter', 'StartPollLoop', GLib.Variant('(s)', ('Initiator',)))
+            break
+        except GLib.Error as e:
+            if last:
+                print('nfc-read: cannot search:', e.message, flush=True)
+            stop(path)  # an earlier search may still be running
+    return False
+
+def added(conn, sender, path, iface, signal, args):
+    path, ifaces = args.unpack()
+    if 'org.neard.Tag' in ifaces:
+        t = ifaces['org.neard.Tag']
+        print('tag:', t.get('Type'), t.get('Protocol'), '(read only)' if t.get('ReadOnly') else '', flush=True)
+    if 'org.neard.Record' in ifaces:
+        r = ifaces['org.neard.Record']
+        print('  %s: %s' % (r.get('Type'), r.get('URI') or r.get('Representation') or r.get('MIME') or '-'), flush=True)
+
+def removed(conn, sender, path, iface, signal, args):
+    if 'org.neard.Tag' in args.unpack()[1]:
+        print('tag gone', flush=True)
+        GLib.timeout_add(300, poll)
+
+OM = 'org.freedesktop.DBus.ObjectManager'
+BUS.signal_subscribe(NAME, OM, 'InterfacesAdded', None, None, 0, added)
+BUS.signal_subscribe(NAME, OM, 'InterfacesRemoved', None, None, 0, removed)
+poll()
+print('hold a tag to the back of the phone', flush=True)
+loop = GLib.MainLoop()
+for sig in (2, 15):
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, loop.quit)
+loop.run()
+if adapter():
+    stop(adapter())

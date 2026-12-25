@@ -1,0 +1,98 @@
+diff --git a/drivers/nfc/nxp-nci/core.c b/drivers/nfc/nxp-nci/core.c
+index 7e5b90e56..49eaf87d6 100644
+--- a/drivers/nfc/nxp-nci/core.c
++++ b/drivers/nfc/nxp-nci/core.c
+@@ -186,14 +186,13 @@ void nxp_nci_remove(struct nci_dev *ndev)
+ 		nxp_nci_fw_work_complete(info, -ESHUTDOWN);
+ 	cancel_work_sync(&info->fw_info.work);
+ 
+-	mutex_lock(&info->info_lock);
++	/* This closes a running device, and nxp_nci_close() takes the lock. */
++	nci_unregister_device(ndev);
+ 
++	mutex_lock(&info->info_lock);
+ 	if (info->phy_ops->set_mode)
+ 		info->phy_ops->set_mode(info->phy_id, NXP_NCI_MODE_COLD);
+-
+-	nci_unregister_device(ndev);
+-	nci_free_device(ndev);
+-
++	info->mode = NXP_NCI_MODE_COLD;
+ 	mutex_unlock(&info->info_lock);
+ }
+ EXPORT_SYMBOL(nxp_nci_remove);
+diff --git a/drivers/nfc/nxp-nci/i2c.c b/drivers/nfc/nxp-nci/i2c.c
+index 9eec67c10..c9522c917 100644
+--- a/drivers/nfc/nxp-nci/i2c.c
++++ b/drivers/nfc/nxp-nci/i2c.c
+@@ -60,16 +60,23 @@ static int nxp_nci_i2c_set_mode(void *phy_id,
+ 
+ static int nxp_nci_i2c_write(void *phy_id, struct sk_buff *skb)
+ {
+-	int r;
++	int r, tries;
+ 	struct nxp_nci_i2c_phy *phy = phy_id;
+ 	struct i2c_client *client = phy->i2c_dev;
+ 
+ 	if (phy->hard_fault != 0)
+ 		return phy->hard_fault;
+ 
++	/*
++	 * A chip in standby does not acknowledge, but wakes up. Retry soon:
++	 * the SN220 goes back to standby if it is left alone for too long.
++	 */
+ 	r = i2c_master_send(client, skb->data, skb->len);
++	for (tries = 0; r < 0 && tries < 10; tries++) {
++		usleep_range(3000, 5000);
++		r = i2c_master_send(client, skb->data, skb->len);
++	}
+ 	if (r < 0) {
+-		/* Retry, chip was in standby */
+ 		msleep(110);
+ 		r = i2c_master_send(client, skb->data, skb->len);
+ 	}
+@@ -336,6 +343,7 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
+ 	if (r < 0) {
+ 		nfc_err(&client->dev, "Unable to register IRQ handler\n");
+ 		nxp_nci_remove(phy->ndev);
++		nci_free_device(phy->ndev);
+ 	}
+ 
+ 	return r;
+@@ -347,6 +355,7 @@ static void nxp_nci_i2c_remove(struct i2c_client *client)
+ 
+ 	nxp_nci_remove(phy->ndev);
+ 	free_irq(client->irq, phy);
++	nci_free_device(phy->ndev);
+ }
+ 
+ static const struct i2c_device_id nxp_nci_i2c_id_table[] = {
+diff --git a/net/nfc/rawsock.c b/net/nfc/rawsock.c
+index f7d7a599f..f9566115c 100644
+--- a/net/nfc/rawsock.c
++++ b/net/nfc/rawsock.c
+@@ -76,6 +76,14 @@ static int rawsock_release(struct socket *sock)
+ 		sk->sk_shutdown |= SEND_SHUTDOWN;
+ 		cancel_work_sync(&nfc_rawsock(sk)->tx_work);
+ 		rawsock_write_queue_purge(sk);
++
++		/* Not from the destructor: the last reference can be dropped by
++		 * the worker that receives the controller's answers, which would
++		 * then wait for itself.
++		 */
++		nfc_deactivate_target(nfc_rawsock(sk)->dev,
++				      nfc_rawsock(sk)->target_idx,
++				      NFC_TARGET_MODE_IDLE);
+ 	}
+ 
+ 	sock_orphan(sk);
+@@ -317,9 +325,6 @@ static void rawsock_destruct(struct sock *sk)
+ 	pr_debug("sk=%p\n", sk);
+ 
+ 	if (sk->sk_state == TCP_ESTABLISHED) {
+-		nfc_deactivate_target(nfc_rawsock(sk)->dev,
+-				      nfc_rawsock(sk)->target_idx,
+-				      NFC_TARGET_MODE_IDLE);
+ 		nfc_put_device(nfc_rawsock(sk)->dev);
+ 	}
+ 

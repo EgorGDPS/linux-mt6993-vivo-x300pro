@@ -642,7 +642,22 @@
 			dr_mode = "peripheral";
 			maximum-speed = "high-speed";
 			mediatek,force-vbus;
+			mediatek,host-on-demand;
+			mediatek,u3p-dis-msk = <1>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
 			status = "disabled";
+
+			usb@16750000 {
+				compatible = "mediatek,mt6993-xhci", "mediatek,mtk-xhci";
+				reg = <0x0 0x16750000 0x0 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 502 IRQ_TYPE_LEVEL_HIGH 0>;
+				phys = <&u2port0 PHY_TYPE_USB2>;
+				clocks = <&cksys_vlp CLK_VLP_F26M_CK>;
+				clock-names = "sys_ck";
+			};
 		};
 
 		usb0cfg_ao_sec: syscon@16790000 {

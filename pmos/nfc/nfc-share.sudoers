@@ -1,0 +1,1 @@
+user ALL=(root) NOPASSWD: /usr/local/sbin/nfc-share --app

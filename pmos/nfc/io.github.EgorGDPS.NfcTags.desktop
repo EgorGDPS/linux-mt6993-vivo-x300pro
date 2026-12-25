@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NFC Tags
+Comment=Read NFC tags and share text or links
+Exec=/usr/local/bin/nfc-tags
+Icon=network-wireless-symbolic
+Categories=Utility;GTK;
+X-Purism-FormFactor=Workstation;Mobile;

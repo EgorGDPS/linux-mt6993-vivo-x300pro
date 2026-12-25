@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (MT6993) NXP SN220 NFC controller"
+
+depend() {
+	need localmount
+	after modules kmod-sets mt6993-periph mt6653-wifi
+	before neard
+}
+
+start() {
+	ebegin "Loading NFC driver"
+	# the NFC core uses rfkill, which the Wi-Fi service normally loads
+	grep -q "^rfkill " /proc/modules || insmod /usr/local/lib/mt6653/rfkill.ko || { eend 1; return 1; }
+	for m in nfc nci nxp-nci nxp-nci_i2c; do
+		grep -q "^$(echo "$m" | tr - _) " /proc/modules && continue
+		insmod "/usr/local/lib/mt6993/$m.ko" || { eend 1; return 1; }
+	done
+	eend 0
+}
+
+stop() {
+	ebegin "Removing NFC driver"
+	rmmod nxp_nci_i2c nxp_nci nci nfc
+	eend $?
+}

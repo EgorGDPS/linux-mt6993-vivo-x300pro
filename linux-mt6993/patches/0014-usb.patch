@@ -1,5 +1,5 @@
 diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
-index ba5a63669..6fef2edbd 100644
+index ba5a63669..af0a27d5b 100644
 --- a/drivers/usb/mtu3/mtu3.h
 +++ b/drivers/usb/mtu3/mtu3.h
 @@ -91,7 +91,7 @@ struct mtu3_request;
@@ -31,6 +31,17 @@ index ba5a63669..6fef2edbd 100644
  	int u2_ports;
  	int u3_ports;
  	int u2p_dis_msk;
+@@ -272,6 +281,10 @@ struct ssusb_mtk {
+ 	struct regmap *uwk;
+ 	u32 uwk_reg_base;
+ 	u32 uwk_vers;
++	/* host role on demand */
++	struct usb_role_switch *demand_sw;
++	struct work_struct demand_work;
++	bool demand_host;
+ };
+ 
+ /**
 diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
 index fc274646f..84e693d23 100644
 --- a/drivers/usb/mtu3/mtu3_core.c
@@ -165,8 +176,30 @@ index e325508bd..0c1ca3e83 100644
  int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg);
  int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg);
  bool ssusb_gadget_ip_sleep_check(struct ssusb_mtk *ssusb);
+diff --git a/drivers/usb/mtu3/mtu3_gadget.c b/drivers/usb/mtu3/mtu3_gadget.c
+index f224f2ee3..d29957138 100644
+--- a/drivers/usb/mtu3/mtu3_gadget.c
++++ b/drivers/usb/mtu3/mtu3_gadget.c
+@@ -534,7 +534,7 @@ static int mtu3_gadget_start(struct usb_gadget *gadget,
+ 	mtu->softconnect = 0;
+ 	mtu->gadget_driver = driver;
+ 
+-	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
++	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL && !mtu->ssusb->is_host)
+ 		mtu3_start(mtu);
+ 
+ 	spin_unlock_irqrestore(&mtu->lock, flags);
+@@ -589,7 +589,7 @@ static int mtu3_gadget_stop(struct usb_gadget *g)
+ 	stop_activity(mtu);
+ 	mtu->gadget_driver = NULL;
+ 
+-	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
++	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL && !mtu->ssusb->is_host)
+ 		mtu3_stop(mtu);
+ 
+ 	spin_unlock_irqrestore(&mtu->lock, flags);
 diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
-index e50e32c27..732a6af2e 100644
+index e50e32c27..a85fd9581 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -13,12 +13,21 @@
@@ -341,12 +374,13 @@ index e50e32c27..732a6af2e 100644
  	ret = ssusb_phy_init(ssusb);
  	if (ret) {
  		dev_err(ssusb->dev, "failed to init phy\n");
-@@ -154,13 +288,19 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -154,13 +288,20 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  		goto phy_err;
  	}
  
-+	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
-+	    IS_ENABLED(CONFIG_USB_MTU3_GADGET))
++	if (!ssusb->is_host &&
++	    (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
++	     IS_ENABLED(CONFIG_USB_MTU3_GADGET)))
 +		ssusb_phy_set_mode(ssusb, PHY_MODE_USB_DEVICE);
 +
  	return 0;
@@ -361,7 +395,7 @@ index e50e32c27..732a6af2e 100644
  	regulator_disable(ssusb->vusb33);
  vusb33_err:
  	return ret;
-@@ -168,10 +308,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+@@ -168,10 +309,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
  
  static void ssusb_rscs_exit(struct ssusb_mtk *ssusb)
  {
@@ -376,7 +410,7 @@ index e50e32c27..732a6af2e 100644
  }
  
  static void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
-@@ -230,12 +372,25 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -230,12 +373,25 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  		return PTR_ERR(ssusb->vusb33);
  	}
  
@@ -408,7 +442,7 @@ index e50e32c27..732a6af2e 100644
  	ret = devm_clk_bulk_get_optional(dev, BULK_CLKS_CNT, clks);
  	if (ret)
  		return ret;
-@@ -253,10 +408,9 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -253,10 +409,9 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  
  	for (i = 0; i < ssusb->num_phys; i++) {
  		ssusb->phys[i] = devm_of_phy_get_by_index(dev, node, i);
@@ -422,7 +456,7 @@ index e50e32c27..732a6af2e 100644
  	}
  
  	ssusb->ippc_base = devm_platform_ioremap_resource_byname(pdev, "ippc");
-@@ -272,6 +426,7 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+@@ -272,6 +427,7 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  		ssusb->dr_mode = USB_DR_MODE_OTG;
  
  	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
@@ -430,18 +464,146 @@ index e50e32c27..732a6af2e 100644
  
  	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
  		goto out;
-@@ -570,6 +725,10 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
+@@ -324,6 +480,107 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+ 	return 0;
+ }
+ 
++/*
++ * Host role on demand. The controller otherwise stays a plain peripheral; the
++ * xHCI device exists only while the host role is selected.
++ */
++static int ssusb_to_device(struct ssusb_mtk *ssusb)
++{
++	int ret;
++
++	ssusb_host_exit(ssusb);
++	ssusb_rscs_exit(ssusb);
++	ssusb->is_host = false;
++	ret = ssusb_rscs_init(ssusb);
++	if (ret)
++		return ret;
++	ssusb_ip_sw_reset(ssusb);
++	ssusb_phy_set_mode(ssusb, PHY_MODE_USB_DEVICE);
++	return ssusb_gadget_restart(ssusb);
++}
++
++static int ssusb_to_host(struct ssusb_mtk *ssusb)
++{
++	int ret;
++
++	ssusb_gadget_shutdown(ssusb);
++	ssusb->is_host = true;
++	/*
++	 * The eUSB2 PHY and its repeater settle on a direction when they are
++	 * powered on, and the controller has to be reset after that.
++	 */
++	ssusb_rscs_exit(ssusb);
++	ret = ssusb_rscs_init(ssusb);
++	if (ret)
++		return ret;
++	ssusb_phy_set_mode(ssusb, PHY_MODE_USB_HOST);
++	ssusb_ip_sw_reset(ssusb);
++	ret = ssusb_host_init(ssusb, ssusb->dev->of_node);
++	if (!ret && ssusb->force_vbus)
++		mtu3_setbits(ssusb->ippc_base, SSUSB_U2_CTRL(0),
++			     SSUSB_U2_PORT_OTG_SEL);
++	if (ret)
++		ssusb_to_device(ssusb);
++	return ret;
++}
++
++static void ssusb_demand_work(struct work_struct *work)
++{
++	struct ssusb_mtk *ssusb = container_of(work, struct ssusb_mtk, demand_work);
++	bool host = READ_ONCE(ssusb->demand_host);
++	int ret;
++
++	if (host == ssusb->is_host)
++		return;
++	ret = host ? ssusb_to_host(ssusb) : ssusb_to_device(ssusb);
++	dev_info(ssusb->dev, "USB role %s: %d\n", host ? "host" : "device", ret);
++}
++
++static int ssusb_demand_set(struct usb_role_switch *sw, enum usb_role role)
++{
++	struct ssusb_mtk *ssusb = usb_role_switch_get_drvdata(sw);
++
++	WRITE_ONCE(ssusb->demand_host, role == USB_ROLE_HOST);
++	queue_work(system_freezable_wq, &ssusb->demand_work);
++	return 0;
++}
++
++static enum usb_role ssusb_demand_get(struct usb_role_switch *sw)
++{
++	struct ssusb_mtk *ssusb = usb_role_switch_get_drvdata(sw);
++
++	return ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
++}
++
++static int ssusb_demand_init(struct ssusb_mtk *ssusb)
++{
++	struct usb_role_switch_desc desc = {
++		.set = ssusb_demand_set,
++		.get = ssusb_demand_get,
++		.fwnode = dev_fwnode(ssusb->dev),
++		.driver_data = ssusb,
++		.allow_userspace_control = true,
++	};
++
++	INIT_WORK(&ssusb->demand_work, ssusb_demand_work);
++	if (!IS_ENABLED(CONFIG_USB_MTU3_DUAL_ROLE) ||
++	    ssusb->dr_mode != USB_DR_MODE_PERIPHERAL ||
++	    !device_property_read_bool(ssusb->dev, "mediatek,host-on-demand"))
++		return 0;
++	ssusb->demand_sw = usb_role_switch_register(ssusb->dev, &desc);
++	return PTR_ERR_OR_ZERO(ssusb->demand_sw);
++}
++
++static void ssusb_demand_exit(struct ssusb_mtk *ssusb)
++{
++	if (IS_ERR_OR_NULL(ssusb->demand_sw))
++		return;
++	usb_role_switch_unregister(ssusb->demand_sw);
++	cancel_work_sync(&ssusb->demand_work);
++	if (ssusb->is_host)
++		ssusb_to_device(ssusb);
++}
++
+ static int mtu3_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *node = pdev->dev.of_node;
+@@ -434,6 +691,10 @@ static int mtu3_probe(struct platform_device *pdev)
+ 	pm_runtime_put_autosuspend(dev);
+ 	pm_runtime_forbid(dev);
+ 
++	ret = ssusb_demand_init(ssusb);
++	if (ret)
++		dev_warn(dev, "no host role: %d\n", ret);
++
+ 	return 0;
+ 
+ host_exit:
+@@ -455,6 +716,7 @@ static void mtu3_remove(struct platform_device *pdev)
+ 	struct ssusb_mtk *ssusb = platform_get_drvdata(pdev);
+ 
+ 	pm_runtime_get_sync(&pdev->dev);
++	ssusb_demand_exit(ssusb);
+ 
+ 	switch (ssusb->dr_mode) {
+ 	case USB_DR_MODE_PERIPHERAL:
+@@ -570,6 +832,11 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
  	if (ret)
  		goto phy_err;
  
-+	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
-+	    IS_ENABLED(CONFIG_USB_MTU3_GADGET))
++	if (!ssusb->is_host &&
++	    (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
++	     IS_ENABLED(CONFIG_USB_MTU3_GADGET)))
 +		ssusb_phy_set_mode(ssusb, PHY_MODE_USB_DEVICE);
 +
  	return resume_ip_and_ports(ssusb, msg);
  
  phy_err:
-@@ -578,13 +737,38 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
+@@ -578,13 +845,41 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
  	return ret;
  }
  
@@ -454,6 +616,9 @@ index e50e32c27..732a6af2e 100644
  static int __maybe_unused mtu3_suspend(struct device *dev)
  {
 +	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
++
++	if (ssusb->demand_sw && ssusb->is_host)
++		return -EBUSY;	/* powering a USB device */
 +
 +	if (ssusb_loses_state(ssusb)) {
 +		ssusb_gadget_shutdown(ssusb);
@@ -480,7 +645,7 @@ index e50e32c27..732a6af2e 100644
  	return mtu3_resume_common(dev, PMSG_SUSPEND);
  }
  
-@@ -613,6 +797,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
+@@ -613,6 +908,7 @@ static const struct dev_pm_ops mtu3_pm_ops = {
  #define DEV_PM_OPS (IS_ENABLED(CONFIG_PM) ? &mtu3_pm_ops : NULL)
  
  static const struct of_device_id mtu3_of_match[] = {

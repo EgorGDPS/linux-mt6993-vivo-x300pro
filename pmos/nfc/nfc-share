@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""nfc-share: act as a read-only NFC Forum Type 4 tag with a text or a link.
+nfc-share [--seconds N] TEXT | --link URL        (root; N = 0: until stopped; takes the reader away from neard meanwhile)
+nfc-share --app: for the NFC Tags app: takes {"text": ...} or {"link": ...} as one line on stdin and
+stops when stdin is closed."""
+import fcntl, json, os, signal, struct, sys, threading, time
+
+DRV, CLIENT = '/sys/bus/i2c/drivers/nxp-nci_i2c/', '2-0028'
+VEN, IRQ, ADDR = 19, 15, 0x28
+
+
+def message(text=None, link=None):
+    if link:
+        kinds = {'https://www.': 2, 'http://www.': 1, 'https://': 4, 'http://': 3, 'tel:': 5, 'mailto:': 6}
+        pre = next((k for k in kinds if link.startswith(k)), '')
+        kind, body = b'U', bytes([kinds.get(pre, 0)]) + link[len(pre):].encode()
+    else:
+        kind, body = b'T', b'\x02en' + text.encode()
+    if len(body) < 256: return bytes([0xd1, 1, len(body)]) + kind + body
+    return bytes([0xc1, 1]) + struct.pack('>I', len(body)) + kind + body
+
+
+class Tag:
+    """The Type 4 tag application: answers one command at a time."""
+    APP = bytes.fromhex('d2760000850101')
+
+    def __init__(self, ndef):
+        if len(ndef) > 8000: raise ValueError('too long')
+        cc = struct.pack('>HBHHBBHHBB', 15, 0x20, 0xf6, 0xf6, 4, 6, 0xe104, len(ndef) + 2, 0, 0xff)
+        self.files = {0xe103: cc, 0xe104: struct.pack('>H', len(ndef)) + ndef}
+        self.reset()
+
+    def reset(self): self.app, self.file, self.read = False, None, 0
+
+    def answer(self, c):
+        if len(c) < 4 or c[0] != 0: return b'\x6e\x00'
+        ins, p1, p2 = c[1:4]
+        if ins == 0xa4 and len(c) >= 5:
+            d = c[5:5 + c[4]]
+            if p1 == 4:
+                self.app, self.file = d == self.APP, None
+                return b'\x90\x00' if self.app else b'\x6a\x82'
+            if p1 == 0 and self.app and len(d) == 2 and struct.unpack('>H', d)[0] in self.files:
+                self.file = struct.unpack('>H', d)[0]
+                return b'\x90\x00'
+            return b'\x6a\x82'
+        if ins == 0xb0:
+            if self.file is None: return b'\x69\x86'
+            f, at, n = self.files[self.file], p1 << 8 | p2, (c[4] or 256) if len(c) > 4 else 256
+            if at >= len(f): return b'\x6b\x00'
+            out = f[at:at + min(n, 0xf6)]
+            if self.file == 0xe104: self.read = max(self.read, at + len(out))
+            return out + b'\x90\x00'
+        return b'\x6d\x00'
+
+    def complete(self): return self.read >= len(self.files[0xe104])
+
+
+class Chip:
+    """The SN220 without the kernel driver."""
+    def __init__(self):
+        self.gpio = os.open('/dev/gpiochip0', os.O_RDWR)
+        self.irq, self.ven = self.line(IRQ, 1 << 2), self.line(VEN, 1 << 3)
+        self.i2c = os.open('/dev/i2c-2', os.O_RDWR); fcntl.ioctl(self.i2c, 0x0703, ADDR)
+
+    def line(self, n, flags):
+        r = bytearray(592)                      # struct gpio_v2_line_request
+        struct.pack_into('I', r, 0, n); r[256:265] = b'nfc-share'
+        struct.pack_into('Q', r, 288, flags); struct.pack_into('I', r, 560, 1)
+        fcntl.ioctl(self.gpio, 0xc250b407, r)
+        return struct.unpack_from('i', r, 588)[0]
+
+    def power(self, on): fcntl.ioctl(self.ven, 0xc010b40f, struct.pack('QQ', on, 1)); time.sleep(0.02)
+    def close(self):                            # the kernel driver needs the lines back
+        self.power(0)
+        for f in (self.irq, self.ven, self.i2c, self.gpio): os.close(f)
+
+    def waiting(self): return struct.unpack('QQ', fcntl.ioctl(self.irq, 0xc010b40e, struct.pack('QQ', 0, 1)))[0] & 1
+
+    def send(self, d):
+        for i in range(12):
+            try: os.write(self.i2c, d); return
+            except OSError:
+                if i == 11: raise
+                time.sleep(0.004)
+
+    def recv(self, timeout):
+        end = time.time() + timeout
+        while not self.waiting():
+            if time.time() > end: return None
+            time.sleep(0.0005 if timeout < 5 else 0.002)
+        h = self.read(3)
+        return h + (self.read(h[2]) if h[2] else b'') if h else None
+
+    def read(self, n):
+        for i in range(12):                     # it does not answer while it wakes up
+            try: return os.read(self.i2c, n)
+            except OSError:
+                if not self.waiting(): return None
+                if i == 11: raise
+                time.sleep(0.002)
+
+    def cmd(self, hexs, what):
+        d = bytes.fromhex(hexs); self.send(d); end = time.time() + 1
+        while time.time() < end:
+            r = self.recv(0.5)
+            if r and r[0] == d[0] + 0x20 and r[1] == d[1]:
+                if r[3] != 0: raise RuntimeError(f'{what}: chip says {r[3:].hex()}')
+                return r
+        raise RuntimeError(what + ': no answer')
+
+
+def share_once(tag, end, say=lambda s: print(time.strftime('%H:%M:%S'), s, flush=True)):
+    chip = Chip(); done = 0
+    try:
+        chip.power(0); chip.power(1)
+        chip.cmd('20000101', 'reset'); chip.recv(0.3)
+        chip.cmd('2001020000', 'start')
+        chip.cmd('2f0200', 'extensions')
+        # listen as NFC-A, ISO-DEP capable; report the field of other readers
+        chip.cmd('20020a03' '310100' '320120' '800101', 'settings')
+        chip.cmd('21000401040202', 'mapping')
+        chip.cmd('210107' '0001' '0103000104', 'routing')
+        chip.cmd('210303018001', 'listen')
+        say('ready: hold the other phone to the back of this one')
+        buf = b''
+        while time.time() < end:
+            p = chip.recv(min(4, max(0.1, end - time.time())))
+            if not p: continue
+            if p[0] & 0xef == 0x00:                          # data from the reader
+                buf += p[3:]
+                if p[0] & 0x10: continue
+                a = tag.answer(buf); say(f'command {buf[:5].hex()} -> {len(a) - 2} bytes, {a[-2:].hex()}'); buf = b''
+                for i in range(0, len(a), 250):
+                    part = a[i:i + 250]
+                    chip.send(bytes([0x10 if i + 250 < len(a) else 0, 0, len(part)]) + part)
+                if tag.complete(): done += 1; tag.read = 0; say('the whole note was read')
+            elif p[:2] == b'\x61\x07': pass                   # field on or off
+            elif p[:2] == b'\x61\x05': tag.reset(); buf = b''; say(f'reader connected (interface {p[4]}, protocol {p[5]}, mode {p[6]:#x})')
+            elif p[:2] == b'\x61\x06':
+                say('reader gone')
+                if p[3] == 0: chip.cmd('210303018001', 'listen')
+            elif p[0] == 0x60 and p[1] != 6: say('chip: ' + p.hex())
+    finally:
+        chip.close()
+    return done
+
+
+def share(tag, seconds):
+    end, n, bad = time.time() + seconds if seconds else float('inf'), 0, 0
+    while time.time() < end:
+        t = time.time()
+        try: n += share_once(tag, end)
+        except (OSError, RuntimeError) as e:
+            bad = bad + 1 if time.time() - t < 5 else 1
+            print(time.strftime('%H:%M:%S'), 'starting the chip again:', e, flush=True)
+            if bad == 5: raise
+            tag.reset(); time.sleep(0.2)
+    return n
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))       # hand the chip back
+    a = sys.argv[1:]; seconds = 60
+    if a == ['--app']:
+        want = json.loads(sys.stdin.buffer.readline(20000)); seconds = 0
+        a = ['--link', str(want['link'])] if want.get('link') else ['--', str(want['text'])]
+        def watch():
+            while os.read(0, 4096): pass
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=watch, daemon=True).start()
+    if a[:1] == ['--seconds']: seconds, a = int(a[1]), a[2:]
+    link = a[1] if a[:1] == ['--link'] and len(a) == 2 else None
+    if a[:1] == ['--']: a = a[1:]
+    elif a and a[0].startswith('--') and not link: a = []
+    if not a: sys.exit(__doc__)
+    tag = Tag(message(link=link) if link else message(' '.join(a)))
+    neard = os.system('rc-service -q neard status >/dev/null 2>&1') == 0
+    bound = os.path.exists(DRV + CLIENT)
+    try:
+        if neard: os.system('rc-service -q neard stop')
+        if bound:
+            with open(DRV + 'unbind', 'w') as f: f.write(CLIENT)
+        n = share(tag, seconds)
+    finally:                                                    # also when stopped half way
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if not os.path.exists(DRV + CLIENT):
+            with open(DRV + 'bind', 'w') as f: f.write(CLIENT)
+        if neard: os.system('rc-service -q neard start')
+    print('read', n, 'times'); return 0 if n else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

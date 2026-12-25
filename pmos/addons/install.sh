@@ -52,6 +52,11 @@ for f in mt6993-heal gauge-save fast-charge; do put 755 services/$f /usr/local/s
 put 755 services/hbm-perms.start /etc/local.d/hbm-perms.start
 put 755 app/sun-mode-toggle /usr/local/bin/sun-mode-toggle
 put 644 app/sun-mode.desktop /usr/share/applications/sun-mode.desktop
+for f in nfc-read nfc-tags; do put 755 app/$f /usr/local/bin/$f; done
+put 644 app/io.github.EgorGDPS.NfcTags.desktop /usr/share/applications/io.github.EgorGDPS.NfcTags.desktop
+put 755 app/nfc-share /usr/local/sbin/nfc-share
+put 440 app/nfc-share.sudoers /etc/sudoers.d/z-nfc-share
+put 644 app/neard-users.conf /usr/share/dbus-1/system.d/neard-users.conf
 put 755 app/modem-status /usr/local/bin/modem-status
 put 755 app/mt6993-callaudio /usr/local/bin/mt6993-callaudio
 put 755 app/mt6993-modem-start /usr/local/sbin/mt6993-modem-start

@@ -25,6 +25,8 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | CPU frequency scaling, idle | all three core groups; [`cpu-cap`](pmos/system/cpu-cap.initd) keeps the middle cores at 3.0 GHz and the big one at 3.2 GHz: at full speed one core passes 90 °C in half a second |
 | ✅ | Thermal limits | CPU slows from 60 °C and again from 75 °C, and with a warm battery |
 | ✅ | Hardware clock (RTC) | keeps time, alarms wake the phone from suspend |
+| ✅ | NFC | reads tags and can act as a text or link tag itself, with the "NFC Tags" app; cannot imitate amiibo or MIFARE Classic cards; reading stored text and links from real tags is not tested; see [pmos/nfc](pmos/nfc) |
+| ✅ | USB host (OTG) | powers a plugged-in device with 5 V (up to 0.8 A) and talks to it at USB 2 speed; tried with one device, not with sticks or hubs; see [files/usb-host](files/usb-host) |
 | ✅ | Vibration, torch | not tried by hand at EL1 |
 
 ## Partial
@@ -47,6 +49,4 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | | Feature | Notes |
 |---|---|---|
 | ❌ | Cameras | not ported |
-| ❌ | NFC | not ported |
 | ❌ | GPS / GNSS | not usable |
-| ❌ | USB host (OTG) | not set up |

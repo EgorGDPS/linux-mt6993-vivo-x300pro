@@ -40,6 +40,30 @@
 		#size-cells = <0>;
 	};
 
+	/* NXP SN220 NFC controller and vibration motor driver on the I2C3 pads. */
+	i2c-nfc {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 71 GPIO_OPEN_DRAIN>;
+		scl-gpios = <&pio 70 GPIO_OPEN_DRAIN>;
+		i2c-gpio,delay-us = <2>;
+		i2c-gpio,timeout-ms = <100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nfc@28 {
+			compatible = "nxp,sn220", "nxp,nxp-nci-i2c";
+			reg = <0x28>;
+			interrupts-extended = <&pio 15 IRQ_TYPE_LEVEL_HIGH>;
+			enable-gpios = <&pio 19 GPIO_ACTIVE_HIGH>;
+		};
+
+		haptic@5a {
+			compatible = "awinic,aw86938s";
+			reg = <0x5a>;
+			reset-gpios = <&pio 141 GPIO_ACTIVE_LOW>;
+		};
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -177,6 +201,11 @@
 };
 
 &mt6379 {
+	usb-source {
+		compatible = "vivo,pd2502-mt6379-otg";
+		usb-controller = <&usb0>;
+	};
+
 	tcpc {
 		compatible = "vivo,pd2502-mt6379-tcpc";
 
