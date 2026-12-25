@@ -157,7 +157,7 @@
 			vddd-supply = <&camera_wide_vddd>;
 			vdda-supply = <&camera_wide_vdda>;
 			orientation = <1>;
-			rotation = <90>;
+			rotation = <270>;
 
 			port {
 				camera_wide_out: endpoint {

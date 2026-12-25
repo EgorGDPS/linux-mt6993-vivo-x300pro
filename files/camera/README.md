@@ -1,7 +1,8 @@
 # Cameras
 
 The front camera (Samsung S5KJN1) works in camera apps: 4080x3072 at 30 frames per second.
-The ultrawide is detected (its I2C address is 0x2d, not the 0x36 of the stock device tree) but not tested further yet.
+The ultrawide shows a picture in the camera app and is not tested further (its I2C address is 0x2d, not the 0x36 of
+the stock device tree).
 The main and telephoto cameras are not done.
 
 - `mt6993-camera.c` receives the picture from the sensor and writes it to memory, one 16-bit word per pixel.

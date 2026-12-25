@@ -50,4 +50,4 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 
 | | Feature | Notes |
 |---|---|---|
-| ❌ | Ultrawide, main and telephoto cameras | the ultrawide is detected, taking pictures is not tested yet; main and telephoto are not ported |
+| ❌ | Ultrawide, main and telephoto cameras | the ultrawide shows a picture in the camera app, not tested further; main and telephoto are not ported |
