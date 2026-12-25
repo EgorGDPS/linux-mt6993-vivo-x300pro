@@ -33,3 +33,15 @@ Checked with the sensor's colour bars: every pixel arrives unchanged. The 8160x6
 
 MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
 `OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6993`, branch `oneplus/mt6993_b_16.0_ace_6_ultra`.
+
+## Colours
+
+libcamera's own `s5kjn1.yaml` was measured on another phone. vivo's matrices for this one are in
+`/odm/lib64/libc.vivo.<SENSOR>PD2502_MIPI_RAW.chromatix.ccm.so` (Android, needs root to read). They are vivo's
+data, so they are not in this repository; `pmos/camera/ccm2yaml.py` turns your own copy into a libcamera file:
+
+    ccm2yaml.py libc.vivo.S5KJN1WIDEPD2502_MIPI_RAW.chromatix.ccm.so \
+                libc.vivo.S5KJN1FRONTPD2502_MIPI_RAW.chromatix.ccm.so > s5kjn1.yaml
+
+Put it in `/etc/libcamera/ipa/softisp/` on the phone. The front and ultrawide cameras share one file, because
+libcamera chooses it by sensor model; the script writes the average of the two.
