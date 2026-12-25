@@ -2,4 +2,9 @@
 export WLR_RENDERER=gles2
 export PAN_MESA_DEBUG=noafbc,nocrc
 export XDG_CURRENT_DESKTOP=Phosh:GNOME
+# Phosh starts on its lock screen without telling logind, and the fingerprint
+# service only listens while the session is marked as locked. Phosh clears it.
+timeout 3 gdbus call --system -d org.freedesktop.login1 \
+	-o "/org/freedesktop/login1/session/${XDG_SESSION_ID:-auto}" \
+	-m org.freedesktop.login1.Session.SetLockedHint true >/dev/null 2>&1
 exec /usr/bin/phosh-session >/tmp/phosh-session.log 2>&1
