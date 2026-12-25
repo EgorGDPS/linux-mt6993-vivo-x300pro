@@ -117,7 +117,7 @@ class FastCharge:
         self.p, self.base = phone, None
         self.wide = self.fast = False
         self.fault = None       # reason, kept until the charger is unplugged
-        self.strong = self.errors = 0
+        self.strong = self.errors = self.weak = 0
         self.gone = None
 
     def close(self):
@@ -157,7 +157,9 @@ class FastCharge:
             self.strong += 1
             if self.strong < 2:
                 return 1
-            self.strong, self.gone = 0, None
+            if not self.close():        # left over from the last charger, see below
+                return 3
+            self.strong, self.weak, self.gone = 0, 0, None
             try:
                 p.load()
             except (OSError, subprocess.CalledProcessError) as e:
@@ -171,13 +173,22 @@ class FastCharge:
             if self.gone is None:
                 self.gone = p.now()
             self.close()
-            if p.now() - self.gone > 8 and not self.wide:
+            if p.now() - self.gone > 8:
+                # The pump may not answer without power. The driver must go anyway, or it
+                # talks to whatever is plugged in next; the switch is set back before the
+                # next fast charge.
                 p.unload()
                 p.log('unplugged')
                 self.fault = self.gone = None
                 return 3
             return 1
         self.gone = None
+        # Swapped for a PC before the 8 seconds were over.
+        self.weak = self.weak + 1 if st['mv'] < 6000 and st['lim'] <= 500 else 0
+        if self.weak >= 15:
+            self.give_up('this is not a fast charger')
+            p.unload()
+            return 3
         if st['health'] != 'Good':
             self.give_up('battery health ' + st['health'])
         elif st['mv'] > 9600:
