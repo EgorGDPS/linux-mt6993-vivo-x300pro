@@ -1,22 +1,32 @@
 diff --git a/drivers/input/touchscreen/goodix_berlin_core.c b/drivers/input/touchscreen/goodix_berlin_core.c
-index c2d5b8929..3ed45d162 100644
+index c2d5b8929..9ea663df0 100644
 --- a/drivers/input/touchscreen/goodix_berlin_core.c
 +++ b/drivers/input/touchscreen/goodix_berlin_core.c
-@@ -29,10 +29,13 @@
+@@ -24,16 +24,23 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/bitmap.h>
++#include <linux/devm-helpers.h>
+ #include <linux/export.h>
+ #include <linux/gpio/consumer.h>
  #include <linux/input.h>
  #include <linux/input/mt.h>
  #include <linux/input/touchscreen.h>
 +#include <linux/math64.h>
 +#include <linux/minmax.h>
++#include <linux/mutex.h>
  #include <linux/property.h>
  #include <linux/regmap.h>
  #include <linux/regulator/consumer.h>
  #include <linux/sizes.h>
 +#include <linux/slab.h>
  #include <linux/unaligned.h>
++#include <linux/workqueue.h>
  
  #include "goodix_berlin.h"
-@@ -58,6 +61,28 @@
+ 
+@@ -58,6 +65,32 @@
  
  #define GOODIX_BERLIN_IC_INFO_MAX_LEN		SZ_1K
  
@@ -42,10 +52,14 @@ index c2d5b8929..3ed45d162 100644
 +module_param(thp_hold_min, int, 0644);
 +MODULE_PARM_DESC(thp_hold_min, "signal needed to keep a contact");
 +
++static unsigned int thp_release_ms;
++module_param(thp_release_ms, uint, 0644);
++MODULE_PARM_DESC(thp_release_ms, "keep a lost contact this long, so that one weak scan is not a second tap (0: off, at most 50)");
++
  #define GOODIX_BERLIN_CHECKSUM_SIZE		sizeof(u16)
  
  struct goodix_berlin_fw_version {
-@@ -174,6 +199,14 @@ struct goodix_berlin_core {
+@@ -174,6 +207,19 @@ struct goodix_berlin_core {
  
  	/* Runtime parameters extracted from IC_INFO buffer  */
  	u32 touch_data_addr;
@@ -57,10 +71,15 @@ index c2d5b8929..3ed45d162 100644
 +	u8 *thp_buf;
 +	s16 *thp_cells;
 +	size_t thp_buf_len;
++	/* Contacts that are gone but not yet reported as lifted */
++	struct mutex thp_lock;
++	struct delayed_work thp_release_work;
++	unsigned long thp_lost_at[GOODIX_BERLIN_MAX_TOUCH];
++	DECLARE_BITMAP(thp_lost, GOODIX_BERLIN_MAX_TOUCH);
  
  	const struct goodix_berlin_ic_data *ic_data;
  
-@@ -329,9 +362,11 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
+@@ -329,9 +375,11 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
  	offset += sizeof(struct goodix_berlin_ic_info_feature);
  
  	/* IC_INFO Parameters, variable width structure */
@@ -74,7 +93,7 @@ index c2d5b8929..3ed45d162 100644
  
  #define ADVANCE_LE16_PARAMS()				\
  	do {						\
-@@ -349,6 +384,32 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
+@@ -349,6 +397,32 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
  
  	misc = (struct goodix_berlin_ic_info_misc *)&data[offset];
  	cd->touch_data_addr = le32_to_cpu(misc->touch_data_addr);
@@ -107,7 +126,7 @@ index c2d5b8929..3ed45d162 100644
  
  	return 0;
  
-@@ -514,6 +575,252 @@ static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
+@@ -514,6 +588,342 @@ static int goodix_berlin_request_handle_reset(struct goodix_berlin_core *cd)
  	return 0;
  }
  
@@ -286,8 +305,96 @@ index c2d5b8929..3ed45d162 100644
 +	return n_peaks;
 +}
 +
++/* End a frame. @seen: slots reported in it. Contacts lost just now stay down a little longer. */
++static void goodix_berlin_thp_sync(struct goodix_berlin_core *cd, const unsigned long *seen)
++{
++	unsigned long grace = msecs_to_jiffies(min(READ_ONCE(thp_release_ms), 50U));
++	unsigned long wait = 0;
++	int i;
++
++	for (i = 0; i < GOODIX_BERLIN_MAX_TOUCH; i++) {
++		unsigned long age;
++
++		if (test_bit(i, seen) || !input_mt_is_active(&cd->input_dev->mt->slots[i])) {
++			__clear_bit(i, cd->thp_lost);
++			continue;
++		}
++		if (!__test_and_set_bit(i, cd->thp_lost))
++			cd->thp_lost_at[i] = jiffies;
++		age = jiffies - cd->thp_lost_at[i];
++		if (age >= grace) {
++			__clear_bit(i, cd->thp_lost);
++			continue;	/* input_mt_sync_frame() lifts it */
++		}
++		input_mt_slot(cd->input_dev, i);
++		input_mt_report_slot_state(cd->input_dev, MT_TOOL_FINGER, true);
++		wait = wait ? min(wait, grace - age) : grace - age;
++	}
++	input_mt_sync_frame(cd->input_dev);
++	input_sync(cd->input_dev);
++
++	/* The controller sends nothing more once all fingers are up. */
++	if (wait)
++		mod_delayed_work(system_highpri_wq, &cd->thp_release_work, wait);
++}
++
++/* A frame without news from the controller, to lift contacts whose time is over */
++static void goodix_berlin_thp_lift(struct goodix_berlin_core *cd)
++{
++	DECLARE_BITMAP(seen, GOODIX_BERLIN_MAX_TOUCH);
++	int i;
++
++	if (bitmap_empty(cd->thp_lost, GOODIX_BERLIN_MAX_TOUCH))
++		return;
++	/* Fingers that are still down keep their state until the next scan. */
++	bitmap_complement(seen, cd->thp_lost, GOODIX_BERLIN_MAX_TOUCH);
++	for (i = 0; i < GOODIX_BERLIN_MAX_TOUCH; i++) {
++		if (!test_bit(i, seen) || !input_mt_is_active(&cd->input_dev->mt->slots[i]))
++			continue;
++		input_mt_slot(cd->input_dev, i);
++		input_mt_report_slot_state(cd->input_dev, MT_TOOL_FINGER, true);
++	}
++	goodix_berlin_thp_sync(cd, seen);
++}
++
++static void goodix_berlin_thp_release(struct work_struct *work)
++{
++	struct goodix_berlin_core *cd = container_of(to_delayed_work(work),
++						     struct goodix_berlin_core, thp_release_work);
++
++	guard(mutex)(&cd->thp_lock);
++	goodix_berlin_thp_lift(cd);
++}
++
++/* A new finger beside a lost contact is another tap, not the old one moving: lift that first. */
++static void goodix_berlin_thp_lift_far(struct goodix_berlin_core *cd,
++				       const struct input_mt_pos *pos, int n_pts)
++{
++	bool lift = false;
++	int i, j;
++
++	for_each_set_bit(i, cd->thp_lost, GOODIX_BERLIN_MAX_TOUCH) {
++		struct input_mt_slot *slot = &cd->input_dev->mt->slots[i];
++
++		for (j = 0; j < n_pts; j++) {
++			int dx = pos[j].x - input_mt_get_value(slot, ABS_MT_POSITION_X);
++			int dy = pos[j].y - input_mt_get_value(slot, ABS_MT_POSITION_Y);
++
++			if (dx * dx + dy * dy <= GOODIX_THP_HOLD_RADIUS * GOODIX_THP_HOLD_RADIUS)
++				break;
++		}
++		if (n_pts && j == n_pts) {
++			cd->thp_lost_at[i] = jiffies - msecs_to_jiffies(50);
++			lift = true;
++		}
++	}
++	if (lift)
++		goodix_berlin_thp_lift(cd);
++}
++
 +static void goodix_berlin_thp_handler(struct goodix_berlin_core *cd)
 +{
++	DECLARE_BITMAP(seen, GOODIX_BERLIN_MAX_TOUCH) = { };
 +	struct input_mt_pos pos[GOODIX_BERLIN_MAX_TOUCH];
 +	u8 major[GOODIX_BERLIN_MAX_TOUCH];
 +	bool weak[GOODIX_BERLIN_MAX_TOUCH];
@@ -315,6 +422,8 @@ index c2d5b8929..3ed45d162 100644
 +					     cd->sen_num, &cd->props,
 +					     pos, major, weak);
 +
++	guard(mutex)(&cd->thp_lock);
++	goodix_berlin_thp_lift_far(cd, pos, n_pts);
 +	error = input_mt_assign_slots(cd->input_dev, slots, pos, n_pts,
 +				      GOODIX_THP_SLOT_DMAX);
 +	if (error) {
@@ -351,16 +460,16 @@ index c2d5b8929..3ed45d162 100644
 +		touchscreen_report_pos(cd->input_dev, &cd->props,
 +				       pos[i].x, pos[i].y, true);
 +		input_report_abs(cd->input_dev, ABS_MT_TOUCH_MAJOR, major[i]);
++		__set_bit(slots[i], seen);
 +	}
 +
-+	input_mt_sync_frame(cd->input_dev);
-+	input_sync(cd->input_dev);
++	goodix_berlin_thp_sync(cd, seen);
 +}
 +
  static irqreturn_t goodix_berlin_irq(int irq, void *data)
  {
  	struct goodix_berlin_core *cd = data;
-@@ -565,8 +872,11 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
+@@ -565,8 +975,11 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
  		goto out;
  	}
  
@@ -373,7 +482,7 @@ index c2d5b8929..3ed45d162 100644
  
  	if (!goodix_berlin_checksum_valid((u8 *)&cd->event.hdr,
  					  GOODIX_BERLIN_HEADER_SIZE)) {
-@@ -633,11 +943,12 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
+@@ -633,11 +1046,12 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
  	 * resolution does not matter much since we set INPUT_PROP_DIRECT.
  	 * Set it to 10 to ensure userspace isn't off by an order of magnitude.
  	 */
@@ -389,3 +498,15 @@ index c2d5b8929..3ed45d162 100644
  	if (error)
  		return error;
  
+@@ -789,6 +1203,11 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
+ 		return error;
+ 	}
+ 
++	mutex_init(&cd->thp_lock);
++	error = devm_delayed_work_autocancel(dev, &cd->thp_release_work, goodix_berlin_thp_release);
++	if (error)
++		return error;
++
+ 	error = devm_request_threaded_irq(dev, cd->irq, NULL, goodix_berlin_irq,
+ 					  IRQF_ONESHOT, "goodix-berlin", cd);
+ 	if (error) {
