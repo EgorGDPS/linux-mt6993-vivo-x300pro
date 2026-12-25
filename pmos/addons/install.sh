@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the PD2502 add-ons on the phone: Wi-Fi, Bluetooth, sound,
-# vibration, torch, sensors, SMS and calls, fingerprint, GPS, power and fast charging.
+# vibration, torch, sensors, SMS and calls, fingerprint, GPS, camera, power and fast charging.
 # Run as root from the unpacked folder. Writes files only, never partitions.
 # DESTDIR=/some/folder installs there instead, to have a look first.
 set -eu
@@ -79,6 +79,11 @@ put 755 gps/shim.so /var/lib/mt6993-gps/root/system/shim.so
 put 755 gps/mt6993-gnssd /usr/local/libexec/mt6993-gnssd
 put 755 gps/mt6993-gnss.initd /etc/init.d/mt6993-gnss
 put 644 gps/50-mt6993-gnss.conf /etc/geoclue/conf.d/50-mt6993-gnss.conf
+# camera
+put 755 camera/mt6993-camera.initd /etc/init.d/mt6993-camera
+put 644 camera/configuration.yaml /etc/libcamera/configuration.yaml
+put 644 camera/50-camera-only.conf /etc/wireplumber/wireplumber.conf.d/50-camera-only.conf
+put 644 camera/70-mt6993-camera.rules /etc/udev/rules.d/70-mt6993-camera.rules
 mkdir -p "$D/root/modem/fs"
 
 [ -d "$BK" ] && echo "old versions are in $BK"

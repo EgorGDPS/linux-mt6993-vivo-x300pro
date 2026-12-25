@@ -920,6 +920,12 @@
 					compatible = "mediatek,mt6661";
 					reg = <0x3 0x0>;
 				};
+
+				mt6661_5: pmic@5 {
+					compatible = "mediatek,mt6661-ldo";
+					reg = <0x5 0x0>;
+					status = "disabled";
+				};
 			};
 
 			spmi_m: spmi@2000 {
@@ -1067,6 +1073,24 @@
 			      <0x0 0x051c0130 0x0 0x120>,
 			      <0x0 0x051c0250 0x0 0x120>;
 			#performance-domain-cells = <1>;
+		};
+
+		/* CSI-2 port 2, CAMSV A */
+		camera: camera@3a600000 {
+			compatible = "mediatek,mt6993-camera";
+			reg = <0x0 0x3a600000 0x0 0xa000>,
+			      <0x0 0x3a400000 0x0 0x3000>,
+			      <0x0 0x3a200000 0x0 0x1000>,
+			      <0x0 0x13890000 0x0 0x8000>,
+			      <0x0 0x3a010000 0x0 0x1000>,
+			      <0x0 0x31c00000 0x0 0x74900>,
+			      <0x0 0x10040000 0x0 0x1000>;
+			reg-names = "camsv", "seninf", "outmux", "csi", "cam-main",
+				    "voter", "cksys-mm";
+			interrupts = <GIC_SPI 0x26d IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 0x273 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,csi-port = <2>;
+			status = "disabled";
 		};
 
 		lvts: thermal-sensor@10159000 {

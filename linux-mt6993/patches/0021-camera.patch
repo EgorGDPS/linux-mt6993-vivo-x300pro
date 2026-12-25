@@ -1,0 +1,140 @@
+diff --git a/drivers/media/i2c/s5kjn1.c b/drivers/media/i2c/s5kjn1.c
+index 3b4d05257..556d5d302 100644
+--- a/drivers/media/i2c/s5kjn1.c
++++ b/drivers/media/i2c/s5kjn1.c
+@@ -17,6 +17,8 @@
+ #define S5KJN1_LINK_FREQ_700MHZ		(700ULL * HZ_PER_MHZ)
+ #define S5KJN1_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
+ #define S5KJN1_DATA_LANES		4
++#define S5KJN1_PIXEL_ARRAY_WIDTH	8160
++#define S5KJN1_PIXEL_ARRAY_HEIGHT	6144
+ 
+ /* Register map is similar to MIPI CCS compliant camera sensors */
+ #define S5KJN1_REG_CHIP_ID		CCI_REG16(0x0000)
+@@ -59,6 +61,11 @@ static const s64 s5kjn1_link_freq_menu[] = {
+ 	S5KJN1_LINK_FREQ_700MHZ,
+ };
+ 
++static const char * const s5kjn1_extra_supplies[] = {
++	"vdda2",	/* second analog supply, 2.2 V */
++	"vddl",		/* low voltage supply, 0.9 V */
++};
++
+ /* List of supported formats to cover horizontal and vertical flip controls */
+ static const u32 s5kjn1_mbus_formats[] = {
+ 	MEDIA_BUS_FMT_SGRBG10_1X10,	MEDIA_BUS_FMT_SRGGB10_1X10,
+@@ -98,6 +105,7 @@ struct s5kjn1 {
+ 	struct regulator *vdda;		/* Analog power */
+ 	struct regulator *vddd;		/* Digital core power */
+ 	struct regulator *vddio;	/* Digital I/O power */
++	struct regulator *extra[ARRAY_SIZE(s5kjn1_extra_supplies)];
+ 
+ 	struct v4l2_subdev sd;
+ 	struct media_pad pad;
+@@ -1070,18 +1078,19 @@ static int s5kjn1_get_selection(struct v4l2_subdev *sd,
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_selection *sel)
+ {
+-	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
+-
+ 	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+ 		return -EINVAL;
+ 
+ 	switch (sel->target) {
+-	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
+ 	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_CROP:
++		/* Both modes read all of the pixels, the smaller one combines 2x2 */
+ 		sel->r.left = 0;
+ 		sel->r.top = 0;
+-		sel->r.width = s5kjn1->mode->width;
+-		sel->r.height = s5kjn1->mode->width;
++		sel->r.width = S5KJN1_PIXEL_ARRAY_WIDTH;
++		sel->r.height = S5KJN1_PIXEL_ARRAY_HEIGHT;
+ 		return 0;
+ 	default:
+ 		return -EINVAL;
+@@ -1201,16 +1210,31 @@ static int s5kjn1_check_hwcfg(struct s5kjn1 *s5kjn1)
+ 	return ret;
+ }
+ 
++static void s5kjn1_disable_extra(struct s5kjn1 *s5kjn1, int num)
++{
++	while (num--)
++		if (s5kjn1->extra[num])
++			regulator_disable(s5kjn1->extra[num]);
++}
++
+ static int s5kjn1_power_on(struct device *dev)
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+ 	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
+-	int ret;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(s5kjn1->extra); i++) {
++		if (!s5kjn1->extra[i])
++			continue;
++		ret = regulator_enable(s5kjn1->extra[i]);
++		if (ret)
++			goto disable_extra;
++	}
+ 
+ 	if (s5kjn1->vddd) {
+ 		ret = regulator_enable(s5kjn1->vddd);
+ 		if (ret)
+-			return ret;
++			goto disable_extra;
+ 
+ 		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+ 	}
+@@ -1260,6 +1284,9 @@ static int s5kjn1_power_on(struct device *dev)
+ 		regulator_disable(s5kjn1->vddd);
+ 	}
+ 
++disable_extra:
++	s5kjn1_disable_extra(s5kjn1, i);
++
+ 	return ret;
+ }
+ 
+@@ -1286,6 +1313,8 @@ static int s5kjn1_power_off(struct device *dev)
+ 		regulator_disable(s5kjn1->vddd);
+ 	}
+ 
++	s5kjn1_disable_extra(s5kjn1, ARRAY_SIZE(s5kjn1->extra));
++
+ 	return 0;
+ }
+ 
+@@ -1293,7 +1322,7 @@ static int s5kjn1_probe(struct i2c_client *client)
+ {
+ 	struct s5kjn1 *s5kjn1;
+ 	unsigned long freq;
+-	int ret;
++	int i, ret;
+ 
+ 	s5kjn1 = devm_kzalloc_obj(&client->dev, *s5kjn1);
+ 	if (!s5kjn1)
+@@ -1373,6 +1402,19 @@ static int s5kjn1_probe(struct i2c_client *client)
+ 		s5kjn1->vddio = NULL;
+ 	}
+ 
++	for (i = 0; i < ARRAY_SIZE(s5kjn1->extra); i++) {
++		s5kjn1->extra[i] = devm_regulator_get_optional(s5kjn1->dev,
++							       s5kjn1_extra_supplies[i]);
++		if (IS_ERR(s5kjn1->extra[i])) {
++			ret = PTR_ERR(s5kjn1->extra[i]);
++			if (ret != -ENODEV)
++				return dev_err_probe(s5kjn1->dev, ret,
++						     "Failed to get '%s' regulator\n",
++						     s5kjn1_extra_supplies[i]);
++			s5kjn1->extra[i] = NULL;
++		}
++	}
++
+ 	/* The sensor must be powered on to read the CHIP_ID register */
+ 	ret = s5kjn1_power_on(s5kjn1->dev);
+ 	if (ret)

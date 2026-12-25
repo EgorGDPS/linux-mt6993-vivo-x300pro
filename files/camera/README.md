@@ -1,0 +1,28 @@
+# Cameras
+
+The front camera (Samsung S5KJN1) works in camera apps: 4080x3072 at 30 frames per second.
+The ultrawide, main and telephoto cameras are not done yet.
+
+- `mt6993-camera.c` receives the picture from the sensor and writes it to memory, one 16-bit word per pixel.
+  Nothing of MediaTek's image processor is used. The receiver set-up follows MediaTek's GPL-2.0 driver, and
+  `mt6993-camera-regs.h` is the part of its register headers that is needed.
+- `wl28681-regulator.c` and `mt6661-ldo-regulator.c` switch the camera's power supplies.
+- The sensor uses the mainline `s5kjn1` driver with two more supplies (`patches/0021-camera.patch` in
+  linux-mt6993).
+- [`pmos/camera`](../../pmos/camera) has the service that loads the drivers and the settings for the programs.
+
+libcamera turns the raw frames into pictures on the GPU. It only knows a fixed list of drivers, so this one
+gives the name `mtk-seninf` of MediaTek's sensor interface, which is on that list.
+
+Applications get the camera from PipeWire. PulseAudio keeps the sound card on this phone, and
+`50-camera-only.conf` keeps WirePlumber away from sound and Bluetooth.
+
+    apk add libcamera libcamera-ipa pipewire wireplumber pipewire-spa-libcamera \
+        xdg-desktop-portal xdg-desktop-portal-phosh snapshot
+    rc-update --user add pipewire default      # as the normal user
+
+Checked with the sensor's colour bars: every pixel arrives unchanged. Not checked: colours in daylight, picture
+orientation. The 8160x6144 mode is larger than the driver takes.
+
+MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
+`OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6993`, branch `oneplus/mt6993_b_16.0_ace_6_ultra`.

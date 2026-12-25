@@ -1,0 +1,1 @@
+obj-m += wl28681-regulator.o mt6661-ldo-regulator.o mt6993-camera.o

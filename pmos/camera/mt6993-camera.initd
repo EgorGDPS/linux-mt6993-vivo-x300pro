@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (MT6993) cameras"
+
+depend() {
+	need localmount
+	after modules kmod-sets mt6993-periph
+	before greetd
+}
+
+MODS="mc videodev v4l2-async v4l2-fwnode v4l2-cci videobuf2-common videobuf2-v4l2 videobuf2-memops
+	videobuf2-dma-contig system_heap wl28681-regulator mt6661-ldo-regulator s5kjn1 mt6993-camera"
+
+start() {
+	ebegin "Loading camera drivers"
+	for m in $MODS; do
+		grep -q "^$(echo "$m" | tr - _) " /proc/modules && continue
+		insmod "/usr/local/lib/mt6993/$m.ko" || { eend 1; return 1; }
+	done
+	eend 0
+}
+
+stop() {
+	ebegin "Removing camera drivers"
+	rmmod mt6993_camera s5kjn1
+	eend $?
+}
