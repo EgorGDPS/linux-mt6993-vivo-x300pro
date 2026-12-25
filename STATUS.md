@@ -40,7 +40,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ❗ | Battery and charging | 5 V, and 9 V USB PD at up to about 11 W through a [service](pmos/battery). No FlashCharge. The percentage counts charge current but only estimates discharge, so it can be a few percent off. |
 | ❗ | Suspend | Sleeps and wakes with an alarm or the power key, screen, Wi-Fi, Bluetooth and USB come back. Power use asleep is not measured, and calls and SMS do not wake it: keep automatic suspend off. |
 | ❗ | Unexpected resets | The phone sometimes resets on its own; the cause is not known. Wi-Fi is then dead until one more restart, which `mt6993-heal` does by itself. |
-| ❗ | Rebooting | After a crash the phone stops in fastboot on purpose; `fastboot set_active b && fastboot reboot` gets it back. A normal restart should go straight to Linux; that fix has not been tried on the phone yet. |
+| ❗ | Rebooting | After a crash the phone stops in fastboot on purpose; `fastboot set_active b && fastboot reboot` gets it back. A normal restart goes straight to Linux. |
 | ❗ | Turning the screen off from a shell | `wlr-randr --off` crashes Phosh. |
 | ❗ | Phone calls | In and out with sound both ways, on **2G and 3G only**: choose that network mode first, on 4G/5G calls end at once (no IMS/VoLTE). Earpiece and speaker mode. If mobile data connected during a call, hanging up did not reach the other side; a fix is in, but has not been tried in a call yet. See [pmos/modem](pmos/modem). |
 | ❗ | Front camera | 4080x3072 at 30 frames per second, tested through libcamera and PipeWire; the picture was upside down, a fix is in but not tried yet; colours in daylight are not checked; see [files/camera](files/camera) |

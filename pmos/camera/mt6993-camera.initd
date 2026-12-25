@@ -47,6 +47,8 @@ start() {
 }
 
 stop() {
+	# Nothing to gain from unloading while the phone goes down, and it must not hold that up.
+	[ "$RC_GOINGDOWN" = YES ] && return 0
 	ebegin "Removing camera drivers"
 	rmmod mt6993_camera s5kjn1
 	eend $?
