@@ -120,7 +120,7 @@
 			vddd-supply = <&camera_front_vddd>;
 			vdda-supply = <&camera_front_vdda>;
 			orientation = <0>;
-			rotation = <270>;
+			rotation = <90>;
 
 			port {
 				camera_front_out: endpoint {
