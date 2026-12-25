@@ -1,7 +1,8 @@
 # Cameras
 
 The front camera (Samsung S5KJN1) works in camera apps: 4080x3072 at 30 frames per second.
-The ultrawide, main and telephoto cameras are not done yet.
+The ultrawide, main and telephoto cameras are not done yet: the ultrawide is in the device tree, disabled, because its
+sensor does not answer.
 
 - `mt6993-camera.c` receives the picture from the sensor and writes it to memory, one 16-bit word per pixel.
   Nothing of MediaTek's image processor is used. The receiver set-up follows MediaTek's GPL-2.0 driver, and
@@ -20,6 +21,12 @@ Applications get the camera from PipeWire. PulseAudio keeps the sound card on th
     apk add libcamera libcamera-ipa pipewire wireplumber pipewire-spa-libcamera \
         xdg-desktop-portal xdg-desktop-portal-phosh snapshot
     rc-update --user add pipewire default      # as the normal user
+
+If loading the drivers hangs or the phone goes down while they load, the next start leaves the cameras off; the service
+prints how to try again.
+
+The driver was changed after the tests below (several ports, power only while a camera runs, sensor clock CAMTG0). The
+new version has only been run in an emulator with a simulated sensor bus.
 
 Checked with the sensor's colour bars: every pixel arrives unchanged. Not checked: colours in daylight, picture
 orientation. The 8160x6144 mode is larger than the driver takes.

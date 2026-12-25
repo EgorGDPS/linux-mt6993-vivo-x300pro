@@ -11,6 +11,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/reboot.h>
 #include <linux/serial_core.h>
 #include <linux/string.h>
 #include <asm/barrier.h>
@@ -113,22 +114,45 @@ static int __init early_ramoops_setup(struct earlycon_device *dev,
 }
 EARLYCON_DECLARE(earlyramoops, early_ramoops_setup);
 
-static void __init mt6993_set_wdt_fastboot_mode(void)
+/* What the bootloader does after the next warm reset */
+#define MT6993_RGU		0x1c010000UL
+#define MT6993_RGU_BOOT_MODE	0x24
+#define  MT6993_BOOT_MODE_MASK	0xfU
+#define  MT6993_BOOT_NORMAL	0x0U
+#define  MT6993_BOOT_FASTBOOT	0x3U
+
+static void mt6993_set_boot_mode(u32 mode)
 {
-	void __iomem *rgu = ioremap(0x1c010000UL, 0x100);
+	void __iomem *rgu = ioremap(MT6993_RGU, 0x100);
 	u32 val;
 
 	if (!rgu)
 		return;
 
-	/* Temporary bringup helper: route warm WDT reset straight into fastboot. */
-	val = (readl(rgu + 0x24) & ~0xfU) | 0x3U;
-	writel(val, rgu + 0x24);
-	wmb();
-	pr_info("mt6993_early_ramoops: armed NONRST_REG2=0x%x\n",
-		readl(rgu + 0x24));
+	val = (readl(rgu + MT6993_RGU_BOOT_MODE) & ~MT6993_BOOT_MODE_MASK) | mode;
+	writel(val, rgu + MT6993_RGU_BOOT_MODE);
+	val = readl(rgu + MT6993_RGU_BOOT_MODE);
+	pr_info("mt6993_early_ramoops: boot mode register 0x%x\n", val);
 	iounmap(rgu);
 }
+
+/* A crash stops in fastboot, where the log can be fetched. A wanted restart goes on to Linux. */
+static int mt6993_boot_mode_notify(struct notifier_block *nb, unsigned long action, void *cmd)
+{
+	const char *arg = cmd;
+
+	if (action != SYS_RESTART)
+		return NOTIFY_DONE;
+	if (arg && (!strcmp(arg, "bootloader") || !strcmp(arg, "fastboot")))
+		return NOTIFY_DONE;
+	mt6993_set_boot_mode(MT6993_BOOT_NORMAL);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block mt6993_boot_mode_nb = {
+	.notifier_call = mt6993_boot_mode_notify,
+	.priority = INT_MIN,	/* last: a crash in another handler is still a crash */
+};
 
 static int __init mt6993_early_ramoops_init(void)
 {
@@ -155,7 +179,7 @@ static int __init mt6993_early_ramoops_init(void)
 	wc_buf = new_buf;
 	pr_info("mt6993_early_ramoops: switched to ioremap_wc (%u bytes)\n",
 		pram_cap);
-	mt6993_set_wdt_fastboot_mode();
-	return 0;
+	mt6993_set_boot_mode(MT6993_BOOT_FASTBOOT);
+	return register_reboot_notifier(&mt6993_boot_mode_nb);
 }
 console_initcall(mt6993_early_ramoops_init);

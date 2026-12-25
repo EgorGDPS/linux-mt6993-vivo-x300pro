@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * MediaTek MT6993 camera capture: one MIPI CSI-2 port (4-lane D-PHY) into memory.
+ * MediaTek MT6993 camera capture: MIPI CSI-2 ports (4-lane D-PHY) into memory.
  *
  *   sensor -> CSI port n -> async stage n -> output stage 0 -> CAMSV A -> memory
+ *
+ * Every port with a camera is a sub-device; the enabled media link selects the one that is
+ * captured. Only one camera can run at a time.
  *
  * No image processing is used: frames are stored as the sensor sends them, one 16-bit word
  * per pixel. Power domains and clocks are switched through the multimedia voter, which works
@@ -20,7 +23,6 @@
 #include <linux/of_graph.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
-#include <linux/pm_runtime.h>
 #include <media/media-device.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-ctrls.h>
@@ -42,6 +44,8 @@
 #define CAM_DEF_WIDTH		4080
 #define CAM_DEF_HEIGHT		3072
 #define CSI_DT_RAW10		0x2b
+#define CSI_PORTS		6
+#define CSI_PORT_SIZE		0x8000
 /* Data lane settle time in receiver clocks (260 MHz). 9 to 15 work with the S5KJN1, 20 does not. */
 #define CSI_SETTLE		12
 
@@ -150,21 +154,35 @@ struct cam_buffer {
 	struct list_head list;
 };
 
+struct mt6993_cam;
+
+struct cam_csi {
+	struct mt6993_cam *cam;
+	u32 port;
+	struct v4l2_subdev sd;
+	struct media_pad pads[2];
+	struct v4l2_subdev *sensor;
+	u32 sensor_pad;
+	bool registered;
+};
+
+struct cam_async {
+	struct v4l2_async_connection asc;
+	struct cam_csi *csi;
+};
+
 struct mt6993_cam {
 	struct device *dev;
-	void __iomem *sv, *seninf, *omux, *csi, *cam_main, *voter, *cksys;
+	void __iomem *sv, *seninf, *omux, *csi_base, *cam_main, *voter, *cksys;
 	int irq[2];		/* frame end and errors; frame start */
-	u32 port;
 	bool stuck;		/* the voter did not finish; nothing works until a restart */
 
 	struct media_device mdev;
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
 
-	struct v4l2_subdev sd;
-	struct media_pad sd_pads[2];
-	struct v4l2_subdev *sensor;
-	u32 sensor_pad;
+	struct cam_csi *csis[CSI_PORTS];
+	struct cam_csi *csi;		/* the one in use, set before power on */
 
 	struct video_device vdev;
 	struct media_pad vdev_pad;
@@ -222,7 +240,7 @@ static int cam_vote(struct mt6993_cam *cam, const struct cam_vote *vote, bool on
 	if (cam->stuck)
 		return -EIO;
 	if (!mask) {	/* cam, camtm, receiver, receiver port */
-		mask = BIT(2) | BIT(3) | BIT(17) | BIT(17 + cam->port);
+		mask = BIT(2) | BIT(3) | BIT(17) | BIT(17 + cam->csi->port);
 	}
 
 	ret = readl_poll_timeout(cam->voter + VOTER_IDLE, val, (val & 0xffff) <= 1, 1, 2000);
@@ -253,28 +271,30 @@ static void cam_clock_source(struct mt6993_cam *cam, u32 cfg, int shift, u32 mas
 	writel(BIT(upd), cam->cksys + 4);
 }
 
-static int cam_runtime_suspend(struct device *dev)
+static void cam_power_off(struct mt6993_cam *cam)
 {
-	struct mt6993_cam *cam = dev_get_drvdata(dev);
 	int i;
 
 	for (i = ARRAY_SIZE(cam_power) - 1; i >= 0; i--)
 		cam_vote(cam, &cam_power[i], false);
-	return 0;
 }
 
-static int cam_runtime_resume(struct device *dev)
+/*
+ * Not runtime PM: that also resumes the device while it is being registered, when no port
+ * is selected, and nothing here needs power unless a camera runs.
+ */
+static int cam_power_on(struct mt6993_cam *cam)
 {
-	struct mt6993_cam *cam = dev_get_drvdata(dev);
+	u32 port = cam->csi->port;
 	int i, ret;
 
 	/* 260 MHz from the always-on oscillator, no PLL needed */
 	cam_clock_source(cam, 0x40, 8, 0xf, 2, 13);	/* cam */
 	cam_clock_source(cam, 0x40, 16, 0x7, 2, 14);	/* camtm */
 	cam_clock_source(cam, 0x50, 8, 0xf, 4, 17);	/* receiver */
-	if (cam->port)					/* receiver port */
-		cam_clock_source(cam, 0x50 + (cam->port + 1) / 4 * 0x10,
-				 (cam->port + 1) % 4 * 8, 0xf, 4, 17 + cam->port);
+	if (port)					/* receiver port */
+		cam_clock_source(cam, 0x50 + (port + 1) / 4 * 0x10, (port + 1) % 4 * 8, 0xf, 4,
+				 17 + port);
 
 	for (i = 0; i < ARRAY_SIZE(cam_power); i++) {
 		ret = cam_vote(cam, &cam_power[i], true);
@@ -286,11 +306,16 @@ static int cam_runtime_resume(struct device *dev)
 
 /* CSI-2 receiver */
 
-#define CSI_ANA_A(cam)		((cam)->csi)
-#define CSI_ANA_B(cam)		((cam)->csi + 0x1000)
-#define CSI_DPHY(cam)		((cam)->csi + 0x2000)
-#define CSI_MAC_TOP(cam)	((cam)->csi + 0x4000)
-#define CSI_MAC(cam)		((cam)->csi + 0x5000)
+static void __iomem *csi_regs(struct cam_csi *csi)
+{
+	return csi->cam->csi_base + csi->port * CSI_PORT_SIZE;
+}
+
+#define CSI_ANA_A(csi)		(csi_regs(csi))
+#define CSI_ANA_B(csi)		(csi_regs(csi) + 0x1000)
+#define CSI_DPHY(csi)		(csi_regs(csi) + 0x2000)
+#define CSI_MAC_TOP(csi)		(csi_regs(csi) + 0x4000)
+#define CSI_MAC(csi)		(csi_regs(csi) + 0x5000)
 
 #define A(reg, field, val)	CAM_FIELD(b, reg, field, val)
 
@@ -374,11 +399,12 @@ static void csi_ana_power(void __iomem *b, bool on)
 
 #undef A
 
-static void csi_start(struct mt6993_cam *cam)
+static void csi_start(struct cam_csi *csi)
 {
-	void __iomem *dphy = CSI_DPHY(cam), *mac = CSI_MAC(cam), *mtop = CSI_MAC_TOP(cam);
-	void __iomem *csia = CSI_ANA_A(cam), *csib = CSI_ANA_B(cam);
-	int split = cam->port * 2;
+	struct mt6993_cam *cam = csi->cam;
+	void __iomem *dphy = CSI_DPHY(csi), *mac = CSI_MAC(csi), *mtop = CSI_MAC_TOP(csi);
+	void __iomem *csia = CSI_ANA_A(csi), *csib = CSI_ANA_B(csi);
+	int split = csi->port * 2;
 
 	csi_ana_init(csia);
 	csi_ana_init(csib);
@@ -432,7 +458,7 @@ static void csi_start(struct mt6993_cam *cam)
 	writel(readl(cam->seninf + ASYNC_SPLIT) & ~(3 << split), cam->seninf + ASYNC_SPLIT);
 	writel(readl(cam->cam_main + CAM_MAIN_AFIFO_SPLIT) & ~(3 << split),
 	       cam->cam_main + CAM_MAIN_AFIFO_SPLIT);
-	writel((readl(cam->seninf + ASYNC_CFG) & ~BIT(cam->port)) | BIT(24 + cam->port),
+	writel((readl(cam->seninf + ASYNC_CFG) & ~BIT(csi->port)) | BIT(24 + csi->port),
 	       cam->seninf + ASYNC_CFG);
 
 	CAM_FIELD(csia, CDPHY_RX_ANA_SETTING_1, RG_CSI0_ASYNC_OPTION, 4);
@@ -516,47 +542,47 @@ static void csi_start(struct mt6993_cam *cam)
 	writel(~0, mac + CSIRX_MAC_CSI2_IRQ_STATUS);
 }
 
-static void csi_stop(struct mt6993_cam *cam)
+static void csi_stop(struct cam_csi *csi)
 {
-	u32 mac = readl(CSI_MAC(cam) + CSIRX_MAC_CSI2_IRQ_STATUS);
+	u32 mac = readl(CSI_MAC(csi) + CSIRX_MAC_CSI2_IRQ_STATUS);
 
 	/* bits 4 and 6: header and data checksum errors */
-	if (mac & (BIT(4) | BIT(6)) || readl(CSI_DPHY(cam) + DPHY_RX_IRQ_STATUS))
-		dev_warn(cam->dev, "link errors: packets %08x, lanes %08x\n", mac,
-			 readl(CSI_DPHY(cam) + DPHY_RX_IRQ_STATUS));
-	csi_ana_power(CSI_ANA_A(cam), false);
-	csi_ana_power(CSI_ANA_B(cam), false);
+	if (mac & (BIT(4) | BIT(6)) || readl(CSI_DPHY(csi) + DPHY_RX_IRQ_STATUS))
+		dev_warn(csi->cam->dev, "link errors: packets %08x, lanes %08x\n", mac,
+			 readl(CSI_DPHY(csi) + DPHY_RX_IRQ_STATUS));
+	csi_ana_power(CSI_ANA_A(csi), false);
+	csi_ana_power(CSI_ANA_B(csi), false);
 }
 
 /* Receiver sub-device */
 
-static inline struct mt6993_cam *sd_to_cam(struct v4l2_subdev *sd)
+static inline struct cam_csi *sd_to_csi(struct v4l2_subdev *sd)
 {
-	return container_of(sd, struct mt6993_cam, sd);
+	return container_of(sd, struct cam_csi, sd);
 }
 
 static int csi_enable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
 			      u32 pad, u64 streams)
 {
-	struct mt6993_cam *cam = sd_to_cam(sd);
+	struct cam_csi *csi = sd_to_csi(sd);
 	int ret;
 
-	csi_start(cam);
-	ret = v4l2_subdev_enable_streams(cam->sensor, cam->sensor_pad, BIT_ULL(0));
+	csi_start(csi);
+	ret = v4l2_subdev_enable_streams(csi->sensor, csi->sensor_pad, BIT_ULL(0));
 	if (ret)
-		csi_stop(cam);
+		csi_stop(csi);
 	return ret;
 }
 
 static int csi_disable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
 			       u32 pad, u64 streams)
 {
-	struct mt6993_cam *cam = sd_to_cam(sd);
+	struct cam_csi *csi = sd_to_csi(sd);
 	int ret;
 
-	ret = v4l2_subdev_disable_streams(cam->sensor, cam->sensor_pad, BIT_ULL(0));
+	ret = v4l2_subdev_disable_streams(csi->sensor, csi->sensor_pad, BIT_ULL(0));
 	msleep(50);		/* the sensor finishes its frame */
-	csi_stop(cam);
+	csi_stop(csi);
 	return ret;
 }
 
@@ -760,6 +786,9 @@ static void cam_capture_start(struct mt6993_cam *cam)
 	writel(SV_SOF_TAG0, sv + SV_SOF_EN);
 	writel(0, sv + SV_CHANNEL_EN);
 
+	enable_irq(cam->irq[0]);
+	enable_irq(cam->irq[1]);
+
 	writel(SV_DB_EN, sv + SV_DB_CTL);	/* from here at the next frame start */
 	writel(SV_SEN_SUB_EN | SV_SEN_CMOS_EN, sv + SV_SEN_MODE);
 	writel(1, sv + SV_VF_CON);
@@ -769,8 +798,8 @@ static void cam_capture_start(struct mt6993_cam *cam)
 	writel(0x3ff, cam->seninf + SENINF_OMUX_CG);
 	writel(0x21001000, omux + OMUX_CFG_CTRL);
 	writel(0, omux + OMUX_PATH_CFG);
-	writel(cam->port << 4, omux + OMUX_SOURCE_0);
-	writel(cam->port << 4, omux + OMUX_SRC_SEL);
+	writel(cam->csi->port << 4, omux + OMUX_SOURCE_0);
+	writel(cam->csi->port << 4, omux + OMUX_SRC_SEL);
 	writel(0, omux + OMUX_IRQ_EN);
 	writel(CSI_DT_RAW10 << 16 | 1, omux + OMUX_FILTER_0);
 	writel((cam->pix.height - 1) << 16 | (cam->pix.width * 10 / 8 - 1), omux + OMUX_SIZE_0);
@@ -789,8 +818,8 @@ static void cam_capture_stop(struct mt6993_cam *cam)
 	writel(0, sv + SV_DONE_EN);
 	writel(0, sv + SV_ERR_EN);
 	writel(0, sv + SV_SOF_EN);
-	synchronize_irq(cam->irq[0]);
-	synchronize_irq(cam->irq[1]);
+	disable_irq(cam->irq[0]);
+	disable_irq(cam->irq[1]);
 
 	writel(1, sv + SV_DCM_DIS);
 	writel(SV_SEN_SUB_EN | SV_SEN_FLUSH | SV_SEN_CMOS_EN, sv + SV_SEN_MODE);
@@ -865,13 +894,21 @@ static void cam_return_buffers(struct mt6993_cam *cam, enum vb2_buffer_state sta
 static int cam_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct mt6993_cam *cam = vb2_get_drv_priv(q);
+	struct media_pad *remote;
 	unsigned long flags;
 	int ret;
 
 	ret = video_device_pipeline_alloc_start(&cam->vdev);
 	if (ret)
 		goto err_buffers;
-	ret = pm_runtime_resume_and_get(cam->dev);
+	/* Exactly one link can be enabled: see cam_link_setup() */
+	remote = media_pad_remote_pad_first(&cam->vdev_pad);
+	if (!remote) {
+		ret = -ENOLINK;
+		goto err_pipeline;
+	}
+	cam->csi = sd_to_csi(media_entity_to_v4l2_subdev(remote->entity));
+	ret = cam_power_on(cam);
 	if (ret)
 		goto err_pipeline;
 
@@ -883,14 +920,14 @@ static int cam_start_streaming(struct vb2_queue *q, unsigned int count)
 	cam_arm(cam);
 	spin_unlock_irqrestore(&cam->buf_lock, flags);
 
-	ret = v4l2_subdev_enable_streams(&cam->sd, 1, BIT_ULL(0));
+	ret = v4l2_subdev_enable_streams(&cam->csi->sd, 1, BIT_ULL(0));
 	if (ret)
 		goto err_capture;
 	return 0;
 
 err_capture:
 	cam_capture_stop(cam);
-	pm_runtime_put_sync(cam->dev);
+	cam_power_off(cam);
 err_pipeline:
 	video_device_pipeline_stop(&cam->vdev);
 err_buffers:
@@ -902,9 +939,9 @@ static void cam_stop_streaming(struct vb2_queue *q)
 {
 	struct mt6993_cam *cam = vb2_get_drv_priv(q);
 
-	v4l2_subdev_disable_streams(&cam->sd, 1, BIT_ULL(0));
+	v4l2_subdev_disable_streams(&cam->csi->sd, 1, BIT_ULL(0));
 	cam_capture_stop(cam);
-	pm_runtime_put_sync(cam->dev);
+	cam_power_off(cam);
 	video_device_pipeline_stop(&cam->vdev);
 	cam_return_buffers(cam, VB2_BUF_STATE_ERROR);
 	dev_dbg(cam->dev, "%u frames, %u with errors, %u without a buffer\n",
@@ -1031,6 +1068,7 @@ static int cam_link_validate(struct media_link *link)
 {
 	struct video_device *vdev = media_entity_to_video_device(link->sink->entity);
 	struct mt6993_cam *cam = video_get_drvdata(vdev);
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(link->source->entity);
 	struct v4l2_subdev_format fmt = {
 		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
 		.pad = link->source->index,
@@ -1038,7 +1076,7 @@ static int cam_link_validate(struct media_link *link)
 	const struct cam_format *cf;
 	int ret;
 
-	ret = v4l2_subdev_call_state_active(&cam->sd, pad, get_fmt, &fmt);
+	ret = v4l2_subdev_call_state_active(sd, pad, get_fmt, &fmt);
 	if (ret)
 		return ret;
 	cf = cam_format_by_code(fmt.format.code);
@@ -1048,7 +1086,19 @@ static int cam_link_validate(struct media_link *link)
 	return 0;
 }
 
+/* One camera at a time: the other link has to be disabled first. */
+static int cam_link_setup(struct media_entity *entity, const struct media_pad *local,
+			  const struct media_pad *remote, u32 flags)
+{
+	struct media_pad *now = media_pad_remote_pad_first(local);
+
+	if (flags & MEDIA_LNK_FL_ENABLED && now && now != remote)
+		return -EBUSY;
+	return 0;
+}
+
 static const struct media_entity_operations cam_vdev_entity_ops = {
+	.link_setup = cam_link_setup,
 	.link_validate = cam_link_validate,
 };
 
@@ -1058,62 +1108,122 @@ static int cam_notify_bound(struct v4l2_async_notifier *notifier, struct v4l2_su
 			    struct v4l2_async_connection *asc)
 {
 	struct mt6993_cam *cam = container_of(notifier, struct mt6993_cam, notifier);
-	int pad;
+	struct cam_csi *csi = container_of(asc, struct cam_async, asc)->csi;
+	int pad, ret;
 
 	pad = media_entity_get_fwnode_pad(&sd->entity, sd->fwnode, MEDIA_PAD_FL_SOURCE);
 	if (pad < 0)
 		return pad;
-	cam->sensor = sd;
-	cam->sensor_pad = pad;
-	return media_create_pad_link(&sd->entity, pad, &cam->sd.entity, 0,
-				     MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
-}
-
-static int cam_notify_complete(struct v4l2_async_notifier *notifier)
-{
-	struct mt6993_cam *cam = container_of(notifier, struct mt6993_cam, notifier);
-
+	csi->sensor = sd;
+	csi->sensor_pad = pad;
+	ret = media_create_pad_link(&sd->entity, pad, &csi->sd.entity, 0,
+				    MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
+	if (ret)
+		return ret;
+	/* Here and not when all are there: a missing camera must not stop the others. */
 	return v4l2_device_register_subdev_nodes(&cam->v4l2_dev);
 }
 
 static const struct v4l2_async_notifier_operations cam_notify_ops = {
 	.bound = cam_notify_bound,
-	.complete = cam_notify_complete,
 };
 
-static int cam_parse_dt(struct mt6993_cam *cam)
+static void cam_csi_remove(struct mt6993_cam *cam)
+{
+	int i;
+
+	for (i = 0; i < CSI_PORTS; i++) {
+		struct cam_csi *csi = cam->csis[i];
+
+		if (!csi || !csi->registered)
+			continue;
+		v4l2_device_unregister_subdev(&csi->sd);
+		v4l2_subdev_cleanup(&csi->sd);
+		media_entity_cleanup(&csi->sd.entity);
+		csi->registered = false;
+	}
+}
+
+static int cam_csi_add(struct mt6993_cam *cam, struct fwnode_handle *ep, u32 port)
 {
 	struct v4l2_fwnode_endpoint bus = { .bus_type = V4L2_MBUS_CSI2_DPHY };
-	struct v4l2_async_connection *asc;
-	struct fwnode_handle *ep;
+	struct v4l2_subdev *sd;
+	struct cam_async *asc;
+	struct cam_csi *csi;
 	int ret;
 
-	ret = device_property_read_u32(cam->dev, "mediatek,csi-port", &cam->port);
-	if (ret || cam->port > 5)
-		return dev_err_probe(cam->dev, -EINVAL, "no valid mediatek,csi-port\n");
-
-	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(cam->dev), 0, 0, 0);
-	if (!ep)
-		return dev_err_probe(cam->dev, -ENXIO, "no sensor in the device tree\n");
 	ret = v4l2_fwnode_endpoint_parse(ep, &bus);
-	if (!ret && bus.bus.mipi_csi2.num_data_lanes != 4)
-		ret = -EINVAL;
-	if (ret) {
-		dev_err(cam->dev, "only 4 data lanes are supported\n");
-		goto out;
-	}
-	asc = v4l2_async_nf_add_fwnode_remote(&cam->notifier, ep, struct v4l2_async_connection);
-	ret = PTR_ERR_OR_ZERO(asc);
-out:
-	fwnode_handle_put(ep);
+	if (ret || bus.bus.mipi_csi2.num_data_lanes != 4)
+		return dev_err_probe(cam->dev, -EINVAL, "port %u: only 4 data lanes work\n", port);
+
+	csi = devm_kzalloc(cam->dev, sizeof(*csi), GFP_KERNEL);
+	if (!csi)
+		return -ENOMEM;
+	csi->cam = cam;
+	csi->port = port;
+	cam->csis[port] = csi;
+
+	sd = &csi->sd;
+	v4l2_subdev_init(sd, &csi_ops);
+	sd->internal_ops = &csi_internal_ops;
+	sd->dev = cam->dev;
+	sd->owner = THIS_MODULE;
+	sd->flags = V4L2_SUBDEV_FL_HAS_DEVNODE;
+	sd->entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
+	sd->entity.ops = &csi_entity_ops;
+	snprintf(sd->name, sizeof(sd->name), "mt6993-csi%u", port);
+	csi->pads[0].flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
+	csi->pads[1].flags = MEDIA_PAD_FL_SOURCE | MEDIA_PAD_FL_MUST_CONNECT;
+	ret = media_entity_pads_init(&sd->entity, 2, csi->pads);
+	if (ret)
+		return ret;
+	ret = v4l2_subdev_init_finalize(sd);
+	if (ret)
+		goto err_entity;
+	ret = v4l2_device_register_subdev(&cam->v4l2_dev, sd);
+	if (ret)
+		goto err_state;
+	csi->registered = true;
+
+	asc = v4l2_async_nf_add_fwnode_remote(&cam->notifier, ep, struct cam_async);
+	if (IS_ERR(asc))
+		return PTR_ERR(asc);	/* cam_csi_remove() cleans up */
+	asc->csi = csi;
+	return 0;
+
+err_state:
+	v4l2_subdev_cleanup(sd);
+err_entity:
+	media_entity_cleanup(&sd->entity);
 	return ret;
+}
+
+/* The port numbers in the device tree are the CSI ports */
+static int cam_parse_dt(struct mt6993_cam *cam)
+{
+	int found = 0, ret;
+	u32 port;
+
+	for (port = 0; port < CSI_PORTS; port++) {
+		struct fwnode_handle *ep;
+
+		ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(cam->dev), port, 0, 0);
+		if (!ep)
+			continue;
+		ret = cam_csi_add(cam, ep, port);
+		fwnode_handle_put(ep);
+		if (ret)
+			return ret;
+		found++;
+	}
+	return found ? 0 : dev_err_probe(cam->dev, -ENXIO, "no sensor in the device tree\n");
 }
 
 static int cam_map(struct platform_device *pdev, struct mt6993_cam *cam)
 {
 	const struct { const char *name; void __iomem **base; } map[] = {
 		{ "camsv", &cam->sv }, { "seninf", &cam->seninf }, { "outmux", &cam->omux },
-		{ "csi", &cam->csi }, { "cam-main", &cam->cam_main }, { "voter", &cam->voter },
+		{ "csi", &cam->csi_base }, { "cam-main", &cam->cam_main }, { "voter", &cam->voter },
 		{ "cksys-mm", &cam->cksys },
 	};
 	int i;
@@ -1135,6 +1245,7 @@ static int cam_probe(struct platform_device *pdev)
 	struct video_device *vdev;
 	struct mt6993_cam *cam;
 	struct vb2_queue *q;
+	u32 flags = MEDIA_LNK_FL_ENABLED;
 	int i, ret;
 
 	cam = devm_kzalloc(dev, sizeof(*cam), GFP_KERNEL);
@@ -1157,7 +1268,7 @@ static int cam_probe(struct platform_device *pdev)
 	ret = devm_of_reserved_mem_device_init(dev);
 	if (ret && ret != -ENODEV)
 		return dev_err_probe(dev, ret, "memory region\n");
-	/* The status registers may only be read with power on; the lines are quiet otherwise. */
+	/* The handler reads registers that need power: on only while a camera runs. */
 	for (i = 0; i < 2; i++) {
 		cam->irq[i] = platform_get_irq(pdev, i);
 		if (cam->irq[i] < 0)
@@ -1178,30 +1289,9 @@ static int cam_probe(struct platform_device *pdev)
 		goto err_mdev;
 	v4l2_async_nf_init(&cam->notifier, &cam->v4l2_dev);
 	cam->notifier.ops = &cam_notify_ops;
-	pm_runtime_enable(dev);
 	ret = cam_parse_dt(cam);
 	if (ret)
-		goto err_v4l2;
-
-	v4l2_subdev_init(&cam->sd, &csi_ops);
-	cam->sd.internal_ops = &csi_internal_ops;
-	cam->sd.dev = dev;
-	cam->sd.owner = THIS_MODULE;
-	cam->sd.flags = V4L2_SUBDEV_FL_HAS_DEVNODE;
-	cam->sd.entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
-	cam->sd.entity.ops = &csi_entity_ops;
-	snprintf(cam->sd.name, sizeof(cam->sd.name), "mt6993-csi%u", cam->port);
-	cam->sd_pads[0].flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
-	cam->sd_pads[1].flags = MEDIA_PAD_FL_SOURCE | MEDIA_PAD_FL_MUST_CONNECT;
-	ret = media_entity_pads_init(&cam->sd.entity, 2, cam->sd_pads);
-	if (ret)
-		goto err_v4l2;
-	ret = v4l2_subdev_init_finalize(&cam->sd);
-	if (ret)
-		goto err_entity;
-	ret = v4l2_device_register_subdev(&cam->v4l2_dev, &cam->sd);
-	if (ret)
-		goto err_subdev;
+		goto err_csi;
 
 	q = &cam->queue;
 	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -1216,7 +1306,7 @@ static int cam_probe(struct platform_device *pdev)
 	q->dev = dev;
 	ret = vb2_queue_init(q);
 	if (ret)
-		goto err_unregister_subdev;
+		goto err_csi;
 
 	cam->pix.width = CAM_DEF_WIDTH;
 	cam->pix.height = CAM_DEF_HEIGHT;
@@ -1235,17 +1325,19 @@ static int cam_probe(struct platform_device *pdev)
 	cam->vdev_pad.flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
 	ret = media_entity_pads_init(&vdev->entity, 1, &cam->vdev_pad);
 	if (ret)
-		goto err_unregister_subdev;
+		goto err_csi;
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret)
-		goto err_unregister_subdev;
-	ret = media_create_pad_link(&cam->sd.entity, 1, &vdev->entity, 0,
-				    MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
-	if (ret)
-		goto err_video;
+		goto err_csi;
+	for (i = 0; i < CSI_PORTS; i++) {
+		if (!cam->csis[i])
+			continue;
+		ret = media_create_pad_link(&cam->csis[i]->sd.entity, 1, &vdev->entity, 0, flags);
+		if (ret)
+			goto err_video;
+		flags = 0;	/* the first one is on */
+	}
 
-	enable_irq(cam->irq[0]);
-	enable_irq(cam->irq[1]);
 	ret = v4l2_async_nf_register(&cam->notifier);
 	if (ret)
 		goto err_video;
@@ -1258,15 +1350,9 @@ err_notifier:
 	v4l2_async_nf_unregister(&cam->notifier);
 err_video:
 	vb2_video_unregister_device(vdev);
-err_unregister_subdev:
-	v4l2_device_unregister_subdev(&cam->sd);
-err_subdev:
-	v4l2_subdev_cleanup(&cam->sd);
-err_entity:
-	media_entity_cleanup(&cam->sd.entity);
-err_v4l2:
+err_csi:
+	cam_csi_remove(cam);
 	v4l2_async_nf_cleanup(&cam->notifier);
-	pm_runtime_disable(dev);
 	v4l2_device_unregister(&cam->v4l2_dev);
 err_mdev:
 	media_device_cleanup(&cam->mdev);
@@ -1281,20 +1367,11 @@ static void cam_remove(struct platform_device *pdev)
 	v4l2_async_nf_unregister(&cam->notifier);
 	v4l2_async_nf_cleanup(&cam->notifier);
 	vb2_video_unregister_device(&cam->vdev);
-	v4l2_device_unregister_subdev(&cam->sd);
-	v4l2_subdev_cleanup(&cam->sd);
-	media_entity_cleanup(&cam->sd.entity);
-	disable_irq(cam->irq[0]);
-	disable_irq(cam->irq[1]);
-	pm_runtime_disable(&pdev->dev);
+	cam_csi_remove(cam);
 	v4l2_device_unregister(&cam->v4l2_dev);
 	media_device_cleanup(&cam->mdev);
 	mutex_destroy(&cam->lock);
 }
-
-static const struct dev_pm_ops cam_pm_ops = {
-	RUNTIME_PM_OPS(cam_runtime_suspend, cam_runtime_resume, NULL)
-};
 
 static const struct of_device_id cam_of_match[] = {
 	{ .compatible = "mediatek,mt6993-camera" },
@@ -1308,7 +1385,6 @@ static struct platform_driver cam_driver = {
 	.driver = {
 		.name = "mt6993-camera",
 		.of_match_table = cam_of_match,
-		.pm = pm_ptr(&cam_pm_ops),
 	},
 };
 module_platform_driver(cam_driver);

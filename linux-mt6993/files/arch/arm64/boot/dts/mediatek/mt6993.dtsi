@@ -1075,13 +1075,13 @@
 			#performance-domain-cells = <1>;
 		};
 
-		/* CSI-2 port 2, CAMSV A */
+		/* CAMSV A; the graph ports are the CSI-2 ports */
 		camera: camera@3a600000 {
 			compatible = "mediatek,mt6993-camera";
 			reg = <0x0 0x3a600000 0x0 0xa000>,
 			      <0x0 0x3a400000 0x0 0x3000>,
 			      <0x0 0x3a200000 0x0 0x1000>,
-			      <0x0 0x13890000 0x0 0x8000>,
+			      <0x0 0x13880000 0x0 0x30000>,
 			      <0x0 0x3a010000 0x0 0x1000>,
 			      <0x0 0x31c00000 0x0 0x74900>,
 			      <0x0 0x10040000 0x0 0x1000>;
@@ -1089,7 +1089,6 @@
 				    "voter", "cksys-mm";
 			interrupts = <GIC_SPI 0x26d IRQ_TYPE_LEVEL_HIGH 0>,
 				     <GIC_SPI 0x273 IRQ_TYPE_LEVEL_HIGH 0>;
-			mediatek,csi-port = <2>;
 			status = "disabled";
 		};
 

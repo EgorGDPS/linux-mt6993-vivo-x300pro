@@ -2,22 +2,48 @@
 
 description="Vivo X300 Pro (MT6993) cameras"
 
+DIR=${MT6993_MODULES:-/usr/local/lib/mt6993}
+STATE=${MT6993_CAMERA_STATE:-/var/lib/mt6993-camera}
+MODS="mc videodev v4l2-async v4l2-fwnode v4l2-cci videobuf2-common videobuf2-v4l2 videobuf2-memops
+	videobuf2-dma-contig system_heap wl28681-regulator mt6661-ldo-regulator s5kjn1 mt6993-camera"
+
 depend() {
 	need localmount
 	after modules kmod-sets mt6993-periph
 	before greetd
 }
 
-MODS="mc videodev v4l2-async v4l2-fwnode v4l2-cci videobuf2-common videobuf2-v4l2 videobuf2-memops
-	videobuf2-dma-contig system_heap wl28681-regulator mt6661-ldo-regulator s5kjn1 mt6993-camera"
-
-start() {
-	ebegin "Loading camera drivers"
+load() {
 	for m in $MODS; do
 		grep -q "^$(echo "$m" | tr - _) " /proc/modules && continue
-		insmod "/usr/local/lib/mt6993/$m.ko" || { eend 1; return 1; }
+		echo "$m" > "$STATE/loading"
+		insmod "$DIR/$m.ko" || { echo "$m" > "$STATE/failed"; break; }
 	done
-	eend 0
+	rm -f "$STATE/loading"
+	sync
+}
+
+# A driver that hangs must not stop the phone from starting: loading runs beside the boot, and
+# if the phone went down in the middle of it the cameras stay off until the mark is removed.
+start() {
+	mkdir -p "$STATE"
+	if [ -e "$STATE/loading" ]; then
+		eerror "The last start stopped while loading $(cat "$STATE/loading"): cameras stay off."
+		eerror "To try again: rm $STATE/loading; rc-service mt6993-camera start"
+		return 1
+	fi
+	ebegin "Loading camera drivers"
+	rm -f "$STATE/failed"
+	echo start > "$STATE/loading"
+	sync
+	load </dev/null >/dev/null 2>&1 &
+	i=0
+	while [ -e "$STATE/loading" ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ ! -e "$STATE/loading" ] && [ ! -e "$STATE/failed" ]
+	eend $? "not finished: $(cat "$STATE/loading" "$STATE/failed" 2>/dev/null)"
 }
 
 stop() {
