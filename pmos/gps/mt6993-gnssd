@@ -1,0 +1,237 @@
+#!/usr/bin/python3
+"""GPS service for the vivo X300 Pro.
+
+Runs vivo's receiver program (mnld) in a closed-off folder and gives its NMEA
+lines to anyone who connects to /run/mt6993-gnss.sock. The receiver is on only
+while somebody is connected. GeoClue uses the socket for all location apps.
+"""
+import hashlib, os, re, selectors, signal, socket, stat, struct, subprocess, sys, time, urllib.request
+
+ROOT = '/var/lib/mt6993-gps/root'
+SOCK = '/run/mt6993-gnss.sock'
+MNLD = b'\0mtk_hal2mnl'
+HAL = b'\0mtk_mnl2hal'
+# Public satellite orbit forecast, the same file Android fetches. A plain download, nothing is sent.
+ORBITS = 'https://vepodownload.mediatek.com/EPO_GR_3_1'
+ORBITS_AGE = 6 * 3600   # seconds before asking for a new one
+OFF_DELAY = 10          # seconds to stay on after the last client left
+INIT, START, STOP, CLEANUP, TIME, MODE = 101, 102, 103, 104, 105, 108
+NMEA = 104
+SENTENCE = re.compile(rb'\$[A-Z]{2}[A-Z]{3},[ -~]*?\*[0-9A-F]{2}')
+
+
+def log(*a):
+    print(time.strftime('%H:%M:%S'), *a, file=sys.stderr, flush=True)
+
+
+def abstract(name):
+    # Android pads abstract names to the full 108 bytes of sun_path
+    return name.ljust(108, b'\0')
+
+
+def orbits():
+    """Fetch the orbit forecast, so that the first position takes seconds and not minutes."""
+    f = ROOT + '/data/vendor/gps/EPO.DAT'
+    try:
+        if time.time() - os.stat(f).st_mtime < ORBITS_AGE and os.stat(f).st_size > 1000:
+            return
+    except FileNotFoundError:
+        pass
+    try:
+        get = lambda x: urllib.request.urlopen(urllib.request.Request(ORBITS + x, headers={'User-Agent': 'curl/8'}), timeout=4).read(1 << 20)
+        want, data = get('.MD5').split()[0].decode(), get('.DAT')
+        if hashlib.md5(data).hexdigest() != want or len(data) % 72:
+            raise ValueError('damaged file')
+        with open(f + '.new', 'wb') as o:
+            o.write(data)
+        os.rename(f + '.new', f)
+        log('orbit forecast updated')
+    except (OSError, ValueError, IndexError) as e:
+        log('no orbit forecast:', e)
+
+
+def ints(*v):
+    return struct.pack('<%di' % len(v), *v)
+
+
+def prepare():
+    for d in ('dev', 'proc', 'data/vendor/gps', 'data/vendor/log/gps', 'data/vendor/agps_supl',
+              'data/agps_supl', 'data/debuglogger'):
+        os.makedirs(f'{ROOT}/{d}', exist_ok=True)
+    if not os.path.ismount(ROOT + '/dev'):
+        subprocess.run(['mount', '-t', 'tmpfs', '-o', 'mode=755', 'gpsdev', ROOT + '/dev'], check=True)
+    if not os.path.ismount(ROOT + '/proc'):
+        subprocess.run(['mount', '-t', 'proc', '-o', 'ro', 'proc', ROOT + '/proc'], check=True)
+    os.makedirs(ROOT + '/dev/socket', exist_ok=True)
+    for d in ['null', 'zero', 'random', 'urandom'] + os.listdir('/dev'):
+        if d.startswith('gps') or d in ('null', 'zero', 'random', 'urandom'):
+            p = f'{ROOT}/dev/{d}'
+            if os.path.lexists(p):
+                os.unlink(p)
+            os.mknod(p, stat.S_IFCHR | 0o600, os.stat('/dev/' + d).st_rdev)
+            if not d.startswith('gps'):
+                os.chmod(p, 0o666)
+
+
+def start_mnld(out):
+    env = {'PATH': '/system/bin', 'LD_LIBRARY_PATH': '/vendor/lib64:/system/lib64',
+           'LD_PRELOAD': '/system/shim.so', 'ANDROID_DATA': '/data', 'ANDROID_ROOT': '/system'}
+    pid = os.fork()
+    if pid:
+        return pid
+    try:
+        os.setsid()
+        os.dup2(out, 1); os.dup2(out, 2)
+        os.chroot(ROOT); os.chdir('/')
+        try:
+            os.unlink('/dev/socket/mnld')
+        except FileNotFoundError:
+            pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind('/dev/socket/mnld'); os.set_inheritable(s.fileno(), True)
+        env['ANDROID_SOCKET_mnld'] = str(s.fileno())
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.execve('/vendor/bin/mnld', ['/vendor/bin/mnld'], env)
+    except BaseException as e:
+        print('cannot start mnld:', e, file=sys.stderr)
+    os._exit(127)
+
+
+class Gnss:
+    def __init__(self):
+        prepare()
+        self.debug = os.open('/dev/null', os.O_WRONLY)
+        if '--debug' in sys.argv:
+            self.debug = os.open('/var/log/mt6993-gnss-mnld.log', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self.sel = selectors.DefaultSelector()
+        self.clients = {}
+        self.on = False
+        self.off_at = None
+        self.mnld = None
+        self.fix = None
+        self.time_at = None
+        self.hal = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.hal.bind(abstract(HAL)); self.hal.setblocking(False)
+        self.sel.register(self.hal, selectors.EVENT_READ, self.from_mnld)
+        if os.path.exists(SOCK):
+            os.unlink(SOCK)
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(SOCK); os.chmod(SOCK, 0o666); self.srv.listen(8); self.srv.setblocking(False)
+        self.sel.register(self.srv, selectors.EVENT_READ, self.accept)
+
+    def send(self, cmd, data=b''):
+        try:
+            self.hal.sendto(ints(1, cmd) + data, abstract(MNLD))
+            return True
+        except OSError as e:
+            log('mnld does not answer:', e)
+            return False
+
+    def running(self):
+        if self.mnld and os.waitpid(self.mnld, os.WNOHANG)[0]:
+            self.mnld = None
+        return self.mnld is not None
+
+    def turn_on(self):
+        self.off_at = None
+        if self.on and self.running():
+            return
+        if not self.running():
+            orbits()
+            self.mnld = start_mnld(self.debug)
+            for _ in range(100):
+                if b'@mtk_hal2mnl' in open('/proc/net/unix', 'rb').read():
+                    break
+                time.sleep(.1)
+            time.sleep(1)
+        self.on = self.send(INIT) and self.send(MODE, ints(0, 0, 1000, 0, 0) + b'\0') \
+            and self.send(START, struct.pack('<f', 1.4))
+        self.time_at = time.monotonic() + 2
+        self.fix = None
+        log('receiver on' if self.on else 'receiver did not start')
+
+    def turn_off(self):
+        self.off_at = None
+        if self.on:
+            self.send(STOP); time.sleep(1.5); self.send(CLEANUP); time.sleep(.3)
+            self.on = False
+            log('receiver off')
+        self.kill()
+
+    def kill(self):
+        if self.running():
+            os.kill(self.mnld, signal.SIGTERM)
+            for _ in range(30):
+                if not self.running():
+                    return
+                time.sleep(.1)
+            os.kill(self.mnld, signal.SIGKILL); os.waitpid(self.mnld, 0); self.mnld = None
+
+    def accept(self, _):
+        c, _a = self.srv.accept(); c.setblocking(False)
+        self.clients[c] = True
+        self.sel.register(c, selectors.EVENT_READ, self.from_client)
+        self.turn_on()
+
+    def drop(self, c):
+        self.sel.unregister(c); c.close(); del self.clients[c]
+        if not self.clients:
+            self.off_at = time.monotonic() + OFF_DELAY
+
+    def from_client(self, c):
+        try:
+            if c.recv(4096):
+                return
+        except BlockingIOError:
+            return
+        except OSError:
+            pass
+        self.drop(c)
+
+    def from_mnld(self, _):
+        b = self.hal.recv(1 << 18)
+        if len(b) < 8 or struct.unpack('<i', b[4:8])[0] != NMEA:
+            return
+        for l in SENTENCE.findall(b):
+            if l[3:6] == b'RMC':
+                fix = l.split(b',')[2] == b'A'
+                if fix != self.fix:
+                    self.fix = fix
+                    log('position found' if fix else 'searching for satellites')
+            for c in list(self.clients):
+                try:
+                    c.send(l + b'\r\n')
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    self.drop(c)
+
+    def loop(self):
+        while True:
+            for k, _ in self.sel.select(1):
+                if k.fileobj is self.hal or k.fileobj is self.srv or k.fileobj in self.clients:
+                    k.data(k.fileobj)
+            if self.off_at and time.monotonic() > self.off_at and not self.clients:
+                self.turn_off()
+            if self.on and self.time_at and time.monotonic() > self.time_at:
+                self.time_at = None
+                self.send(TIME, struct.pack('<qqi', int(time.time() * 1000), int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000), 500))
+            if self.on and not self.running():
+                log('mnld stopped by itself')
+                self.on = False
+                if self.clients:
+                    time.sleep(3); self.turn_on()
+
+
+def stop(*_):
+    raise SystemExit
+
+
+signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+g = Gnss()
+log('ready')
+try:
+    g.loop()
+finally:
+    os.unlink(SOCK)
+    g.turn_off()

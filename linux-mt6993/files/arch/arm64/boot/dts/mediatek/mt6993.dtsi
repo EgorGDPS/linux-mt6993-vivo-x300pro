@@ -967,6 +967,34 @@
 			status = "disabled";
 		};
 
+		gps: gnss@40c00000 {
+			compatible = "mediatek,mt6993-gps";
+			reg = <0x0 0x40c00000 0x0 0x100000>,
+			      <0x0 0x40000000 0x0 0x100000>,
+			      <0x0 0x40d00000 0x0 0x100000>,
+			      <0x0 0x1c000000 0x0 0x4>,
+			      <0x0 0x1c01d058 0x0 0x4>,
+			      <0x0 0x1c01d060 0x0 0x4>,
+			      <0x0 0x1c01d0f8 0x0 0x28>;
+			reg-names = "conn_infra_base", "conn_gps_base",
+				    "conn_dyn_base", "status_dummy_cr",
+				    "tia2_gps_on", "tia2_gps_rc_sel",
+				    "tia2_gps_debug";
+			interrupts = <GIC_SPI 506 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 507 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 510 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 511 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 512 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 514 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 513 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 145 IRQ_TYPE_EDGE_RISING 0>,
+				     <GIC_SPI 939 IRQ_TYPE_LEVEL_HIGH 0>;
+			b13b14-status-addr = <0x1c000008>;
+			status = "disabled";
+		};
+
 		gpu: gpu@48000000 {
 			compatible = "mediatek,mt6993-mali", "arm,mali-valhall-csf";
 			reg = <0x0 0x48000000 0x0 0x480000>;

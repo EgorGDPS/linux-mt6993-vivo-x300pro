@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+description="GPS (vivo X300 Pro)"
+supervisor=supervise-daemon
+command=/usr/local/libexec/mt6993-gnssd
+error_log=/var/log/mt6993-gnss.log
+respawn_delay=10
+respawn_max=5
+K=/usr/local/lib/mt6993
+depend() { need localmount; after mt6993-periph mt6653-wifi; }
+start_pre() {
+	[ -x /var/lib/mt6993-gps/root/vendor/bin/mnld ] || { eerror "files from the phone are missing, see FIRMWARE.md"; return 1; }
+	[ -d /sys/module/mt6993_gps ] && return 0
+	# The bootloader puts the GPS memory 12 MB after the Wi-Fi memory
+	local w i=0
+	while [ $i -lt 60 ]; do
+		w=$(cat /sys/module/wlan_drv_gen4m_6993_6653/parameters/* 2>/dev/null | grep -E '^3[0-9]{9}$' | head -n1)
+		[ -n "$w" ] && break
+		sleep 1; i=$((i + 1))
+	done
+	[ -n "$w" ] || { eerror "the memory address is not known"; return 1; }
+	insmod $K/mt6993-conninfra.ko emi_base=$((w + 0xc00000)) && insmod $K/mt6993-gps.ko
+}

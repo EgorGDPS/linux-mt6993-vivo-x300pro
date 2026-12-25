@@ -19,6 +19,7 @@ look at first.
 | Wi-Fi and Bluetooth firmware | `super`, `vendor/firmware` | MediaTek's, no licence to share it |
 | Speaker and earpiece tuning `aw88460_acf_PD2502F_EX.bin` | `super`, `vendor/firmware` | vivo's, no licence to share it |
 | Fingerprint programs, secure apps and their libraries ([list](files/fingerprint/android-files.txt)) | `super`, `vendor` and `system` | vivo's, Goodix's and Trustonic's, no licence to share them |
+| GPS program `mnld` and its libraries ([list](files/gps/android-files.txt)) | `super`, `vendor` and `system` | MediaTek's and vivo's, no licence to share them |
 | Fingerprint sensor calibration | `persist` | private to your phone |
 | Modem calibration `nvdata`, `nvcfg`, `protect1`, `protect2` | the partitions | private to your phone |
 | Bluetooth address and crystal trim | `nvdata` | private to your phone |
@@ -47,6 +48,8 @@ The tuning goes to `/lib/firmware/vivo/` on the phone, all others to `/lib/firmw
 The fingerprint files go to `/var/lib/mt6993-fingerprint/root/`. They only fit the Android build named
 below: the scripts check that and leave them out for any other. The sensor's calibration comes only
 with `get-phone-files.sh`.
+
+The GPS files go to `/var/lib/mt6993-gps/root/`. GPS calibrates itself and needs nothing private.
 
 ### With the script
 

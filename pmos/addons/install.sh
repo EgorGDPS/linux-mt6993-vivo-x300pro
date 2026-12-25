@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the PD2502 add-ons on the phone: Wi-Fi, Bluetooth, sound,
-# vibration, torch, sensors, SMS and calls, fingerprint, power and fast charging.
+# vibration, torch, sensors, SMS and calls, fingerprint, GPS, power and fast charging.
 # Run as root from the unpacked folder. Writes files only, never partitions.
 # DESTDIR=/some/folder installs there instead, to have a look first.
 set -eu
@@ -74,6 +74,11 @@ put 644 fingerprint/io.github.EgorGDPS.Fingerprint.desktop /usr/share/applicatio
 put 644 fingerprint/mt6993-fingerprint-overlay.desktop /etc/xdg/autostart/mt6993-fingerprint-overlay.desktop
 put 644 fingerprint/net.reactivated.Fprint.conf /usr/share/dbus-1/system.d/net.reactivated.Fprint.conf
 put 644 fingerprint/io.github.egorgdps.fingerprint.policy /usr/share/polkit-1/actions/io.github.egorgdps.fingerprint.policy
+# GPS
+put 755 gps/shim.so /var/lib/mt6993-gps/root/system/shim.so
+put 755 gps/mt6993-gnssd /usr/local/libexec/mt6993-gnssd
+put 755 gps/mt6993-gnss.initd /etc/init.d/mt6993-gnss
+put 644 gps/50-mt6993-gnss.conf /etc/geoclue/conf.d/50-mt6993-gnss.conf
 mkdir -p "$D/root/modem/fs"
 
 [ -d "$BK" ] && echo "old versions are in $BK"

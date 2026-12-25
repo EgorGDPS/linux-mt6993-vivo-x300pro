@@ -1,6 +1,6 @@
 # PD2502 add-ons
 
-Wi-Fi, Bluetooth, sound, vibration, torch, sensors, NFC, USB devices, SMS, phone calls, fingerprint, CPU speed caps and
+Wi-Fi, Bluetooth, sound, vibration, torch, sensors, NFC, USB devices, SMS, phone calls, fingerprint, GPS, CPU speed caps and
 9 V charging for the
 **vivo X300 Pro (PD2502) only**, for a kernel built with the same version of `scripts/build.sh` (`7.4.0-rc7-mt6993-mainline`), with postmarketOS edge and Phosh.
 
@@ -16,13 +16,13 @@ On the phone, as root, in the unpacked folder:
     ./install.sh
     ./get-phone-files.sh
     for s in kmod-sets local mt6993-audio mt6993-periph mt6993-nfc neard usb-host mt6993-sensors mt6653-wifi mt6653-bluetooth mt6993-fingerprint \
-        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge; do
+        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge mt6993-gnss; do
         rc-update add $s default
     done
 
 `install.sh` keeps a copy of every file it replaces. `get-phone-files.sh` takes the files that
 cannot be shared from **your own phone** (use `--slot b` if stock Android is in slot B): Wi-Fi and
-Bluetooth firmware, vivo's speaker tuning and fingerprint programs, the modem's and the fingerprint
+Bluetooth firmware, vivo's speaker tuning, fingerprint and GPS programs, the modem's and the fingerprint
 sensor's calibration. It only reads the partitions. Never share the copies in `/root/modem/fs` and
 `/var/lib/mt6993-fingerprint`.
 
@@ -36,6 +36,7 @@ Restart the phone. The desktop user must be called `user` with id 1000, as on th
   `sudo` see [files/fingerprint](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/files/fingerprint/README.md#sudo).
 - **NFC:** open the "NFC Tags" app. "Read" shows a tag held to the back, "Share" makes the phone a tag
   with your text or link. The chip only searches while the app is open.
+- **GPS:** switch on location in Phosh and open a maps app outside. The very first position can take 5 minutes.
 - **Charging:** 9 V starts by itself with a USB PD charger. See
   [pmos/battery](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/pmos/battery/README.md).
 - **Rotation and automatic brightness:** switch them on in Phosh. Keep automatic suspend off.

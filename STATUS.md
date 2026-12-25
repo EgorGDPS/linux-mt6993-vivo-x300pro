@@ -26,6 +26,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | Thermal limits | CPU slows from 60 °C and again from 75 °C, and with a warm battery |
 | ✅ | Hardware clock (RTC) | keeps time, alarms wake the phone from suspend |
 | ✅ | NFC | reads tags and can act as a text or link tag itself, with the "NFC Tags" app; cannot imitate amiibo or MIFARE Classic cards; reading stored text and links from real tags is not tested; see [pmos/nfc](pmos/nfc) |
+| ✅ | GPS / GNSS | GPS, GLONASS, Galileo and BeiDou, two bands; the first position after a phone restart takes 3 to 5 minutes; works in location apps through GeoClue; needs [files from your phone](FIRMWARE.md); not tested at EL1; see [files/gps](files/gps) |
 | ✅ | USB host (OTG) | powers a plugged-in device with 5 V (up to 0.8 A) and talks to it at USB 2 speed; tried with one device, not with sticks or hubs; see [files/usb-host](files/usb-host) |
 | ✅ | Vibration, torch | not tried by hand at EL1 |
 
@@ -49,4 +50,3 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | | Feature | Notes |
 |---|---|---|
 | ❌ | Cameras | not ported |
-| ❌ | GPS / GNSS | not usable |

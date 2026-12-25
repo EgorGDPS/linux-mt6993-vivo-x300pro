@@ -49,7 +49,7 @@ scripts/build.sh            # needs gcc-aarch64-linux-gnu, kernel build tools, c
 ```
 
 - `build/out/boot.img`: kernel, init files and boot shim ([uniLoader](https://github.com/EgorGDPS/uniLoader-mt6993)) for the boot partition.
-- `build/out/addons/`: Wi-Fi, Bluetooth, sound, sensor, modem and fingerprint modules with their services
+- `build/out/addons/`: Wi-Fi, Bluetooth, sound, sensor, modem, fingerprint and GPS modules with their services
   and an `install.sh`; see [pmos/addons](pmos/addons/README.md).
 
 It uses `configs/pd2502.config`, the exact configuration of the test phone's kernel. Use that

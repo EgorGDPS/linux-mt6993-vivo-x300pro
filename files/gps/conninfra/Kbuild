@@ -1,0 +1,3 @@
+obj-m := mt6993-conninfra.o
+mt6993-conninfra-y := main.o stubs.o mt6993.o mt6993_pos.o mt6993_pos_gen.o mt6993_consys_reg.o mt6993_debug_gen.o
+ccflags-y := -DMTK_CONNINFRA_CLOCK_BUFFER_API_AVAILABLE=1 -Wno-format -I$(src)/shim -I$(src)/include -I$(src)/include/CODA -Wno-missing-prototypes -Wno-missing-declarations

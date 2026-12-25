@@ -91,11 +91,13 @@ gzip -9nc "$U/uniLoader" > "$WORK/uniLoader.gz"
 echo "== other modules"
 rm -rf "$WORK/ext"; mkdir -p "$WORK/ext"
 cp -r "$REPO/files/sound/mt6993_audio" "$REPO/files/periph" "$REPO/files/usb-host" "$REPO/files/sensors" "$REPO/files/sspm" \
-	"$REPO/files/bluetooth" "$REPO/linux-mt6993/modem" "$REPO"/files/fingerprint/{ffa,gud,goodix} "$WORK/ext/"
+	"$REPO/files/bluetooth" "$REPO/linux-mt6993/modem" "$REPO"/files/fingerprint/{ffa,gud,goodix} \
+	"$REPO"/files/gps/{conninfra,gps} "$WORK/ext/"
 mkdir "$WORK/ext/pd2502-pd"; cp "$REPO"/pmos/pd2502-pd/{Makefile,mt6379_pd.c,sc8550v_monitor.c,policy.h,pd2502-tcpm.h} "$WORK/ext/pd2502-pd/"
 cp "$LINUX"/drivers/firmware/arm_ffa/{bus,driver,smccc}.c "$LINUX/drivers/firmware/arm_ffa/common.h" "$WORK/ext/ffa/"
 for d in "$WORK"/ext/*/; do
-	X=; [ "$(basename "$d")" != gud ] || X=$WORK/ext/ffa/Module.symvers	# built just before
+	X=	# both are built just before
+	case $(basename "$d") in gud) X=$WORK/ext/ffa/Module.symvers ;; gps) X=$WORK/ext/conninfra/Module.symvers ;; esac
 	kmake -s M="${d%/}" ${X:+KBUILD_EXTRA_SYMBOLS="$X"} KCFLAGS="-fmacro-prefix-map=$WORK/= -fmacro-prefix-map=$LINUX/=" modules
 done
 if [ $WIFI = 1 ]; then "$REPO/wifi/build.sh" "$LINUX" "$WORK/wifi" > "$WORK/wifi.log" 2>&1 ||
@@ -113,7 +115,7 @@ for m in $MODS; do
 	esac
 	strip_to "$LINUX/$m" "$A/modules/$t"
 done
-for m in "$WORK"/ext/{mt6993_audio,periph,usb-host,sensors,sspm,ffa,gud,goodix}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
+for m in "$WORK"/ext/{mt6993_audio,periph,usb-host,sensors,sspm,ffa,gud,goodix,conninfra,gps}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
 strip_to "$WORK/ext/pd2502-pd/mt6379_pd.ko" "$A/modules/pd2502-pd"
 for m in "$WORK"/ext/modem/*.ko; do strip_to "$m" "$A/modules/modem"; done
 strip_to "$WORK/ext/bluetooth/btmt6653.ko" "$A/modules/mt6653/bt"
@@ -121,6 +123,8 @@ strip_to "$WORK/ext/bluetooth/btmt6653.ko" "$A/modules/mt6653/bt"
 cp "$REPO"/linux-mt6993/modem/{md1d.py,md1fs.py,md1voice.py,md_start.sh} "$REPO/pmos/modem/mm_up.sh" "$A/modem/"
 mkdir -p "$A/fingerprint"; cp "$REPO"/pmos/fingerprint/* "$A/fingerprint/"
 "$REPO/files/fingerprint/android/build.sh" "$A/fingerprint"
+mkdir -p "$A/gps"; cp "$REPO"/pmos/gps/* "$REPO/files/gps/android-files.txt" "$A/gps/"
+"$REPO/files/gps/android/build.sh" "$A/gps"
 [ -z "${MODEMMANAGER:-}" ] || cp "$MODEMMANAGER" "$A/modem/ModemManager"
 cp "$REPO"/pmos/modem/{modem-status,mt6993-callaudio,mt6993-modem-start,mt6993-modem.sudoers,*.desktop,*.service} \
 	"$REPO"/pmos/system/{sun-mode-toggle,sun-mode.desktop} "$REPO"/pmos/nfc/{nfc-*,io.*,neard-users.conf} "$A/app/"

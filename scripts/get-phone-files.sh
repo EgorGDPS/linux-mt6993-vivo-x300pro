@@ -8,7 +8,7 @@
 # --dest  put everything below this folder instead of / to have a look first
 #
 # Vendor files (MediaTek, vivo):  not redistributable: Wi-Fi and Bluetooth firmware, speaker tuning,
-#                                 fingerprint programs
+#                                 fingerprint and GPS programs
 # Private to this one phone:      modem calibration, Bluetooth address, crystal trim,
 #                                 fingerprint sensor calibration
 #                                 Never share those.
@@ -30,6 +30,8 @@ OFFSET=$HERE/super-offset.py
 [ -f "$OFFSET" ] || OFFSET=$HERE/../files/bluetooth/super-offset.py
 FPLIST=$HERE/android-files.txt
 [ -f "$FPLIST" ] || FPLIST=$HERE/../files/fingerprint/android-files.txt
+GPSLIST=$HERE/gps/android-files.txt
+[ -f "$GPSLIST" ] || GPSLIST=$HERE/../files/gps/android-files.txt
 for t in dump.erofs python3 debugfs; do
 	command -v $t >/dev/null || { echo "$t is missing: apk add erofs-utils python3 e2fsprogs-extra" >&2; exit 1; }
 done
@@ -86,6 +88,18 @@ else
 		fi
 	done
 fi
+
+# GPS: the receiver program and its libraries
+G=/var/lib/mt6993-gps/root; n=0
+while read -r part path target; do
+	case $part in vendor) o=$VOFF ;; system) o=$SOFF ;; *) continue ;; esac
+	if dump.erofs --offset="$o" --cat --path="$path" $P/super > "$T/f" 2>/dev/null && [ -s "$T/f" ]; then
+		keep 755 "$T/f" "$G/$target" | grep -v '^ok' || true; n=$((n + 1))
+	else
+		echo "could not read $path" >&2; failed=1
+	fi
+done < "$GPSLIST"
+echo "ok  $n GPS files in $G"
 
 # modem: its file requests are answered from copies, see linux-mt6993/modem
 FS=/root/modem/fs
