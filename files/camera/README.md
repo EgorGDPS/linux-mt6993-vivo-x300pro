@@ -28,6 +28,12 @@ the names Main, Ultrawide, Tele and Front.
         xdg-desktop-portal xdg-desktop-portal-phosh snapshot
     rc-update --user add pipewire default      # as the normal user
 
+The camera app cannot save anything while the user has no picture and video folders ("Could not take picture"). As the
+normal user:
+
+    mkdir -p ~/Pictures ~/Videos ~/.config
+    printf '%s\n' 'XDG_PICTURES_DIR="$HOME/Pictures"' 'XDG_VIDEOS_DIR="$HOME/Videos"' >> ~/.config/user-dirs.dirs
+
 If loading the drivers hangs or the phone goes down while they load, the next start leaves the cameras off; the service
 prints how to try again.
 
