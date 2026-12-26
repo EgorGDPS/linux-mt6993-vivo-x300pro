@@ -334,6 +334,12 @@
 			reg = <0x5a>;
 			reset-gpios = <&pio 141 GPIO_ACTIVE_LOW>;
 		};
+
+		distance-sensor@41 {
+			compatible = "ams,tmf8806";
+			reg = <0x41>;
+			vdd-supply = <&mt6661_3_ldc0_4>;
+		};
 	};
 
 	chosen {
@@ -582,6 +588,12 @@
 				/* Other parts of the phone run from it too. */
 				regulator-boot-on;
 				regulator-always-on;
+			};
+
+			mt6661_3_ldc0_4: ldc0-4 {
+				regulator-name = "laser-distance";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
 			};
 		};
 	};

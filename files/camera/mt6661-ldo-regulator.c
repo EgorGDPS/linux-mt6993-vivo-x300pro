@@ -138,6 +138,7 @@ static const struct regulator_desc mt6661_shared[] = {
 		.enable_time = 1000,
 	},
 	MT6661_LDC(2, "ldc0-3", 0x1e61, 0x1f07),
+	MT6661_LDC(3, "ldc0-4", 0x1e62, 0x1f47),
 };
 
 static const struct regulator_desc mt6667_pins[] = { {

@@ -43,7 +43,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ❗ | Rebooting | After a crash the phone stops in fastboot on purpose; `fastboot set_active b && fastboot reboot` gets it back. A normal restart goes straight to Linux. |
 | ❗ | Turning the screen off from a shell | `wlr-randr --off` crashes Phosh. |
 | ❗ | Phone calls | In and out with sound both ways, on **2G and 3G only**: choose that network mode first, on 4G/5G calls end at once (no IMS/VoLTE). Earpiece and speaker mode. If mobile data connected during a call, hanging up did not reach the other side; a fix is in, but has not been tried in a call yet. See [pmos/modem](pmos/modem). |
-| ❗ | Cameras | All four work in the camera app, 12 megapixels at 30 frames per second. The focus motors answer; autofocus needs a [patched libcamera](files/camera/README.md#focus) and has not been checked with real pictures yet. No image stabiliser. |
+| ❗ | Cameras | All four work in the camera app, 12 megapixels at 30 frames per second. The focus motors answer; autofocus works with a [patched libcamera](files/camera/README.md#focus); its use of the laser distance sensor is new and not checked with real pictures yet. No image stabiliser. |
 | ❗ | Proximity sensor | Always reports "far". |
 
 ## Dead

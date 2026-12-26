@@ -288,28 +288,28 @@ static void lens_remove(struct i2c_client *client)
 static DEFINE_RUNTIME_DEV_PM_OPS(lens_pm_ops, lens_suspend, lens_resume, NULL);
 
 static const struct lens_info dw9827c_info = {
-	.name = "dw9827c", .pos_reg = 0x00, .shift = 6, .max = 1023, .def = 687, .step = 100,
+	.name = "dw9827c", .pos_reg = 0x00, .shift = 6, .max = 1023, .def = 300, .step = 100,
 	.hall = true,
 	.start = { { 0x02, 0x00, 3000 } }, .num_start = 1,
 	.stop = { { 0x02, 0x40, 1000 } }, .num_stop = 1,
 };
 
 static const struct lens_info ak7316_info = {
-	.name = "ak7316", .pos_reg = 0x00, .shift = 2, .max = 16383, .def = 1976, .step = 1600,
+	.name = "ak7316", .pos_reg = 0x00, .shift = 2, .max = 16383, .def = 5600, .step = 1600,
 	.hall = true, .wake_first = true,
 	.start = { { 0x02, 0x40, 2710 }, { 0x02, 0x00, 500 } }, .num_start = 2,
 	.stop = { { 0x02, 0x20, 1000 } }, .num_stop = 1,
 };
 
 static const struct lens_info dw9800k_info = {
-	.name = "dw9800k", .pos_reg = 0x03, .max = 1023, .def = 300, .step = 100,
+	.name = "dw9800k", .pos_reg = 0x03, .max = 1023, .def = 423, .step = 100,
 	.start = { { 0x02, 0x02, 1000 }, { 0x06, 0x40, 1000 }, { 0x07, 0x68, 1000 } },
 	.num_start = 3,
 	.stop = { { 0x02, 0x01, 0 }, { 0x06, 0x00, 1000 } }, .num_stop = 2,
 };
 
 static const struct lens_info aw8601_info = {
-	.name = "aw8601", .pos_reg = 0x03, .max = 1023, .def = 300, .step = 100,
+	.name = "aw8601", .pos_reg = 0x03, .max = 1023, .def = 350, .step = 100,
 	.start = { { 0x02, 0x01, 0 }, { 0x02, 0x00, 100 }, { 0x02, 0x02, 0 }, { 0x06, 0x40, 0 },
 		   { 0x07, 0x60, 100 } }, .num_start = 5,
 	.stop = { { 0x02, 0x01, 0 } }, .num_stop = 1,

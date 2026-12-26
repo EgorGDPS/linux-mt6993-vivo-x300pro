@@ -63,12 +63,32 @@ MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
 The addresses in the stock device tree are placeholders. A motor has power only while its sensor runs. The AK7316
 rejects a position while it is in standby, and reports one only when awake.
 
+`pd2502-tmf8806.c` drives the laser distance sensor (ams-OSRAM TMF8806, on the I2C bus of the NFC chip). It is written
+from the public application note AN001069 and needs no firmware. Its supply is LDC0_4 of the third MT6661, which the
+stock device tree keeps on without naming a user. The distance is in `in_distance_raw` of the IIO device `tmf8806`, in mm;
+reading fails when nothing is in reach. The sensor has no factory calibration under Linux yet.
+
 libcamera 0.8.0 has no autofocus for cameras that use its software image processing.
-[`libcamera-autofocus.patch`](../../pmos/camera/libcamera-autofocus.patch) adds it: the lens passes over its range,
-stops where the middle of the picture is sharpest, and searches again when the scene changes. So far this was tried in a simulation only. It becomes active with a
-line `  - Af:` in the colour file (`ccm2yaml.py --af`). An unpatched libcamera refuses such a file, so keep the patched
-one apart, for example with the prefix `/usr/local` and the settings directory `/usr/local/etc`; musl looks for
-libraries there first.
+[`libcamera-autofocus.patch`](../../pmos/camera/libcamera-autofocus.patch) adds it: the lens sweeps over its range, stops
+where the middle of the picture is sharpest, and searches again when the scene changes. With the laser it only searches
+around the measured distance. It becomes active with an entry `Af` in the colour file (`ccm2yaml.py --af`); for the main
+camera:
+
+      - Af:
+          min: 200
+          max: 850
+          laser: true
+          far: 295
+          near: 649
+          nearDistance: 150
+          focalLength: 7.0
+
+`far` and `near` are the lens positions for 10 m and `nearDistance` (mm). They are measured for every camera in the
+factory and stored in its memory chip (main: I2C 0x50, big endian at 0x22 and 0x24, shifted left by 6), so yours will
+differ. Without them the laser is not used for the search.
+
+An unpatched libcamera refuses such a file, so keep the patched one apart, for example with the prefix `/usr/local` and
+the settings directory `/usr/local/etc`; musl looks for libraries there first.
 
 ## Colours
 

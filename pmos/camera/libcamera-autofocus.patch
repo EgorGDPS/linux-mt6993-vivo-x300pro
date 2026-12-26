@@ -1,7 +1,7 @@
 Autofocus by contrast for libcamera's software image processing, for libcamera 0.8.0.
 
 The statistics get the contrast of the picture's centre, a new algorithm "Af" searches for the lens position with the
-most of it, and the simple pipeline handler moves the lens. Apply on top of the two patches of postmarketOS
+most of it, and the simple pipeline handler moves the lens. With a distance sensor it looks there first. Apply on top of the two patches of postmarketOS
 (temp/libcamera in pmaports). LGPL-2.1-or-later, like the files it changes.
 
 diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
@@ -17,10 +17,10 @@ index 12e70ec..8be5193 100644
  private:
  	void saveIspParams(uint32_t frame);
 diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
-index 65d826f..ca94527 100644
+index 65d826f..9bdc105 100644
 --- a/include/libcamera/internal/software_isp/swisp_stats.h
 +++ b/include/libcamera/internal/software_isp/swisp_stats.h
-@@ -56,6 +56,13 @@ struct SwIspStats {
+@@ -56,6 +56,17 @@ struct SwIspStats {
  	 * \brief A histogram of luminance values of all the sampled pixels
  	 */
  	Histogram yHistogram;
@@ -31,14 +31,29 @@ index 65d826f..ca94527 100644
 +	 * for every frame, also when \a valid is false.
 +	 */
 +	float sharpness;
++	/**
++	 * \brief Capture time of the frame that \a sharpness belongs to
++	 */
++	uint64_t sharpnessTime;
  };
  
  } /* namespace libcamera */
 diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
-index 6fe60e6..d8567da 100644
+index 6fe60e6..4d53935 100644
 --- a/include/libcamera/internal/software_isp/swstats_cpu.h
 +++ b/include/libcamera/internal/software_isp/swstats_cpu.h
-@@ -104,6 +104,7 @@ private:
+@@ -56,7 +56,9 @@ public:
+ 	void setWindow(const Rectangle &window);
+ 	void startFrame(uint32_t frame);
+ 	void finishFrame(uint32_t frame, uint32_t bufferId);
+-	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
++	bool hasSharpness() const { return sharpness_; }
++	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input,
++			  uint64_t timestamp);
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+ 	{
+@@ -104,6 +106,7 @@ private:
  	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
  
  	void processBayerFrame2(MappedFrameBuffer &in);
@@ -46,7 +61,7 @@ index 6fe60e6..d8567da 100644
  	void processQuadBayerFrame(MappedFrameBuffer &in);
  
  	processFrameFn processFrame_;
-@@ -112,6 +113,8 @@ private:
+@@ -112,6 +115,8 @@ private:
  	statsProcessFn stats0_;
  	statsProcessFn stats2_;
  	bool swapLines_;
@@ -77,19 +92,27 @@ index 52f60d9..a1d3b8b 100644
  };
 diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
 new file mode 100644
-index 0000000..5e9f939
+index 0000000..d8b174d
 --- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.cpp
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,468 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
-+ * Autofocus by contrast
++ * Autofocus by contrast, with a hint from a distance sensor
 + */
 +
 +#include "af.h"
 +
 +#include <algorithm>
 +#include <cmath>
++#include <dirent.h>
++#include <fcntl.h>
++#include <fstream>
++#include <sstream>
++#include <stdlib.h>
++#include <string>
++#include <time.h>
++#include <unistd.h>
 +
 +#include <linux/v4l2-controls.h>
 +
@@ -107,36 +130,138 @@ index 0000000..5e9f939
 + * \class Af
 + * \brief Continuous autofocus
 + *
-+ * The lens passes over its whole range in coarse steps, then in fine steps
-+ * around the sharpest one, and stays at the maximum. It starts again when the
-+ * sharpness has changed for a while, as it does with a new scene.
++ * The lens passes over its whole range, then in finer steps back over the
++ * sharpest part, and stays at the maximum. It moves with every frame: the time
++ * stamps tell where the lens was when a frame was exposed. With a distance
++ * sensor only the part around the measured distance is searched, if the picture
++ * is sharpest inside of it.
 + *
-+ * The optional tuning parameters "min" and "max" limit the range, in units of
-+ * the lens driver.
++ * It starts again when the measured distance or the sharpness has changed for a
++ * while, as it does with a new scene.
++ *
++ * Optional tuning parameters, positions being in units of the lens driver:
++ * - min, max: limits for the lens
++ * - laser: true to use the distance sensor, for a camera that looks where it does
++ * - far, near: position for things far away, and nearDistance (mm) away
++ * - focalLength: in mm
 + */
 +
 +namespace {
 +
-+/* Let the exposure settle before the first scan */
-+constexpr uint32_t kStartFrames = 12;
-+/* Frames until one is exposed entirely with the lens at its new place */
-+constexpr uint32_t kMoveFrames = 3;
-+constexpr unsigned int kCoarsePoints = 13;
-+constexpr unsigned int kFinePoints = 7;
++constexpr uint64_t kMs = 1000000;
++
++/* Let the exposure settle before the first sweep */
++constexpr uint32_t kStartFrames = 8;
++/* A move takes the lens so long, spread out over it */
++constexpr uint64_t kTravel = 25 * kMs;
++/* The middle of the picture is exposed about so long after a frame starts */
++constexpr uint64_t kExposed = 8 * kMs;
++/*
++ * A frame counts for the new place of the lens when its readout starts this
++ * long after the move, so that it is also exposed with the lens at rest.
++ */
++constexpr uint64_t kSettle = 50 * kMs;
++/* More for a move over a large part of the range */
++constexpr uint64_t kSettleFar = 90 * kMs;
++/* Not two moves for frames that come out of the queue at once */
++constexpr uint64_t kMoveInterval = 28 * kMs;
++
++constexpr unsigned int kCoarseSteps = 16;
++constexpr unsigned int kFineSteps = 8;
 +/* The best place has to be this much sharper than the worst */
-+constexpr float kMinContrast = 1.15;
++constexpr float kMinContrast = 1.4;
++constexpr float kMinContrastFine = 1.15;
 +/* Start again after so many frames that differ by so much */
-+constexpr float kChange = 0.35;
-+constexpr unsigned int kChangedFrames = 12;
++constexpr float kChange = 2.0;
++constexpr unsigned int kChangedFrames = 15;
++/* ... or up to so many, when starting again keeps leading to the same place */
++constexpr unsigned int kChangedFramesMax = 240;
++
++/* Search this part of the range around the measured distance */
++constexpr int32_t kHintRange = 9;
++constexpr int kMaxDistance = 5000;
++
++uint64_t now()
++{
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
++}
 +
 +} /* namespace */
++
++Af::~Af()
++{
++	if (laser_ >= 0)
++		close(laser_);
++}
 +
 +int Af::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
 +{
 +	tuningMin_ = tuningData["min"].get<int32_t>();
 +	tuningMax_ = tuningData["max"].get<int32_t>();
++	useLaser_ = tuningData["laser"].get<bool>(false);
++	far_ = tuningData["far"].get<int32_t>();
++	near_ = tuningData["near"].get<int32_t>();
++	nearDistance_ = tuningData["nearDistance"].get<float>(0);
++	focalLength_ = tuningData["focalLength"].get<float>(0);
 +
 +	return 0;
++}
++
++/* Find the distance sensor among the IIO devices */
++void Af::openLaser()
++{
++	static const std::string base = "/sys/bus/iio/devices/";
++
++	if (!useLaser_ || laser_ >= 0)
++		return;
++
++	DIR *dir = opendir(base.c_str());
++	if (!dir)
++		return;
++	while (struct dirent *entry = readdir(dir)) {
++		const std::string path = base + entry->d_name;
++		const std::string file = path + "/in_distance_raw";
++		std::string name;
++
++		std::ifstream(path + "/name") >> name;
++		if (name.rfind("tmf88", 0) == 0) {
++			laser_ = open(file.c_str(), O_RDONLY | O_CLOEXEC);
++			break;
++		}
++	}
++	closedir(dir);
++
++	LOG(IPASoftIspAf, Info)
++		<< (laser_ >= 0 ? "Using the distance sensor" : "No distance sensor");
++}
++
++/* The distance in mm, or -1 when there is nothing in reach */
++int Af::readLaser()
++{
++	char text[16];
++
++	if (laser_ < 0)
++		return -1;
++
++	const ssize_t len = pread(laser_, text, sizeof(text) - 1, 0);
++	if (len <= 0)
++		return -1;
++	text[len] = '\0';
++
++	const int distance = atoi(text);
++	return distance > 0 && distance <= kMaxDistance ? distance : -1;
++}
++
++/* The lens moves by f^2 / (d - f) from its place for things far away */
++int32_t Af::lensFor(int distance) const
++{
++	const float shift = (nearDistance_ - focalLength_) /
++			    std::max(distance - focalLength_, nearDistance_ / 2);
++
++	return std::clamp<int32_t>(*far_ + std::lround((*near_ - *far_) * shift), min_, max_);
 +}
 +
 +int Af::configure([[maybe_unused]] IPAContext &context, const IPAConfigInfo &configInfo)
@@ -156,36 +281,89 @@ index 0000000..5e9f939
 +		return 0;
 +
 +	default_ = std::clamp(it->second.def().get<int32_t>(), min_, max_);
-+	step_ = std::max<int32_t>(1, (max_ - min_) / (kCoarsePoints - 1));
 +	focused_ = false;
-+	movedAt_ = 0;
++	frames_ = 0;
++	validFrom_ = 0;
++	moves_.clear();
++	moves_.push_back({ 0, default_ });
++	changedFrames_ = kChangedFrames;
++	target_.reset();
++	hint_.reset();
++	openLaser();
 +	state_ = State::Waiting;
 +
 +	return 0;
 +}
 +
-+void Af::move(IPAContext &context, uint32_t frame, int32_t position)
++void Af::move(IPAContext &context, int32_t position)
 +{
-+	position_ = std::clamp(position, min_, max_);
-+	movedAt_ = frame;
-+	context.activeState.af.move = position_;
++	position = std::clamp(position, min_, max_);
++	moves_.push_back({ now(), position });
++	if (moves_.size() > 32)
++		moves_.pop_front();
++	context.activeState.af.move = position;
 +}
 +
-+void Af::scan(IPAContext &context, uint32_t frame, State state,
-+	      int32_t from, int32_t to, unsigned int points)
++/* Where the lens was in the middle of a frame that started at some time */
++float Af::positionAt(uint64_t time) const
 +{
++	time += kExposed;
++
++	for (size_t i = moves_.size() - 1; i > 0; i--) {
++		const Move &to = moves_[i];
++
++		if (time <= to.time)
++			continue;
++
++		const float part = std::min(1.0f, static_cast<float>(time - to.time) / kTravel);
++		const int32_t from = moves_[i - 1].position;
++		return from + (to.position - from) * part;
++	}
++
++	return moves_.front().position;
++}
++
++void Af::sweep(IPAContext &context, State state, int32_t from, int32_t to,
++	       unsigned int steps)
++{
++	const int32_t at = moves_.back().position;
++
 +	from = std::clamp(from, min_, max_);
 +	to = std::clamp(to, min_, max_);
++	/* Begin at the end that is closer */
++	if (std::abs(at - to) < std::abs(at - from))
++		std::swap(from, to);
 +
 +	points_.clear();
-+	numPoints_ = std::clamp<int32_t>(to - from + 1, 1, points);
-+	step_ = numPoints_ > 1 ? (to - from) / static_cast<int32_t>(numPoints_ - 1) : 0;
++	step_ = (to - from) / static_cast<int32_t>(steps);
++	if (!step_)
++		step_ = to > from ? 1 : -1;
++	end_ = to;
 +	state_ = state;
-+	move(context, frame, from);
++	move(context, from);
++	validFrom_ = now() + (std::abs(from - at) > (max_ - min_) / 8 ? kSettleFar : kSettle);
++	validTo_ = 0;
++}
++
++void Af::start(IPAContext &context)
++{
++	distance_ = readLaser();
++	hint_.reset();
++	if (distance_ > 0 && far_ && near_)
++		hint_ = lensFor(distance_);
++
++	if (hint_) {
++		const int32_t range = (max_ - min_) / kHintRange;
++
++		sweep(context, State::Fine, *hint_ - range, *hint_ + range, kFineSteps);
++		return;
++	}
++
++	sweep(context, State::Coarse, min_, max_, kCoarseSteps);
 +}
 +
 +/* The top of a parabola through the sharpest point and its neighbours */
-+int32_t Af::peak() const
++float Af::peak() const
 +{
 +	const auto best = std::max_element(points_.begin(), points_.end(),
 +					   [](const Point &a, const Point &b) {
@@ -195,50 +373,88 @@ index 0000000..5e9f939
 +	if (best == points_.begin() || best == points_.end() - 1)
 +		return best->position;
 +
-+	const float left = (best - 1)->sharpness;
-+	const float right = (best + 1)->sharpness;
-+	const float bend = left - 2 * best->sharpness + right;
++	const Point &l = *(best - 1);
++	const Point &r = *(best + 1);
++	const float a = best->position - l.position;
++	const float b = best->position - r.position;
++	const float u = best->sharpness - r.sharpness;
++	const float v = best->sharpness - l.sharpness;
++	const float bend = a * u - b * v;
 +
-+	if (bend >= 0)
++	if (std::abs(bend) < 1e-12f)
 +		return best->position;
 +
-+	return best->position + std::lround(0.5f * (left - right) / bend * step_);
++	const float top = best->position - 0.5f * (a * a * u - b * b * v) / bend;
++	return std::clamp(top, std::min(l.position, r.position), std::max(l.position, r.position));
 +}
 +
-+void Af::finishScan(IPAContext &context, uint32_t frame)
++void Af::arrive(IPAContext &context, int32_t target)
 +{
++	const int32_t at = moves_.back().position;
++
++	LOG(IPASoftIspAf, Info)
++		<< (focused_ ? "Focused at " : "Nothing to focus on, lens at ") << target
++		<< " (" << min_ << " to " << max_ << "), distance " << distance_ << " mm";
++
++	/* The same place again: the scene changes without a need to focus */
++	if (target_ && std::abs(target - *target_) <= (max_ - min_) / 12)
++		changedFrames_ = std::min(changedFrames_ * 2, kChangedFramesMax);
++	else
++		changedFrames_ = kChangedFrames;
++	target_ = target;
++
++	state_ = State::Arriving;
++	move(context, target);
++	validFrom_ = now() + (std::abs(target - at) > (max_ - min_) / 8 ? kSettleFar : kSettle);
++}
++
++void Af::finishSweep(IPAContext &context)
++{
++	std::ostringstream curve;
++	for (const Point &point : points_)
++		curve << " " << std::lround(point.position) << ":" << point.sharpness;
++	LOG(IPASoftIspAf, Debug) << "Sharpness" << curve.str();
++
 +	const auto [worst, best] =
 +		std::minmax_element(points_.begin(), points_.end(),
 +				    [](const Point &a, const Point &b) {
 +					    return a.sharpness < b.sharpness;
 +				    });
-+
-+	for (const Point &point : points_)
-+		LOG(IPASoftIspAf, Debug)
-+			<< "Position " << point.position << " sharpness " << point.sharpness;
++	const bool edge = best == points_.begin() || best == points_.end() - 1;
++	const float contrast = best->sharpness / std::max(worst->sharpness, 1e-9f);
 +
 +	if (state_ == State::Coarse) {
-+		focused_ = best->sharpness > worst->sharpness * kMinContrast;
++		focused_ = contrast > kMinContrast;
 +		if (focused_) {
-+			const int32_t centre = best->position;
-+			const int32_t range = step_;
++			const int32_t centre = std::lround(peak());
++			const int32_t range = std::abs(step_) * 5 / 4;
 +
-+			scan(context, frame, State::Fine, centre - range, centre + range, kFinePoints);
++			hint_.reset();
++			sweep(context, State::Fine, centre - range, centre + range, kFineSteps);
 +			return;
 +		}
++		arrive(context, default_);
++		return;
 +	}
 +
-+	const int32_t target = focused_ ? peak() : default_;
++	if (hint_) {
++		/* Sharper outside of the part that was searched? */
++		const bool limit = best->position < min_ + std::abs(step_) ||
++				   best->position > max_ - std::abs(step_);
 +
-+	LOG(IPASoftIspAf, Info)
-+		<< (focused_ ? "Focused at " : "Nothing to focus on, lens at ") << target
-+		<< " (" << min_ << " to " << max_ << ")";
++		if (edge && !limit && contrast > kMinContrastFine) {
++			sweep(context, State::Coarse, min_, max_, kCoarseSteps);
++			return;
++		}
++		focused_ = true;
++		arrive(context, contrast > kMinContrastFine ? std::lround(peak()) : *hint_);
++		return;
++	}
 +
-+	state_ = State::Arriving;
-+	move(context, frame, target);
++	arrive(context, std::lround(peak()));
 +}
 +
-+void Af::process(IPAContext &context, const uint32_t frame,
++void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 +		 [[maybe_unused]] IPAFrameContext &frameContext,
 +		 const SwIspStats *stats, ControlList &metadata)
 +{
@@ -246,46 +462,94 @@ index 0000000..5e9f939
 +		return;
 +
 +	const float sharpness = stats->sharpness;
-+	const uint32_t wait = state_ == State::Waiting ? kStartFrames : kMoveFrames;
++	const uint64_t time = stats->sharpnessTime;
 +
-+	if (state_ == State::Holding || frame - movedAt_ >= wait) {
-+		switch (state_) {
-+		case State::Waiting:
-+			scan(context, frame, State::Coarse, min_, max_, kCoarsePoints);
++	switch (state_) {
++	case State::Waiting:
++		frames_++;
++		/* Wakes the sensor up, so that it is ready in time */
++		if (frames_ == 2)
++			readLaser();
++		if (frames_ >= kStartFrames)
++			start(context);
++		break;
++
++	case State::Coarse:
++	case State::Fine:
++		if (time < validFrom_)
 +			break;
++		points_.push_back({ positionAt(time), sharpness });
 +
-+		case State::Coarse:
-+		case State::Fine:
-+			points_.push_back({ position_, sharpness });
-+			if (points_.size() < numPoints_)
-+				move(context, frame, position_ + step_);
-+			else
-+				finishScan(context, frame);
-+			break;
++		if (validTo_) {
++			if (time >= validTo_)
++				finishSweep(context);
++		} else if (now() - moves_.back().time >= kMoveInterval) {
++			int32_t next = moves_.back().position + step_;
 +
-+		case State::Arriving:
-+			reference_ = sharpness;
-+			average_ = sharpness;
-+			changed_ = 0;
-+			state_ = State::Holding;
-+			break;
-+
-+		case State::Holding:
-+			average_ += (sharpness - average_) / 4;
-+			if (std::abs(average_ - reference_) > kChange * reference_)
-+				changed_++;
-+			else
-+				changed_ = 0;
-+
-+			/* Not while the picture still moves: that has no peak */
-+			if (changed_ >= kChangedFrames &&
-+			    std::abs(sharpness - average_) < 0.1f * average_)
-+				scan(context, frame, State::Coarse, min_, max_, kCoarsePoints);
-+			break;
-+
-+		case State::Disabled:
-+			break;
++			if (step_ > 0 ? next + step_ / 2 >= end_ : next + step_ / 2 <= end_) {
++				next = end_;
++				validTo_ = now() + kSettle;
++			}
++			move(context, next);
 +		}
++		break;
++
++	case State::Arriving:
++		if (time < validFrom_)
++			break;
++		reference_ = sharpness;
++		average_ = sharpness;
++		changed_ = 0;
++		hintChanged_ = 0;
++		hintSteady_ = 0;
++		frames_ = 0;
++		state_ = State::Holding;
++		break;
++
++	case State::Holding: {
++		average_ += (sharpness - average_) / 8;
++		if (average_ > kChange * reference_ || average_ * kChange < reference_)
++			changed_++;
++		else
++			changed_ = 0;
++
++		unsigned int needed = changedFrames_;
++
++		if (++frames_ % 5 == 0 && laser_ >= 0 && far_ && near_) {
++			const int distance = readLaser();
++
++			if (distance > 0 && distance_ > 0) {
++				const int32_t moved = std::abs(lensFor(distance) - lensFor(distance_));
++
++				if (moved > (max_ - min_) / 20)
++					hintChanged_++, hintSteady_ = 0;
++				else
++					hintSteady_++, hintChanged_ = 0;
++			} else if ((distance > 0) != (distance_ > 0)) {
++				hintChanged_++;
++				hintSteady_ = 0;
++			}
++		}
++
++		/* What we look at is still where it was */
++		if (hintSteady_ >= 2)
++			needed = std::min(needed * 4, kChangedFramesMax);
++
++		/* Not while the picture still moves: that has no peak */
++		if (hintChanged_ >= 3 ||
++		    (changed_ >= needed && std::abs(sharpness - average_) < 0.1f * average_)) {
++			LOG(IPASoftIspAf, Debug)
++				<< "Sharpness went from " << reference_ << " to " << average_
++				<< (hintChanged_ >= 3 ? ", distance changed" : "");
++			if (hintChanged_ >= 3)
++				changedFrames_ = kChangedFrames;
++			start(context);
++		}
++		break;
++	}
++
++	case State::Disabled:
++		break;
 +	}
 +
 +	if (state_ != State::Holding)
@@ -302,17 +566,18 @@ index 0000000..5e9f939
 +} /* namespace libcamera */
 diff --git a/src/ipa/softisp/algorithms/af.h b/src/ipa/softisp/algorithms/af.h
 new file mode 100644
-index 0000000..186ce72
+index 0000000..93a1e58
 --- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,102 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
-+ * Autofocus by contrast
++ * Autofocus by contrast, with a hint from a distance sensor
 + */
 +
 +#pragma once
 +
++#include <deque>
 +#include <optional>
 +#include <stdint.h>
 +#include <vector>
@@ -326,6 +591,8 @@ index 0000000..186ce72
 +class Af : public Algorithm
 +{
 +public:
++	~Af();
++
 +	int init(IPAContext &context, const ValueNode &tuningData) override;
 +	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
 +	void process(IPAContext &context, const uint32_t frame,
@@ -344,35 +611,62 @@ index 0000000..186ce72
 +	};
 +
 +	struct Point {
-+		int32_t position;
++		float position;
 +		float sharpness;
 +	};
 +
-+	void move(IPAContext &context, uint32_t frame, int32_t position);
-+	void scan(IPAContext &context, uint32_t frame, State state,
-+		  int32_t from, int32_t to, unsigned int points);
-+	void finishScan(IPAContext &context, uint32_t frame);
-+	int32_t peak() const;
++	struct Move {
++		uint64_t time;
++		int32_t position;
++	};
++
++	void move(IPAContext &context, int32_t position);
++	float positionAt(uint64_t time) const;
++	void sweep(IPAContext &context, State state, int32_t from, int32_t to,
++		   unsigned int steps);
++	void start(IPAContext &context);
++	void finishSweep(IPAContext &context);
++	void arrive(IPAContext &context, int32_t target);
++	float peak() const;
++
++	void openLaser();
++	int readLaser();
++	int32_t lensFor(int distance) const;
 +
 +	/* From the tuning file */
 +	std::optional<int32_t> tuningMin_;
 +	std::optional<int32_t> tuningMax_;
++	bool useLaser_ = false;
++	std::optional<int32_t> far_;
++	std::optional<int32_t> near_;
++	float nearDistance_ = 0;
++	float focalLength_ = 0;
 +
 +	State state_ = State::Disabled;
 +	int32_t min_ = 0;
 +	int32_t max_ = 0;
 +	int32_t default_ = 0;
-+	int32_t step_ = 0;
 +
 +	std::vector<Point> points_;
-+	unsigned int numPoints_ = 0;
-+	int32_t position_ = 0;
-+	uint32_t movedAt_ = 0;
++	std::deque<Move> moves_;
++	int32_t step_ = 0;
++	int32_t end_ = 0;
++	uint32_t frames_ = 0;
++	uint64_t validFrom_ = 0;
++	uint64_t validTo_ = 0;
++	std::optional<int32_t> target_;
++
++	int laser_ = -1;
++	int distance_ = -1;
++	std::optional<int32_t> hint_;
++	unsigned int hintChanged_ = 0;
++	unsigned int hintSteady_ = 0;
 +
 +	bool focused_ = false;
 +	float reference_ = 0;
 +	float average_ = 0;
 +	unsigned int changed_ = 0;
++	unsigned int changedFrames_ = 0;
 +};
 +
 +} /* namespace ipa::softisp::algorithms */
@@ -474,6 +768,30 @@ index 35e0664..cd41214 100644
  		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
  	}
  }
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index df0d9c9..245cd4d 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -660,8 +660,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 
+ 	metadata.planes()[0].bytesused = output->planes()[0].length;
+ 
+-	/* Calculate stats for the whole frame */
+-	if (frame % SwStatsCpu::kStatPerNumFrames) {
++	/* Calculate stats for the whole frame, or only its sharpness */
++	if (frame % SwStatsCpu::kStatPerNumFrames && !stats_->hasSharpness()) {
+ 		stats_->finishFrame(frame, 0);
+ 	} else {
+ 		if (!inMapped) {
+@@ -674,7 +674,7 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+ 			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
+ 		}
+-		stats_->processFrame(frame, 0, inMapped.value());
++		stats_->processFrame(frame, 0, inMapped.value(), metadata.timestamp);
+ 	}
+ 	inDmaSyncer.reset();
+ 
 diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
 index 71b95a1..abf1d7e 100644
 --- a/src/libcamera/software_isp/software_isp.cpp
@@ -502,10 +820,20 @@ index 71b95a1..abf1d7e 100644
  	debayer_->moveToThread(&ispWorkerThread_);
  }
 diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
-index 5918024..79dafc9 100644
+index 5918024..e933cbe 100644
 --- a/src/libcamera/software_isp/swstats_cpu.cpp
 +++ b/src/libcamera/software_isp/swstats_cpu.cpp
-@@ -516,6 +516,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+@@ -11,6 +11,9 @@
+ 
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
++#include <string.h>
++#include <vector>
++
+ #include <libcamera/base/log.h>
+ 
+ #include <libcamera/stream.h>
+@@ -516,6 +519,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
  {
  	stride_ = inputCfg.stride;
  	stats_.resize(statsBufferCount);
@@ -513,7 +841,7 @@ index 5918024..79dafc9 100644
  
  	BayerFormat bayerFormat =
  		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
-@@ -541,6 +542,9 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+@@ -541,6 +545,9 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
  			sumShift_ = 0;
  			return 0;
  		case 10:
@@ -523,7 +851,35 @@ index 5918024..79dafc9 100644
  			stats0_ = &SwStatsCpu::statsBGGR10Line0;
  			sumShift_ = 2;
  			return 0;
-@@ -666,6 +670,48 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+@@ -635,19 +642,24 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+ {
+ 	const uint8_t *src = in.planes()[0].data();
+ 	const uint8_t *linePointers[3];
++	/* A quarter of the lines is plenty for a large frame */
++	const unsigned int skipMask = window_.height > 2000 ? ySkipMask_ | 0x04 : ySkipMask_;
++	/* Reading camera buffers pixel by pixel is slow without caches */
++	std::vector<uint8_t> lines(stride_ * 2);
+ 
+ 	/* Adjust src for starting at window_.y */
+ 	src += window_.y * stride_;
+ 
+ 	for (unsigned int y = 0; y < window_.height; y += 2) {
+-		if (y & ySkipMask_) {
++		if (y & skipMask) {
+ 			src += stride_ * 2;
+ 			continue;
+ 		}
+ 
+ 		/* linePointers[0] is not used by any stats0_ functions */
+-		linePointers[1] = src;
+-		linePointers[2] = src + stride_;
++		memcpy(lines.data(), src, stride_ * 2);
++		linePointers[1] = lines.data();
++		linePointers[2] = lines.data() + stride_;
+ 		(this->*stats0_)(linePointers, stats_[0]);
+ 		src += stride_ * 2;
+ 	}
+@@ -666,16 +678,69 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
  	}
  }
  
@@ -547,8 +903,14 @@ index 5918024..79dafc9 100644
 +	if (width < 8)
 +		return 0;
 +
++	std::vector<uint16_t> line(width);
++
 +	for (unsigned int y = y0; y < y0 + height; y += 4) {
-+		const uint16_t *g = reinterpret_cast<const uint16_t *>(in.planes()[0].data() + y * stride_) + x0;
++		const uint8_t *src = in.planes()[0].data() + y * stride_ + x0 * 2;
++
++		/* Reading camera buffers pixel by pixel is slow without caches */
++		memcpy(line.data(), src, width * 2);
++		const uint16_t *g = line.data();
 +
 +		for (unsigned int x = 0; x + 8 <= width; x += 4) {
 +			int a = g[x] + g[x + 2];
@@ -572,11 +934,18 @@ index 5918024..79dafc9 100644
  /**
   * \brief Calculate statistics for a frame in one go
   * \param[in] frame The frame number
-@@ -676,6 +722,8 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+  * \param[in] bufferId ID of the statistics buffer
+  * \param[in] input The frame to process
++ * \param[in] timestamp The capture time of the frame
+  *
+  * This may only be called after a successful setWindow() call.
   */
- void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input)
+-void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input)
++void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input,
++			      uint64_t timestamp)
  {
 +	sharedStats_->sharpness = sharpness_ ? sharpnessBayer10(input) : 0;
++	sharedStats_->sharpnessTime = timestamp;
 +
  	if (frame % kStatPerNumFrames) {
  		finishFrame(frame, bufferId);
