@@ -1,0 +1,18 @@
+#!/bin/sh
+# Start the modem at boot, run by the mt6993-modem service. The mark stays behind when the phone
+# goes down while the modem starts; the next boot then leaves the modem alone, so that this can
+# never become a restart loop. The "Modem" app can still start it.
+MARK=/var/lib/mt6993-modem-starting
+if [ -e $MARK ]; then
+	rm -f $MARK; sync
+	echo "the phone went down during the last modem start: not starting it this time"
+	exit 0
+fi
+sleep "${1:-10}"	# let the desktop come up first
+[ -e /dev/wwan0at0 ] && { echo "already running"; exit 0; }
+: > $MARK; sync
+/usr/local/sbin/mt6993-modem-start; r=$?
+echo "modem start: exit $r after $(cut -d. -f1 /proc/uptime) s of uptime"
+sleep 30
+rm -f $MARK
+exit $r

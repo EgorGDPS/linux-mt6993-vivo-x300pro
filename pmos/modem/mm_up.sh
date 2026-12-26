@@ -15,7 +15,7 @@ for p in $(pidof ModemManager); do kill $p; done
 for i in $(seq 30); do sleep 0.3; mmcli -G DEBUG >/dev/null 2>&1 && break; done
 ./md_start.sh >/dev/null || exit 1
 echo $TAG > current_tag
-(nohup python3 -u md1d.py 86400 > pkts_$TAG.log 2>&1 < /dev/null &)
+(nohup python3 -u md1d.py inf > pkts_$TAG.log 2>&1 < /dev/null &)
 for i in $(seq 30); do mmcli -L 2>/dev/null | grep -q /Modem/ && break; sleep 1; done
 for i in $(seq 25); do mmcli -m any 2>/dev/null | grep -qE "state: .*(disabled|enabled|registered|failed|connected)" && break; sleep 1; done
 mmcli -m any | sed 's/\x1b\[[0-9;]*m//g' | grep -E "state|reason|ports|plugin|lock|operator|access tech|signal"

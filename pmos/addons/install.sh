@@ -60,6 +60,7 @@ put 644 app/neard-users.conf /usr/share/dbus-1/system.d/neard-users.conf
 put 755 app/modem-status /usr/local/bin/modem-status
 put 755 app/mt6993-callaudio /usr/local/bin/mt6993-callaudio
 put 755 app/mt6993-modem-start /usr/local/sbin/mt6993-modem-start
+put 755 app/mt6993-modem-boot /usr/local/sbin/mt6993-modem-boot
 put 440 app/mt6993-modem.sudoers /etc/sudoers.d/z-mt6993-modem
 put 644 app/io.github.EgorGDPS.ModemStatus.desktop /usr/share/applications/io.github.EgorGDPS.ModemStatus.desktop
 put 644 app/org.mobian_project.CallAudio.service /usr/local/share/dbus-1/services/org.mobian_project.CallAudio.service

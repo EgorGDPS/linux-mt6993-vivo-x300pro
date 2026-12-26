@@ -133,11 +133,11 @@ mkdir -p "$A/gps"; cp "$REPO"/pmos/gps/* "$REPO/files/gps/android-files.txt" "$A
 mkdir -p "$A/camera"; cp "$REPO"/pmos/camera/* "$A/camera/"
 mkdir -p "$A/camera-app"; cp "$REPO"/pmos/apps/camera/* "$A/camera-app/"
 [ -z "${MODEMMANAGER:-}" ] || cp "$MODEMMANAGER" "$A/modem/ModemManager"
-cp "$REPO"/pmos/modem/{mt6993-callaudio,mt6993-modem-start,mt6993-modem.sudoers,*.service} "$REPO"/pmos/apps/modem-status/* \
+cp "$REPO"/pmos/modem/{mt6993-callaudio,mt6993-modem-start,mt6993-modem-boot,mt6993-modem.sudoers,*.service} "$REPO"/pmos/apps/modem-status/* \
 	"$REPO"/pmos/apps/sun-mode/* "$REPO"/pmos/apps/nfc-tags/{nfc-*,io.*,neard-users.conf} "$A/app/"
 cp "$REPO"/pmos/system/{mt6993-audio,mt6993-periph,mt6993-nfc,usb-host,mt6653-wifi}.initd "$REPO/pmos/system/hbm-perms.start" \
 	"$REPO/pmos/kmod-sets.initd" "$REPO/files/sensors/mt6993-sensors.initd" \
-	"$REPO/files/bluetooth/mt6653-bluetooth.initd" "$REPO"/pmos/system/{mt6993-heal,mt6993-sspm,cpu-cap}.initd \
+	"$REPO/files/bluetooth/mt6653-bluetooth.initd" "$REPO"/pmos/system/{mt6993-heal,mt6993-sspm,cpu-cap,mt6993-modem}.initd \
 	"$REPO"/pmos/battery/{gauge-save,fast-charge}.initd "$REPO/pmos/system/mt6993-heal" \
 	"$REPO"/pmos/battery/{gauge-save,fast-charge} "$A/services/"
 cp "$REPO"/scripts/get-phone-files.sh "$REPO/files/bluetooth/super-offset.py" \

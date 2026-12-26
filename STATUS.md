@@ -16,7 +16,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | Display | 1260x2800, 120 Hz, normal screen blanking; brightness slider up to 65% of the panel's limit, the rest through the `hbm` attribute |
 | ✅ | Touchscreen | multi-touch; fast typing can register some touches twice |
 | ✅ | USB to a PC | network and serial (device mode only) |
-| ✅ | 4G / 5G mobile data | through a patched ModemManager, see [modem](linux-mt6993/modem/README.md); not started at boot |
+| ✅ | 4G / 5G mobile data | through a patched ModemManager, see [modem](linux-mt6993/modem/README.md); started at boot by [`mt6993-modem`](pmos/system/mt6993-modem.initd) |
 | ✅ | SMS | sending and receiving, checked with Chatty |
 | ✅ | Phone calls | in and out with sound both ways, on 4G (VoLTE), 3G and 2G; earpiece and speaker mode; VoLTE tested with one operator (Vodafone Turkey) and newer than the v0.3 add-ons; see [modem](linux-mt6993/modem/README.md) |
 | ✅ | Rotation, compass, light sensor | screen rotation and automatic brightness work; compass and gyroscope give readings, see [files/sensors](files/sensors) |

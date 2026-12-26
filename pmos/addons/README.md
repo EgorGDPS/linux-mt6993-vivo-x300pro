@@ -18,7 +18,7 @@ On the phone, as root, in the unpacked folder:
     ./install.sh
     ./get-phone-files.sh
     for s in kmod-sets local mt6993-audio mt6993-periph mt6993-nfc neard usb-host mt6993-sensors mt6653-wifi mt6653-bluetooth mt6993-fingerprint \
-        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge mt6993-gnss mt6993-camera; do
+        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge mt6993-gnss mt6993-camera mt6993-modem; do
         rc-update add $s default
     done
 
@@ -33,7 +33,8 @@ Then as the normal user, for the camera: `rc-update --user add pipewire default`
 Restart the phone. The desktop user must be called `user` with id 1000, as on the test phone.
 
 ## Use
-- **Modem:** open the "Modem" app and press Start. It does not start by itself.
+- **Modem:** starts at boot through the `mt6993-modem` service; the v0.3 add-ons do not have that
+  yet, there open the "Modem" app and press Start.
 - **SMS:** Chatty.
 - **Calls:** the add-ons of v0.3 have no VoLTE yet: choose 2G/3G in the Modem app first, then use
   Calls. With the current sources calls also work on 4G when "VoLTE" is green in the Modem app.

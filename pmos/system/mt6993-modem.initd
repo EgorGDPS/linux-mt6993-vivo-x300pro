@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+
+description="Start the modem at boot; mobile data then follows NetworkManager's settings"
+
+# The script ends once the modem is up, so there is no daemon to watch
+S=/usr/local/sbin/mt6993-modem-boot
+P=/run/mt6993-modem-boot.pid
+L=/run/mt6993-modem-boot.log
+
+depend() {
+    need localmount dbus
+    after mt6993-heal mt6653-wifi mt6993-audio networkmanager greetd
+}
+
+start() {
+    ebegin "Starting the modem in the background"
+    # not with start-stop-daemon: OpenRC would call the service crashed once the script is done
+    setsid $S >$L 2>&1 </dev/null &
+    echo $! >$P
+    eend 0
+}
+
+stop() {
+    ebegin "Ending the modem start; a running modem stays on"
+    p=$(cat $P 2>/dev/null)
+    [ -n "$p" ] && grep -q mt6993-modem-boot "/proc/$p/cmdline" 2>/dev/null && kill "$p"
+    # shut down on purpose while the modem was starting: not a crash
+    rm -f /var/lib/mt6993-modem-starting $P
+    eend 0
+}
