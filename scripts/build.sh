@@ -126,14 +126,15 @@ for m in "$WORK"/ext/modem/*.ko; do strip_to "$m" "$A/modules/modem"; done
 strip_to "$WORK/ext/bluetooth/btmt6653.ko" "$A/modules/mt6653/bt"
 [ $WIFI = 0 ] || strip_to "$WORK/wifi/src/wlan/core/gen4m/wlan_drv_gen4m_6993_6653.ko" "$A/modules/mt6653"
 cp "$REPO"/linux-mt6993/modem/{md1d.py,md1fs.py,md1voice.py,md_start.sh} "$REPO/pmos/modem/mm_up.sh" "$A/modem/"
-mkdir -p "$A/fingerprint"; cp "$REPO"/pmos/fingerprint/* "$A/fingerprint/"
+mkdir -p "$A/fingerprint"; cp "$REPO"/pmos/fingerprint/* "$REPO"/pmos/apps/fingerprint/* "$A/fingerprint/"
 "$REPO/files/fingerprint/android/build.sh" "$A/fingerprint"
 mkdir -p "$A/gps"; cp "$REPO"/pmos/gps/* "$REPO/files/gps/android-files.txt" "$A/gps/"
 "$REPO/files/gps/android/build.sh" "$A/gps"
 mkdir -p "$A/camera"; cp "$REPO"/pmos/camera/* "$A/camera/"
+mkdir -p "$A/camera-app"; cp "$REPO"/pmos/apps/camera/* "$A/camera-app/"
 [ -z "${MODEMMANAGER:-}" ] || cp "$MODEMMANAGER" "$A/modem/ModemManager"
-cp "$REPO"/pmos/modem/{modem-status,mt6993-callaudio,mt6993-modem-start,mt6993-modem.sudoers,*.desktop,*.service} \
-	"$REPO"/pmos/system/{sun-mode-toggle,sun-mode.desktop} "$REPO"/pmos/nfc/{nfc-*,io.*,neard-users.conf} "$A/app/"
+cp "$REPO"/pmos/modem/{mt6993-callaudio,mt6993-modem-start,mt6993-modem.sudoers,*.service} "$REPO"/pmos/apps/modem-status/* \
+	"$REPO"/pmos/apps/sun-mode/* "$REPO"/pmos/apps/nfc-tags/{nfc-*,io.*,neard-users.conf} "$A/app/"
 cp "$REPO"/pmos/system/{mt6993-audio,mt6993-periph,mt6993-nfc,usb-host,mt6653-wifi}.initd "$REPO/pmos/system/hbm-perms.start" \
 	"$REPO/pmos/kmod-sets.initd" "$REPO/files/sensors/mt6993-sensors.initd" \
 	"$REPO/files/bluetooth/mt6653-bluetooth.initd" "$REPO"/pmos/system/{mt6993-heal,mt6993-sspm,cpu-cap}.initd \

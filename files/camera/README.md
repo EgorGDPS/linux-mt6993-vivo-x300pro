@@ -76,7 +76,7 @@ stock device tree keeps on without naming a user. The distance is in `in_distanc
 reading fails when nothing is in reach. The sensor has no factory calibration under Linux yet.
 
 libcamera 0.8.0 has no autofocus for cameras that use its software image processing.
-[`libcamera-autofocus.patch`](../../pmos/camera/libcamera-autofocus.patch) adds it: the lens sweeps over its range, stops
+[`libcamera-autofocus.patch`](../../pmos/apps/camera/libcamera-autofocus.patch) adds it: the lens sweeps over its range, stops
 where the middle of the picture is sharpest, and searches again when the scene changes. With the laser it only searches
 around the measured distance. It becomes active with an entry `Af` in the colour file (`ccm2yaml.py --af`); for the main
 camera:
@@ -102,11 +102,11 @@ the settings directory `/usr/local/etc`; musl looks for libraries there first.
 The same libcamera patch adds a control `DigitalZoom` (1 to 100). The GPU cuts the middle out of the full sensor picture,
 so a 1920 pixel wide picture keeps its detail up to about 2x; beyond that pixels are only blended. It also puts the middle
 of the sensor into the middle of the picture; before, 16:9 pictures lost the lower quarter of the sensor.
-PipeWire passes the control on by itself. [`snapshot-zoom.patch`](../../pmos/camera/snapshot-zoom.patch) adds a slider
-for it to GNOME Snapshot 51.0, and takes pictures with all 12 megapixels while videos stay at 1080p. Both have to be
-built by hand for now.
+PipeWire passes the control on by itself. [`snapshot-zoom.patch`](../../pmos/apps/camera/snapshot-zoom.patch) adds a slider
+for it to GNOME Snapshot 51.0, and takes pictures with all 12 megapixels while videos stay at 1080p. The script in
+[pmos/apps/camera](../../pmos/apps/camera) builds and installs all of it.
 
-[`pipewiresrc-renegotiate.patch`](../../pmos/camera/pipewiresrc-renegotiate.patch) is for PipeWire's GStreamer plugin.
+[`pipewiresrc-renegotiate.patch`](../../pmos/apps/camera/pipewiresrc-renegotiate.patch) is for PipeWire's GStreamer plugin.
 Without it every start of a camera sets up the stream three times, and with 12 megapixels the picture may stay black. The
 camera app gets the changed plugin with `GST_PLUGIN_PATH`.
 

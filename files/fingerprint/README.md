@@ -14,7 +14,7 @@ and encrypts the saved ones. Linux only passes messages and tells it when a fing
 | Sensor pins, clock, reset | `goodix/` | written for this port |
 | Helper around vivo's library | `android/` | written for this port |
 | vivo's library, daemon and secure apps | [android-files.txt](android-files.txt) | **not here**, [from your phone](../../FIRMWARE.md) |
-| Service, app, circle on the screen | [pmos/fingerprint](../../pmos/fingerprint) | written for this port |
+| Service; app and circle on the screen | [pmos/fingerprint](../../pmos/fingerprint), [pmos/apps/fingerprint](../../pmos/apps/fingerprint) | written for this port |
 
 vivo's programs run as root, in their own folder with a `/dev` that has no disks. The secure driver
 for RPMB, the protected storage Android uses, is never loaded.

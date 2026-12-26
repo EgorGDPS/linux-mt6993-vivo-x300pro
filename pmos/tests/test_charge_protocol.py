@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 
 # Load the monitor's pure helpers without a desktop session or GTK.
-source = (Path(__file__).resolve().parents[1] / "charge-monitor").read_text()
+source = (Path(__file__).resolve().parents[1] / "apps/charge-monitor/charge-monitor").read_text()
 exec(source[source.index("PROTOCOLS ="):source.index("def value(")])
 
 

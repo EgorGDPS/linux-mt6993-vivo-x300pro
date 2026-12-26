@@ -25,7 +25,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | CPU frequency scaling, idle | all three core groups; [`cpu-cap`](pmos/system/cpu-cap.initd) keeps the middle cores at 3.0 GHz and the big one at 3.2 GHz: at full speed one core passes 90 °C in half a second |
 | ✅ | Thermal limits | CPU slows from 60 °C and again from 75 °C, and with a warm battery |
 | ✅ | Hardware clock (RTC) | keeps time, alarms wake the phone from suspend |
-| ✅ | NFC | reads tags and can act as a text or link tag itself, with the "NFC Tags" app; cannot imitate amiibo or MIFARE Classic cards; reading stored text and links from real tags is not tested; see [pmos/nfc](pmos/nfc) |
+| ✅ | NFC | reads tags and can act as a text or link tag itself, with the "NFC Tags" app; cannot imitate amiibo or MIFARE Classic cards; reading stored text and links from real tags is not tested; see [pmos/apps/nfc-tags](pmos/apps/nfc-tags) |
 | ✅ | GPS / GNSS | GPS, GLONASS, Galileo and BeiDou, two bands; the first position after a phone restart takes 3 to 5 minutes; works in location apps through GeoClue; needs [files from your phone](FIRMWARE.md); not tested at EL1; see [files/gps](files/gps) |
 | ✅ | USB host (OTG) | powers a plugged-in device with 5 V (up to 0.8 A) and talks to it at USB 2 speed; tried with one device, not with sticks or hubs; see [files/usb-host](files/usb-host) |
 | ✅ | Vibration, torch | not tried by hand at EL1 |
@@ -43,7 +43,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ❗ | Rebooting | After a crash the phone stops in fastboot on purpose; `fastboot set_active b && fastboot reboot` gets it back. A normal restart goes straight to Linux. |
 | ❗ | Turning the screen off from a shell | `wlr-randr --off` crashes Phosh. |
 | ❗ | Phone calls | In and out with sound both ways, on **2G and 3G only**: choose that network mode first, on 4G/5G calls end at once (no IMS/VoLTE). Earpiece and speaker mode. If mobile data connected during a call, hanging up did not reach the other side; a fix is in, but has not been tried in a call yet. See [pmos/modem](pmos/modem). |
-| ❗ | Cameras | Main, ultrawide, telephoto and front work in the camera app: 12 megapixel photos, 1080p video. Autofocus (the main camera also uses the laser distance sensor), automatic exposure, zoom slider up to 100x and a night mode need a [patched libcamera, PipeWire plugin and camera app](files/camera/README.md#focus), built by hand. Pictures are noisy in the dark. No image stabiliser. |
+| ❗ | Cameras | Main, ultrawide, telephoto and front work in the camera app: 12 megapixel photos, 1080p video. Autofocus (the main camera also uses the laser distance sensor), automatic exposure, zoom slider up to 100x and a night mode need a [patched libcamera, PipeWire plugin and camera app](pmos/apps/camera), which a script builds on the phone. Pictures are noisy in the dark. No image stabiliser. |
 | ❗ | Proximity sensor | Always reports "far". |
 
 ## Dead
