@@ -37,6 +37,7 @@ def parse(d):
         hdr, _, exps = struct.unpack_from('<3I', h, 16)
         pclk, ll, fl, fps, rate = struct.unpack_from('<QIIHI', h, 28)
         margin, = struct.unpack_from('<I', h, 74)
+        gain = struct.unpack_from('<2I', h, 188)
         win = struct.unpack_from('<16H', h, 78)
         nfd, = struct.unpack_from('<I', h, 120)
         pd, sat, dcg, ctle = h[184:188]
@@ -52,7 +53,7 @@ def parse(d):
         regs = struct.unpack_from('<%dH' % ln, m, p)
         p += 2 * (ln + lmd + lsw)
         modes.append(dict(regs=regs, hdr=hdr, exps=exps, pclk=pclk, ll=ll, fl=fl, fps=fps / 10, rate=rate,
-                          margin=margin, w=win[14], h=win[15]))
+                          margin=margin, gain=gain, w=win[14], h=win[15]))
     if p != len(m):
         sys.exit('unknown file layout: mode list ends at %d of %d' % (p, len(m)))
     return s, init, modes
@@ -66,7 +67,7 @@ def write(s, init, mode, first, out):
             pairs.append((0xffff, min(delay, 0xfffe)))
     pairs += zip(mode['regs'][::2], mode['regs'][1::2])
     head = struct.pack('<4s2I2H9I', b'CAM1', s['id'], len(pairs), mode['w'], mode['h'], mode['pclk'] // 1000,
-                       mode['ll'], mode['fl'], mode['rate'] // 1000, s['gain_type'], s['gain_min'], s['gain_max'],
+                       mode['ll'], mode['fl'], mode['rate'] // 1000, s['gain_type'], *mode['gain'],
                        mode['margin'] | s['exp_min'] << 16,
                        ['GRBG', 'RGGB', 'BGGR', 'GBRG'].index(first) | (s['wide'] == 1) << 8)
     open(out, 'wb').write(head + b''.join(struct.pack('<2H', *p) for p in pairs))

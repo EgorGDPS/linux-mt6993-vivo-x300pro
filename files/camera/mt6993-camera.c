@@ -46,7 +46,7 @@
 #define CSI_DT_RAW10		0x2b
 #define CSI_PORTS		6
 #define CSI_PORT_SIZE		0x8000
-/* Data lane settle time in receiver clocks (260 MHz). 9 to 15 work with the S5KJN1, 20 does not. */
+/* Data lane settle time in receiver clocks (130 MHz). 9 to 15 work with the S5KJN1, 20 does not. */
 #define CSI_SETTLE		12
 /* The same for a C-PHY trio: 70 ns, less the 6 clocks the receiver adds */
 #define CSI_SETTLE_CPHY		13
@@ -292,14 +292,19 @@ static void cam_power_off(struct mt6993_cam *cam)
 static int cam_power_on(struct mt6993_cam *cam)
 {
 	u32 port = cam->csi->port;
+	bool fast = cam->csi->cphy;
+	u32 speed = fast ? 7 : 4;
 	int i, ret;
 
-	/* 260 MHz from the always-on oscillator, no PLL needed */
-	cam_clock_source(cam, 0x40, 8, 0xf, 2, 13);	/* cam */
+	/*
+	 * From the always-on oscillator, no PLL needed: 130 MHz, or 260 MHz with C-PHY. The
+	 * main camera sends 2.5 pixels per ns, too much for 16 pixels per clock at 130 MHz.
+	 */
+	cam_clock_source(cam, 0x40, 8, 0xf, fast ? 4 : 2, 13);	/* cam */
 	cam_clock_source(cam, 0x40, 16, 0x7, 2, 14);	/* camtm */
-	cam_clock_source(cam, 0x50, 8, 0xf, 4, 17);	/* receiver */
+	cam_clock_source(cam, 0x50, 8, 0xf, speed, 17);	/* receiver */
 	if (port)					/* receiver port */
-		cam_clock_source(cam, 0x50 + (port + 1) / 4 * 0x10, (port + 1) % 4 * 8, 0xf, 4,
+		cam_clock_source(cam, 0x50 + (port + 1) / 4 * 0x10, (port + 1) % 4 * 8, 0xf, speed,
 				 17 + port);
 
 	for (i = 0; i < ARRAY_SIZE(cam_power); i++) {

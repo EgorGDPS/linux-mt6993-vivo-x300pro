@@ -926,6 +926,12 @@
 					reg = <0x5 0x0>;
 					status = "disabled";
 				};
+
+				mt6667_7: pmic@7 {
+					compatible = "mediatek,mt6667-pin-supply";
+					reg = <0x7 0x0>;
+					status = "disabled";
+				};
 			};
 
 			spmi_m: spmi@2000 {

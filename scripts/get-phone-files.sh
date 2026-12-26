@@ -64,13 +64,15 @@ for f in BT_RAM_CODE_MT6653_dx5_2g2a_1_hdr.bin WIFI_MT6653_PATCH_MCU_dx5_2g2a_1_
 done
 vendor aw88460_acf_PD2502F_EX.bin vivo
 
-# telephoto camera: its start-up settings, mode 0
-if dump.erofs --offset="$VOFF" --cat --path=/etc/imgsensor/mt6993/s5khp9pd2502_mipi_raw.bin $P/super > "$T/f" 2>/dev/null &&
-   python3 "$CAM" "$T/f" 0 GRBG "$T/cam"; then
-	keep 600 "$T/cam" /lib/firmware/pd2502/s5khp9.cam
-else
-	echo "could not read the telephoto camera settings" >&2; failed=1
-fi
+# telephoto and main camera: their start-up settings, mode 0
+for s in s5khp9 imx09a; do
+	if dump.erofs --offset="$VOFF" --cat --path=/etc/imgsensor/mt6993/${s}pd2502_mipi_raw.bin $P/super > "$T/f" 2>/dev/null &&
+	   python3 "$CAM" "$T/f" 0 BGGR "$T/cam"; then
+		keep 600 "$T/cam" /lib/firmware/pd2502/$s.cam
+	else
+		echo "could not read the settings of camera $s" >&2; failed=1
+	fi
+done
 
 # fingerprint: vivo's programs, the secure apps and the libraries they need
 FP=/var/lib/mt6993-fingerprint

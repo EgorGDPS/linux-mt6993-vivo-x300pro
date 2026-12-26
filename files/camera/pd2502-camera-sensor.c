@@ -31,13 +31,14 @@
 
 #define GAIN_ONE		32	/* unit of the gain control */
 
-#define MAX_SUPPLIES		6
+#define MAX_SUPPLIES		7
 
 struct pd2502_sensor_info {
 	const char *name;
 	const char *firmware;
 	u16 ids[2];
-	const char *supplies[MAX_SUPPLIES];
+	const char *supplies[MAX_SUPPLIES];	/* in the order they go on */
+	u8 flip;	/* the sensor is mounted turned (3) or behind a mirror (2) */
 };
 
 struct pd2502_sensor_file {
@@ -71,7 +72,7 @@ struct pd2502_sensor {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *exposure, *vblank;
 	s64 link_freq;
-	u32 code, width, height, margin;
+	u32 code, width, height, margin, step;
 	bool sony, wide;
 };
 
@@ -120,11 +121,15 @@ static int sensor_read16(struct pd2502_sensor *s, u16 reg)
 static int sensor_power_on(struct device *dev)
 {
 	struct pd2502_sensor *s = to_sensor(dev_get_drvdata(dev));
-	int ret;
+	int i, ret;
 
-	ret = regulator_bulk_enable(s->num_supplies, s->supplies);
-	if (ret)
-		return ret;
+	for (i = 0; i < s->num_supplies; i++) {
+		ret = regulator_enable(s->supplies[i].consumer);
+		if (ret) {
+			regulator_bulk_disable(i, s->supplies);
+			return ret;
+		}
+	}
 	usleep_range(2000, 3000);
 	gpiod_set_value_cansleep(s->reset, 0);
 	usleep_range(5000, 6000);
@@ -156,7 +161,7 @@ static int sensor_set_ctrl(struct v4l2_ctrl *ctrl)
 	if (ctrl->id == V4L2_CID_VBLANK) {
 		s64 max = s->height + ctrl->val - s->margin;
 
-		ret = __v4l2_ctrl_modify_range(s->exposure, s->exposure->minimum, max, 1,
+		ret = __v4l2_ctrl_modify_range(s->exposure, s->exposure->minimum, max, s->step,
 					       min(max, s->exposure->default_value));
 		if (ret)
 			return ret;
@@ -210,7 +215,7 @@ static int sensor_enable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_stat
 		if (reg == REG_SAMSUNG_START && s->wide)
 			usleep_range(10000, 11000);
 	}
-	ret = sensor_write(s, REG_FLIP, 0, 1);
+	ret = sensor_write(s, REG_FLIP, s->info->flip, 1);
 	if (!ret)
 		ret = __v4l2_ctrl_handler_setup(&s->ctrls);
 	if (!ret)
@@ -339,6 +344,7 @@ static int sensor_load(struct pd2502_sensor *s)
 	s->wide = le32_to_cpu(f->flags) & BIT(8);
 	s->sony = !le32_to_cpu(f->gain_type);
 	s->margin = le32_to_cpu(f->exposure) & 0xffff;
+	s->step = s->sony ? 4 : 1;	/* lines, for exposure and frame length */
 	/* C-PHY: 16 bits in 7 symbols on each of 3 trios; the frequency is half the symbol rate */
 	s->link_freq = div_u64((u64)le32_to_cpu(f->link_khz) * 1000 * 10 * 7, 16 * 3 * 2);
 	return 0;
@@ -350,6 +356,7 @@ static int sensor_init_ctrls(struct pd2502_sensor *s)
 	struct v4l2_ctrl_handler *h = &s->ctrls;
 	struct v4l2_fwnode_device_properties props;
 	u32 frame = le32_to_cpu(f->frame_length), hblank = le32_to_cpu(f->line_length) - s->width;
+	u32 gain = DIV_ROUND_UP(le32_to_cpu(f->gain_min) * GAIN_ONE, 1024);
 	s64 rate = (s64)le32_to_cpu(f->pixel_khz) * 1000;
 	struct v4l2_ctrl *ctrl;
 	int ret;
@@ -363,11 +370,11 @@ static int sensor_init_ctrls(struct pd2502_sensor *s)
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	s->exposure = v4l2_ctrl_new_std(h, &sensor_ctrl_ops, V4L2_CID_EXPOSURE, le32_to_cpu(f->exposure) >> 16,
-					frame - s->margin, 1, frame / 2);
+					frame - s->margin, s->step, frame / 2);
 	s->vblank = v4l2_ctrl_new_std(h, &sensor_ctrl_ops, V4L2_CID_VBLANK, frame - s->height,
-				      0xfffc - s->height, 1, frame - s->height);
-	v4l2_ctrl_new_std(h, &sensor_ctrl_ops, V4L2_CID_ANALOGUE_GAIN, GAIN_ONE,
-			  le32_to_cpu(f->gain_max) / 1024 * GAIN_ONE, 1, GAIN_ONE);
+				      0xfffc - s->height, s->step, frame - s->height);
+	v4l2_ctrl_new_std(h, &sensor_ctrl_ops, V4L2_CID_ANALOGUE_GAIN, gain,
+			  le32_to_cpu(f->gain_max) / 1024 * GAIN_ONE, 1, gain);
 	v4l2_ctrl_new_std_menu_items(h, &sensor_ctrl_ops, V4L2_CID_TEST_PATTERN,
 				     ARRAY_SIZE(pd2502_patterns) - 1, 0, 0, pd2502_patterns);
 	ret = v4l2_fwnode_device_parse(&s->client->dev, &props);
@@ -491,12 +498,12 @@ static DEFINE_RUNTIME_DEV_PM_OPS(sensor_pm_ops, sensor_power_off, sensor_power_o
 
 static const struct pd2502_sensor_info s5khp9_info = {
 	.name = "s5khp9", .firmware = "pd2502/s5khp9.cam", .ids = { 0x1b73, 0x1b7b },
-	.supplies = { "vddd", "vdda", "vddl", "vddio" },
+	.supplies = { "vddd", "vdda", "vddl", "vddio" }, .flip = 2,
 };
 
 static const struct pd2502_sensor_info imx09a_info = {
 	.name = "imx09a", .firmware = "pd2502/imx09a.cam", .ids = { 0xa24a, 0xa24a },
-	.supplies = { "vddd", "vdda", "vdda1", "vdda2", "vddl", "vddio" },
+	.supplies = { "link", "vdda", "vdda1", "vdda2", "vddl", "vddd", "vddio" }, .flip = 3,
 };
 
 static const struct of_device_id sensor_of_match[] = {

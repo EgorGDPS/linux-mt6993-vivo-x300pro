@@ -2,17 +2,18 @@
 
 The front and ultrawide cameras (Samsung S5KJN1) work in camera apps: 4080x3072 at 30 frames per second. The I2C
 address of the ultrawide is 0x2d, not the 0x36 of the stock device tree.
-The telephoto (S5KHP9) sends its colour bars without a wrong bit in the same size and is listed by libcamera; a real
-picture has not been checked yet, and there is no focus or image stabiliser control.
-The main camera (Sony IMX09A) is not done. It is also a C-PHY sensor, so it should fit the same two drivers.
+The telephoto (S5KHP9, 4080x3072) and the main camera (Sony IMX09A, 4096x3072) send their colour bars without a wrong
+bit and are listed by libcamera; real pictures have not been checked yet, and there is no focus or image stabiliser
+control. The main sensor answers at 0x1a, not the 0x10 of the stock device tree.
 
 - `mt6993-camera.c` receives the picture from the sensor and writes it to memory, one 16-bit word per pixel.
   Nothing of MediaTek's image processor is used. The receiver set-up follows MediaTek's GPL-2.0 driver, and
   `mt6993-camera-regs.h` is the part of its register headers that is needed.
 - `wl28681-regulator.c` and `mt6661-ldo-regulator.c` switch the camera's power supplies.
-- `pd2502-camera-sensor.c` drives the telephoto. Its register list is vivo's and not here: `get-phone-files.sh` makes
-  `/lib/firmware/pd2502/s5khp9.cam` from your phone's own files with `pmos/camera/sensor2cam.py`. Without that file
-  only this camera is missing.
+- `vivo-gc1-regulator.c` powers the imaging chip on the main camera's link (see below).
+- `pd2502-camera-sensor.c` drives the telephoto and the main sensor. Their register lists are vivo's and not here:
+  `get-phone-files.sh` makes `/lib/firmware/pd2502/s5khp9.cam` and `imx09a.cam` from your phone's own files with
+  `pmos/camera/sensor2cam.py`. Without its file only that camera is missing.
 - The front and ultrawide sensors use the mainline `s5kjn1` driver with two more supplies (`patches/0021-camera.patch` in
   linux-mt6993).
 - [`pmos/camera`](../../pmos/camera) has the service that loads the drivers and the settings for the programs.
@@ -33,7 +34,7 @@ prints how to try again.
 The driver was changed after the test below (several ports, power only while a camera runs, sensor clock CAMTG0); the
 front camera works with it in the camera app.
 
-The front, ultrawide and telephoto cameras were checked with the sensors' colour bars: every pixel arrives unchanged.
+All four cameras were checked with the sensors' colour bars: every pixel arrives unchanged.
 The 8160x6144 mode is larger than the driver takes.
 
 MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
@@ -43,7 +44,12 @@ MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
 
 - The headers need `HEADER_MODE` 2 and `HEADER_LEN` 4 for three trios. With the D-PHY values only frame starts arrive.
 - These sensors send lines without a pause between them (LRTE), which the receiver has to be told.
-- The capture block must take 16 pixels per clock. At 8 and 260 MHz it overruns.
+- The capture block must take 16 pixels per clock.
+- Input 4 of the receiver clocks (`osc_d4`) is 130 MHz. That is too slow for the main camera: the lane buffers and then
+  the capture block overrun. With C-PHY the driver takes `osc_d2`, 260 MHz.
+- The main camera's link also goes to vivo's own imaging chip "GC1". While that has no power it holds two of the three
+  lanes down and nothing arrives, although the sensor runs. Its supplies must be on whenever this camera is, and
+  nothing else: the chip needs no clock, firmware or commands to stay out of the way.
 - BUCK5 of the fifth MT6661 (1.05 V) feeds more than the camera: switching it off restarts the phone.
 
 ## Colours

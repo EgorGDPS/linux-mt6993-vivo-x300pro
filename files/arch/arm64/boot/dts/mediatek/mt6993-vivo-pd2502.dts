@@ -21,6 +21,7 @@
 		i2c4 = &i2c_camera_front;
 		i2c5 = &i2c_camera_wide;
 		i2c6 = &i2c_camera_tele;
+		i2c7 = &i2c_camera_main;
 		serial0 = &uart0;
 		spmi0 = &spmi_m;
 		spmi1 = &spmi_p;
@@ -57,6 +58,18 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		/* An imaging chip on the main camera's link, which blocks it without power. */
+		camera_main_link: regulator@31 {
+			compatible = "vivo,gc1-power";
+			reg = <0x31>;
+			enable-gpios = <&pio 187 GPIO_ACTIVE_HIGH>;
+			vdd18-gpios = <&pio 21 GPIO_ACTIVE_HIGH>;
+			mipi-gpios = <&pio 206 GPIO_ACTIVE_HIGH>;
+			reset-gpios = <&pio 204 GPIO_ACTIVE_LOW>;
+			vdd12-supply = <&mt6661_4_ln60_5>;
+			regulator-name = "camera-main-link";
+		};
+
 		regulator@35 {
 			compatible = "willsemi,wl28681";
 			reg = <0x35>;
@@ -91,6 +104,12 @@
 					regulator-name = "camera-vdda2";
 					regulator-min-microvolt = <2204000>;
 					regulator-max-microvolt = <2204000>;
+				};
+
+				camera_main_vdda1: ldo6 {
+					regulator-name = "camera-main-vdda1";
+					regulator-min-microvolt = <1804000>;
+					regulator-max-microvolt = <1804000>;
 				};
 			};
 		};
@@ -157,13 +176,60 @@
 			vddl-supply = <&mt6661_lnc0_8>;
 			vddio-supply = <&mt6661_lnc0_10>;
 			orientation = <1>;
-			rotation = <90>;
+			rotation = <270>;
 
 			port {
 				camera_tele_out: endpoint {
 					bus-type = <1>; /* C-PHY */
 					data-lanes = <1 2 3>;
 					remote-endpoint = <&camera_csi1>;
+				};
+			};
+		};
+	};
+
+	/* Main camera on the I2C8 pads. */
+	camera_main_vdda: regulator-camera-main-vdda {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-main-vdda";
+		gpio = <&pio 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+	};
+
+	i2c_camera_main: i2c-camera-main {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 195 GPIO_OPEN_DRAIN>;
+		scl-gpios = <&pio 194 GPIO_OPEN_DRAIN>;
+		i2c-gpio,delay-us = <1>;
+		i2c-gpio,timeout-ms = <100>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		camera@1a {
+			compatible = "sony,imx09a";
+			reg = <0x1a>;
+			reset-gpios = <&pio 193 GPIO_ACTIVE_LOW>;
+			clocks = <&cksys_vlp CLK_VLP_CAMTG1_SEL>;
+			assigned-clocks = <&cksys_vlp CLK_VLP_CAMTG1_SEL>;
+			assigned-clock-rates = <26000000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&camera_main_pins>;
+			link-supply = <&camera_main_link>;
+			vdda-supply = <&camera_main_vdda>;
+			vdda1-supply = <&camera_main_vdda1>;
+			vdda2-supply = <&camera_vdda2>;
+			vddl-supply = <&mt6661_lnc0_8>;
+			vddd-supply = <&camera_main_vddd>;
+			vddio-supply = <&mt6661_lnc0_10>;
+			orientation = <1>;
+			rotation = <270>;
+
+			port {
+				camera_main_out: endpoint {
+					bus-type = <1>; /* C-PHY */
+					data-lanes = <1 2 3>;
+					remote-endpoint = <&camera_csi4>;
 				};
 			};
 		};
@@ -452,6 +518,47 @@
 	};
 };
 
+&mt6661_3 {
+	camera-supply {
+		compatible = "mediatek,mt6661-camera-supply";
+
+		regulators {
+			mt6661_3_buck5: buck5 {
+				regulator-name = "camera-main-vddd-in";
+				regulator-min-microvolt = <975000>;
+				regulator-max-microvolt = <975000>;
+				/* Other parts of the phone run from it too. */
+				regulator-boot-on;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&mt6661_4 {
+	camera-supply {
+		compatible = "mediatek,mt6661-camera-supply";
+
+		regulators {
+			mt6661_4_ln60_5: ln60-5 {
+				regulator-name = "camera-main-link-vdd12";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+		};
+	};
+};
+
+&mt6667_7 {
+	status = "okay";
+
+	regulators {
+		camera_main_vddd: pin1 {
+			regulator-name = "camera-main-vddd";
+		};
+	};
+};
+
 &camera {
 	memory-region = <&camera_memory>;
 	status = "okay";
@@ -476,6 +583,16 @@
 			camera_csi2: endpoint {
 				data-lanes = <1 2 3 4>;
 				remote-endpoint = <&camera_front_out>;
+			};
+		};
+
+		port@4 {
+			reg = <4>;
+
+			camera_csi4: endpoint {
+				bus-type = <1>; /* C-PHY */
+				data-lanes = <1 2 3>;
+				remote-endpoint = <&camera_main_out>;
 			};
 		};
 
@@ -506,6 +623,12 @@
 	camera_tele_pins: camera-tele-pins {
 		pins {
 			pinmux = <PINMUX_GPIO209__FUNC_CMMCLK>;
+		};
+	};
+
+	camera_main_pins: camera-main-pins {
+		pins {
+			pinmux = <PINMUX_GPIO73__FUNC_CMMCLK>;
 		};
 	};
 
