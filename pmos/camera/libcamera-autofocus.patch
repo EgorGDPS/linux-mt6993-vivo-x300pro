@@ -2,18 +2,24 @@ Autofocus by contrast for libcamera's software image processing, for libcamera 0
 
 The statistics get the contrast of the picture's centre, a new algorithm "Af" searches for the lens position with the
 most of it, and the simple pipeline handler moves the lens. With a distance sensor it looks there first.
-Also a control "DigitalZoom", and the middle of the sensor in the middle of the picture. Apply on top of the two patches of postmarketOS
+Also a control "DigitalZoom", and the middle of the sensor in the middle of the picture,
+and less noise: average the sensor pixels that make one output pixel, and blend with the picture before where nothing
+moves. Automatic exposure reaches the right brightness in a few steps, and a control "NightMode" allows longer exposures
+in the dark. Apply on top of the two patches of postmarketOS
 (temp/libcamera in pmaports). LGPL-2.1-or-later, like the files it changes.
 
 diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
-index 300c3f2..d48007b 100644
+index 300c3f2..7850836 100644
 --- a/include/libcamera/internal/software_isp/debayer_params.h
 +++ b/include/libcamera/internal/software_isp/debayer_params.h
-@@ -25,6 +25,7 @@ struct DebayerParams {
+@@ -25,6 +25,10 @@ struct DebayerParams {
  	RGB<double> blackLevel = RGB<double>({ 0.0, 0.0, 0.0 });
  	float gamma = 1.0;
  	float contrastExp = 1.0;
 +	float zoom = 1.0;
++	/* Share of the previous picture to keep where nothing moves, and the noise */
++	float temporal = 0.0;
++	float noise = 0.0;
  	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
  
  	/**
@@ -59,7 +65,7 @@ index 65d826f..250a1e6 100644
  
  } /* namespace libcamera */
 diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
-index 6fe60e6..09453b4 100644
+index 6fe60e6..01bc3c9 100644
 --- a/include/libcamera/internal/software_isp/swstats_cpu.h
 +++ b/include/libcamera/internal/software_isp/swstats_cpu.h
 @@ -11,6 +11,7 @@
@@ -70,8 +76,11 @@ index 6fe60e6..09453b4 100644
  #include <stdint.h>
  #include <vector>
  
-@@ -56,7 +57,9 @@ public:
+@@ -54,9 +55,12 @@ public:
+ 
+ 	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1);
  	void setWindow(const Rectangle &window);
++	void setZoom(float zoom) { zoom_ = zoom; }
  	void startFrame(uint32_t frame);
  	void finishFrame(uint32_t frame, uint32_t bufferId);
 -	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
@@ -81,7 +90,7 @@ index 6fe60e6..09453b4 100644
  
  	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
  	{
-@@ -104,6 +107,12 @@ private:
+@@ -104,6 +108,13 @@ private:
  	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
  
  	void processBayerFrame2(MappedFrameBuffer &in);
@@ -91,10 +100,11 @@ index 6fe60e6..09453b4 100644
 +	static constexpr unsigned int kGridRows = 6;
 +	std::array<float, kGridColumns * kGridRows> grid_{};
 +	std::vector<uint16_t> line_;
++	float zoom_ = 1.0f;
  	void processQuadBayerFrame(MappedFrameBuffer &in);
  
  	processFrameFn processFrame_;
-@@ -112,6 +121,8 @@ private:
+@@ -112,6 +123,8 @@ private:
  	statsProcessFn stats0_;
  	statsProcessFn stats2_;
  	bool swapLines_;
@@ -123,20 +133,295 @@ index 52f60d9..a1d3b8b 100644
  	paramsComputed(uint32 frame);
  	metadataReady(uint32 frame, libcamera.ControlList metadata);
  };
+diff --git a/src/ipa/libipa/agc.cpp b/src/ipa/libipa/agc.cpp
+index 182dd73..8da00e3 100644
+--- a/src/ipa/libipa/agc.cpp
++++ b/src/ipa/libipa/agc.cpp
+@@ -773,10 +773,9 @@ void AgcAlgorithm::process(const agc::Session &session, agc::ActiveState &state,
+ 					minAnalogueGain,
+ 					maxAnalogueGain,
+ 				},
+-				/* gain codes -> step size of 1 */
+-				.gainMinStep = 1,
+-				/* assume default gain is close to 1.0 */
+-				.gain1 = session.defAnalogueGain,
++				.kneeGain = state.kneeGain,
++				.longExposure = frameContext.autoExposureEnabled
++							? state.longExposure : 0.0,
+ 			});
+ 
+ 			const auto& newEv = impl.calculateNewEv({
+diff --git a/src/ipa/libipa/agc.h b/src/ipa/libipa/agc.h
+index a5700d2..709d877 100644
+--- a/src/ipa/libipa/agc.h
++++ b/src/ipa/libipa/agc.h
+@@ -53,6 +53,10 @@ struct Session {
+ };
+ 
+ struct ActiveState {
++	/* Only without a sensor helper: longest exposure in lines, used above this gain */
++	double longExposure = 0;
++	double kneeGain = 0;
++
+ 	struct {
+ 		uint32_t exposure;
+ 		double gain;
+diff --git a/src/ipa/libipa/agc_msv.cpp b/src/ipa/libipa/agc_msv.cpp
+index c5b8df9..969b82d 100644
+--- a/src/ipa/libipa/agc_msv.cpp
++++ b/src/ipa/libipa/agc_msv.cpp
+@@ -9,7 +9,6 @@
+ 
+ #include <algorithm>
+ #include <cmath>
+-#include <optional>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -86,74 +85,43 @@ LOG_DEFINE_CATEGORY(AgcMSV)
+ 
+ namespace {
+ 
+-/*
+- * The number of bins to use for the optimal exposure calculations.
+- */
+-static constexpr unsigned int kExposureBinsCount = 5;
++/* How bright the picture shall look, as a share of the range */
++constexpr double kTarget = 0.2;
++/* No change for less than this, so that the brightness does not flicker */
++constexpr double kDeadBand = 1.12;
++/* The largest change at once. More is only guessed from a black picture. */
++constexpr double kMaxStep = 8.0;
+ 
+ /*
+- * The exposure is optimal when the mean sample value of the histogram is
+- * in the middle of the range.
++ * By how much to change the exposure. Averages cube roots, close to how bright
++ * the picture looks, so that a lamp does not leave the rest of it black.
+  */
+-static constexpr float kExposureOptimal = kExposureBinsCount / 2.0;
++double exposureFactor(const Histogram &histogram)
++{
++	const double bins = histogram.bins();
++	const double total = histogram.total();
++	double factor = 1.0;
+ 
+-/*
+- * This implements the hysteresis for the exposure adjustment.
+- * It is small enough to have the exposure close to the optimal, and is big
+- * enough to prevent the exposure from wobbling around the optimal value.
+- */
+-static constexpr float kExposureSatisfactory = 0.2;
++	if (!bins || !total)
++		return 1.0;
+ 
+-/*
+- * Proportional gain for exposure/gain adjustment. Maps the MSV error to a
+- * multiplicative correction factor:
+- *
+- *   factor = 1.0 + kExpProportionalGain * error
+- *
+- * With kExpProportionalGain = 0.04:
+- *   - max error ~2.5 -> factor 1.10 (~10% step, same as before)
+- *   - error 1.0      -> factor 1.04 (~4% step)
+- *   - error 0.3      -> factor 1.012 (~1.2% step)
+- *
+- * This replaces the fixed 10% bang-bang step with a proportional correction
+- * that converges smoothly and avoids overshooting near the target.
+- */
+-static constexpr float kExpProportionalGain = 0.04;
++	/* Bright parts clip, so the factor has to be found in steps */
++	for (unsigned int n = 0; n < 8; n++) {
++		double sum = 0;
+ 
+-/*
+- * Maximum multiplicative step per frame, to bound the correction when the
+- * scene changes dramatically.
+- */
+-static constexpr float kExpMaxStep = 0.15;
++		for (size_t i = 0; i < histogram.bins(); i++)
++			sum += std::cbrt(std::min(1.0, (i + 0.5) * factor / bins)) *
++			       histogram[i];
+ 
+-std::optional<float> calculateMSV(const Histogram &histogram)
+-{
+-	/*
+-	 * Calculate Mean Sample Value (MSV) according to formula from:
+-	 * https://www.araa.asn.au/acra/acra2007/papers/paper84final.pdf
+-	 */
+-	const unsigned int yHistValsPerBin = histogram.bins() / kExposureBinsCount;
+-	const unsigned int yHistValsPerBinMod =
+-		histogram.bins() / (histogram.bins() % kExposureBinsCount + 1);
+-	int exposureBins[kExposureBinsCount] = {};
+-	unsigned int denom = 0;
+-	unsigned int num = 0;
+-
+-	if (yHistValsPerBin == 0)
+-		return std::nullopt;
+-
+-	for (unsigned int i = 0; i < histogram.bins(); i++) {
+-		unsigned int idx = (i - (i / yHistValsPerBinMod)) / yHistValsPerBin;
+-		exposureBins[idx] += histogram[i];
+-	}
++		const double mean = sum / total;
++		const double step = kTarget / std::max(1e-6, mean * mean * mean);
+ 
+-	for (unsigned int i = 0; i < kExposureBinsCount; i++) {
+-		LOG(AgcMSV, Debug) << i << ": " << exposureBins[i];
+-		denom += exposureBins[i];
+-		num += exposureBins[i] * (i + 1);
++		factor = std::clamp(factor * step, 1 / kMaxStep, kMaxStep);
++		if (step > 0.99 && step < 1.01)
++			break;
+ 	}
+ 
+-	return (denom == 0 ? 0 : static_cast<float>(num) / denom);
++	return factor;
+ }
+ 
+ } /* namespace */
+@@ -171,66 +139,36 @@ void AgcMSV::setLimits(const Limits &limits)
+  */
+ AgcMSV::Result AgcMSV::calculateNewEv(const Params &params)
+ {
+-	AgcMSV::Result result = { params.exposure, params.gain };
+-
+-	if (auto exposureMSV = calculateMSV(params.yHist)) {
+-		result = updateExposure(params.exposure, params.gain, *exposureMSV);
+-	} else {
+-		LOG(AgcMSV, Debug)
+-			<< "Not adjusting exposure due to insufficient histogram data";
+-	}
++	const double factor = exposureFactor(params.yHist);
+ 
+-	result.exposure = std::clamp(result.exposure, limits_.exposure[0], limits_.exposure[1]);
+-	result.analogueGain = std::clamp(result.analogueGain, limits_.gain[0], limits_.gain[1]);
++	LOG(AgcMSV, Debug) << "exposure factor " << factor;
+ 
+-	LOG(AgcMSV, Debug)
+-		<< "exposure:" << result.exposure
+-		<< " analogue-gain:" << result.analogueGain;
++	if (factor > 1 / kDeadBand && factor < kDeadBand)
++		return share(params.exposure * params.gain);
+ 
+-	return result;
++	return share(params.exposure * params.gain * factor);
+ }
+ 
+-AgcMSV::Result AgcMSV::updateExposure(uint32_t exposure, double again, float exposureMSV)
++/* Share out exposure times gain, see Limits */
++AgcMSV::Result AgcMSV::share(double ev) const
+ {
+-	float error = kExposureOptimal - exposureMSV;
+-
+-	LOG(AgcMSV, Debug)
+-		<< "exposureMSV:" << exposureMSV << " error:" << error;
+-
+-	if (std::abs(error) > kExposureSatisfactory) {
+-		/*
+-		 * Compute a proportional correction factor. The sign of the error
+-		 * determines the direction: positive error means too dark (increase),
+-		 * negative means too bright (decrease).
+-		 */
+-		float step = std::clamp(error * kExpProportionalGain,
+-					-kExpMaxStep, kExpMaxStep);
+-		float factor = 1.0f + step;
+-
+-		LOG(AgcMSV, Debug) << "factor:" << factor;
+-
+-		if (factor > 1.0f) {
+-			/* Scene too dark: increase exposure first, then gain. */
+-			if (exposure < limits_.exposure[1]) {
+-				uint32_t next = exposure * factor;
+-				exposure = std::max(next, exposure + 1);
+-			} else {
+-				double next = again * factor;
+-				again = std::max(next, again + limits_.gainMinStep);
+-			}
+-		} else {
+-			/* Scene too bright: decrease gain first, then exposure. */
+-			if (again > std::max(limits_.gain1, limits_.gain[0])) {
+-				double next = again * factor;
+-				again = std::min(next, again - limits_.gainMinStep);
+-			} else {
+-				uint32_t next = exposure * factor;
+-				exposure = std::min(next, exposure - 1);
+-			}
+-		}
+-	}
++	const double minGain = limits_.gain[0];
++	const double maxGain = limits_.gain[1];
++	const double minExposure = limits_.exposure[0];
++	const double shortExposure = limits_.exposure[1];
++	const double longExposure = std::max(shortExposure, limits_.longExposure);
++	const double kneeGain = std::clamp(limits_.kneeGain, minGain, maxGain);
++
++	double exposure = std::clamp(ev / minGain, minExposure, shortExposure);
++	if (ev / exposure > kneeGain)
++		exposure = std::clamp(ev / kneeGain, shortExposure, longExposure);
++	exposure = std::floor(exposure);
++
++	const double gain = std::clamp(ev / exposure, minGain, maxGain);
++
++	LOG(AgcMSV, Debug) << "exposure " << exposure << " gain " << gain;
+ 
+-	return { exposure, again };
++	return { static_cast<uint32_t>(exposure), gain };
+ }
+ 
+ } /* namespace ipa */
+diff --git a/src/ipa/libipa/agc_msv.h b/src/ipa/libipa/agc_msv.h
+index ef6c393..159af0b 100644
+--- a/src/ipa/libipa/agc_msv.h
++++ b/src/ipa/libipa/agc_msv.h
+@@ -22,8 +22,9 @@ public:
+ 	struct Limits {
+ 		std::array<uint32_t, 2> exposure;
+ 		std::array<double, 2> gain;
+-		double gainMinStep;
+-		double gain1;
++		/* Above this gain expose longer, up to longExposure */
++		double kneeGain;
++		double longExposure;
+ 	};
+ 
+ 	struct Params {
+@@ -41,7 +42,7 @@ public:
+ 	[[nodiscard]] Result calculateNewEv(const Params &params);
+ 
+ private:
+-	AgcMSV::Result updateExposure(uint32_t exposure, double again, float exposureMSV);
++	Result share(double ev) const;
+ 
+ 	Limits limits_ = {};
+ };
 diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
-index 56e2cf0..419ba6c 100644
+index 56e2cf0..84cae03 100644
 --- a/src/ipa/softisp/algorithms/adjust.cpp
 +++ b/src/ipa/softisp/algorithms/adjust.cpp
-@@ -22,6 +22,8 @@ namespace ipa::softisp::algorithms {
+@@ -8,6 +8,8 @@
+ 
+ #include "adjust.h"
+ 
++#include <algorithm>
++#include <linux/v4l2-controls.h>
+ #include <libcamera/base/log.h>
+ #include <libcamera/base/utils.h>
+ 
+@@ -22,6 +24,12 @@ namespace ipa::softisp::algorithms {
  constexpr float kDefaultContrast = 1.0f;
  constexpr float kDefaultSaturation = 1.0f;
  
 +constexpr float kMaxZoom = 100.0f;
++constexpr float kNoise = 0.003f;
++constexpr float kTemporal = 0.6f;
++/* From here on less, and at three times as much nothing */
++constexpr float kMotion = 0.02f;
 +
  LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
  
  int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
-@@ -30,6 +32,8 @@ int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningDa
+@@ -30,6 +38,8 @@ int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningDa
  		ControlInfo(0.1f, 10.0f, kDefaultGamma);
  	context.ctrlMap[&controls::Contrast] =
  		ControlInfo(0.0f, 2.0f, kDefaultContrast);
@@ -145,15 +430,16 @@ index 56e2cf0..419ba6c 100644
  	if (context.ccmEnabled)
  		context.ctrlMap[&controls::Saturation] =
  			ControlInfo(0.0f, 2.0f, kDefaultSaturation);
-@@ -42,6 +46,7 @@ int Adjust::configure(IPAContext &context,
+@@ -42,6 +52,8 @@ int Adjust::configure(IPAContext &context,
  	context.activeState.knobs.gamma = kDefaultGamma;
  	context.activeState.knobs.contrast = std::optional<float>();
  	context.activeState.knobs.saturation = std::optional<float>();
 +	context.activeState.knobs.zoom = 1.0f;
++	context.activeState.knobs.temporal = 0.0f;
  
  	return 0;
  }
-@@ -63,6 +68,12 @@ void Adjust::queueRequest(typename Module::Context &context,
+@@ -63,6 +75,12 @@ void Adjust::queueRequest(typename Module::Context &context,
  		LOG(IPASoftIspAdjust, Debug) << "Setting contrast to " << contrast.value();
  	}
  
@@ -166,11 +452,13 @@ index 56e2cf0..419ba6c 100644
  	const auto &saturation = controls.get(controls::Saturation);
  	if (saturation.has_value()) {
  		context.activeState.knobs.saturation = saturation;
-@@ -106,12 +117,13 @@ void Adjust::prepare(IPAContext &context,
+@@ -106,19 +124,35 @@ void Adjust::prepare(IPAContext &context,
  		frameContext.saturation = saturation;
  	}
  
 +	params->zoom = context.activeState.knobs.zoom;
++	params->temporal = context.activeState.knobs.temporal;
++	params->noise = context.activeState.knobs.noise;
  	params->gamma = 1.0 / context.activeState.knobs.gamma;
  	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
  	params->contrastExp = tan(std::clamp(contrast * M_PI_4, 0.0, M_PI_2 - 0.00001));
@@ -180,9 +468,22 @@ index 56e2cf0..419ba6c 100644
 +void Adjust::process(IPAContext &context,
  		     [[maybe_unused]] const uint32_t frame,
  		     IPAFrameContext &frameContext,
- 		     [[maybe_unused]] const SwIspStats *stats,
-@@ -119,6 +131,7 @@ void Adjust::process([[maybe_unused]] IPAContext &context,
+-		     [[maybe_unused]] const SwIspStats *stats,
++		     const SwIspStats *stats,
+ 		     ControlList &metadata)
  {
++	/* Without a sensor helper the gain is in the sensor's own unit */
++	const auto &gains = context.sensorControls.find(V4L2_CID_ANALOGUE_GAIN);
++	double gain = frameContext.sensor.gain;
++	if (!context.camHelper && gains != context.sensorControls.end())
++		gain /= std::max(1, gains->second.min().get<int32_t>());
++
++	/* Mostly shot noise, so it grows with the root of the gain */
++	context.activeState.knobs.noise = kNoise * std::sqrt(std::max(1.0, gain));
++	/* Keep less of the previous pictures while the whole picture moves */
++	context.activeState.knobs.temporal =
++		kTemporal * std::clamp(1.5f - stats->motion / kMotion / 2, 0.0f, 1.0f);
++
  	const auto &gamma = frameContext.gamma;
  	metadata.set(controls::Gamma, gamma);
 +	metadata.set(controls::debug::DigitalZoom, context.activeState.knobs.zoom);
@@ -191,7 +492,7 @@ index 56e2cf0..419ba6c 100644
  	metadata.set(controls::Contrast, contrast.value_or(kDefaultContrast));
 diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
 new file mode 100644
-index 0000000..6dde7e7
+index 0000000..16fafed
 --- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.cpp
 @@ -0,0 +1,526 @@
@@ -268,10 +569,10 @@ index 0000000..6dde7e7
 +constexpr unsigned int kCoarseSteps = 16;
 +constexpr unsigned int kFineSteps = 8;
 +/* The best place has to be this much sharper than the worst */
-+constexpr float kMinContrast = 1.4;
++constexpr float kMinContrast = 2.0;
 +constexpr float kMinContrastFine = 1.15;
 +/* ... and more without a measured distance, close to the old place */
-+constexpr float kLocalContrast = 2.0;
++constexpr float kLocalContrast = 2.5;
 +/* Start again after so many frames that differ by so much */
 +constexpr float kChange = 2.0;
 +constexpr unsigned int kChangedFrames = 15;
@@ -837,6 +1138,105 @@ index 0000000..798afd9
 +} /* namespace ipa::softisp::algorithms */
 +
 +} /* namespace libcamera */
+diff --git a/src/ipa/softisp/algorithms/agc.cpp b/src/ipa/softisp/algorithms/agc.cpp
+index ea234bc..ef6f11c 100644
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -7,7 +7,15 @@
+ 
+ #include "agc.h"
+ 
++#include <algorithm>
++#include <chrono>
++
++#include <linux/v4l2-controls.h>
++
+ #include <libcamera/base/log.h>
++#include <libcamera/base/utils.h>
++
++#include <libcamera/control_ids.h>
+ 
+ #include <libipa/histogram.h>
+ 
+@@ -15,6 +23,8 @@ namespace libcamera {
+ 
+ LOG_DEFINE_CATEGORY(IPASoftIspExposure)
+ 
++using namespace std::chrono_literals;
++
+ namespace ipa::softisp::algorithms {
+ 
+ namespace {
+@@ -49,6 +59,8 @@ private:
+ 
+ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ {
++	context.ctrlMap[&controls::debug::NightMode] = ControlInfo(0.0f, 2.0f, 0.0f);
++
+ 	return agc_.init(tuningData, context.camHelper.get(), {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+@@ -58,16 +70,46 @@ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ 
+ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+-	return agc_.configure(context.configuration.agc, context.activeState.agc, {
++	int ret = agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+ 		.ctrlMap = context.ctrlMap,
+ 	});
++	if (ret)
++		return ret;
++
++	/* A long frame from the last session must not raise the normal limit */
++	auto &session = context.configuration.agc;
++	const auto &vblank = context.sensorControls.find(V4L2_CID_VBLANK)->second;
++	const double lines = context.sensorInfo.outputSize.height +
++			     vblank.def().get<int32_t>() - kExposureMargin;
++	session.maxExposureTime = std::min<utils::Duration>(session.maxExposureTime,
++							    lines * session.lineDuration);
++	setNightMode(context, 0);
++
++	return 0;
++}
++
++void Agc::setNightMode(IPAContext &context, float mode)
++{
++	const auto &session = context.configuration.agc;
++	auto &state = context.activeState.agc;
++	const auto &vblank = context.sensorControls.find(V4L2_CID_VBLANK)->second;
++	const double lines = context.sensorInfo.outputSize.height +
++			     vblank.max().get<int32_t>() - kExposureMargin;
++	const utils::Duration longest = mode >= 1.5f ? 200ms : mode >= 0.5f ? 66ms : 0ms;
++
++	state.longExposure = std::min(lines, longest / session.lineDuration);
++	state.kneeGain = session.minAnalogueGain * (mode >= 1.5f ? 1 : 8);
+ }
+ 
+ void Agc::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+ 		       IPAFrameContext &frameContext, const ControlList &controls)
+ {
++	const auto &night = controls.get(controls::debug::NightMode);
++	if (night)
++		setNightMode(context, *night);
++
+ 	agc_.queueRequest(context.configuration.agc, context.activeState.agc, frameContext.agc, controls);
+ }
+ 
+diff --git a/src/ipa/softisp/algorithms/agc.h b/src/ipa/softisp/algorithms/agc.h
+index 10484cb..3c32af9 100644
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -34,6 +34,8 @@ public:
+ 		     ControlList &metadata) override;
+ 
+ private:
++	void setNightMode(IPAContext &context, float mode);
++
+ 	AgcAlgorithm agc_;
+ };
+ 
 diff --git a/src/ipa/softisp/algorithms/meson.build b/src/ipa/softisp/algorithms/meson.build
 index d98f4b1..7d10771 100644
 --- a/src/ipa/softisp/algorithms/meson.build
@@ -850,14 +1250,26 @@ index d98f4b1..7d10771 100644
      'agc.cpp',
      'blc.cpp',
 diff --git a/src/ipa/softisp/ipa_context.h b/src/ipa/softisp/ipa_context.h
-index 1c5db17..3eb3680 100644
+index 1c5db17..0bfe182 100644
 --- a/src/ipa/softisp/ipa_context.h
 +++ b/src/ipa/softisp/ipa_context.h
-@@ -55,9 +55,15 @@ struct IPAActiveState {
+@@ -37,6 +37,9 @@ struct IPASessionConfiguration {
+ 	} black;
+ };
+ 
++/* Lines that a frame has to be longer than its exposure, for any sensor */
++constexpr int kExposureMargin = 64;
++
+ struct IPAActiveState {
+ 	ipa::awb::ActiveState awb;
+ 	ipa::ccm::ActiveState ccm;
+@@ -55,9 +58,17 @@ struct IPAActiveState {
  		/* 0..2 range, 1.0 = normal */
  		std::optional<float> contrast;
  		std::optional<float> saturation;
 +		float zoom = 1.0;
++		float temporal = 0.0;
++		float noise = 0.0;
  	} knobs;
  
  	ipa::lsc::ActiveState lsc;
@@ -870,12 +1282,20 @@ index 1c5db17..3eb3680 100644
  
  struct IPAFrameContext : public FrameContext {
 diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
-index a166176..2fd6755 100644
+index a166176..fe74771 100644
 --- a/src/ipa/softisp/softisp.cpp
 +++ b/src/ipa/softisp/softisp.cpp
-@@ -275,6 +275,11 @@ void IPASoftIsp::processStats(const uint32_t frame,
+@@ -274,7 +274,19 @@ void IPASoftIsp::processStats(const uint32_t frame,
+ 	ControlList ctrls(context_.sensorControls);
  	agc::prepareControls(ctrls, context_.camHelper.get(),
  			     frameContext.agc.exposure, frameContext.agc.gain);
++
++	/* An exposure longer than usual needs a longer frame */
++	const auto &vblank = context_.sensorControls.find(V4L2_CID_VBLANK)->second;
++	const int32_t needed = static_cast<int32_t>(frameContext.agc.exposure) + kExposureMargin -
++			       static_cast<int32_t>(context_.sensorInfo.outputSize.height);
++	ctrls.set(V4L2_CID_VBLANK, std::clamp(needed, vblank.def().get<int32_t>(),
++					      vblank.max().get<int32_t>()));
  	setSensorControls.emit(ctrls);
 +
 +	if (context_.activeState.af.move) {
@@ -886,10 +1306,10 @@ index a166176..2fd6755 100644
  
  std::string IPASoftIsp::logPrefix() const
 diff --git a/src/libcamera/control_ids_debug.yaml b/src/libcamera/control_ids_debug.yaml
-index 7975327..15b5320 100644
+index 7975327..5149806 100644
 --- a/src/libcamera/control_ids_debug.yaml
 +++ b/src/libcamera/control_ids_debug.yaml
-@@ -3,4 +3,11 @@
+@@ -3,4 +3,18 @@
  %YAML 1.1
  ---
  vendor: debug
@@ -902,8 +1322,15 @@ index 7975327..15b5320 100644
 +        Magnify the middle of the picture by this factor. The software ISP cuts
 +        it out of the full sensor picture, so up to the ratio between the sensor
 +        and the output size no detail is lost.
++  - NightMode:
++      type: float
++      direction: in
++      description: |
++        How long to expose in the dark. 0 keeps the frame rate, 1 exposes up to
++        1/15 s instead of a very high gain, 2 prefers exposures up to 1/5 s to
++        any gain.
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
-index 35e0664..cd41214 100644
+index 35e0664..f42becb 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
 +++ b/src/libcamera/pipeline/simple/simple.cpp
 @@ -34,6 +34,7 @@
@@ -922,7 +1349,16 @@ index 35e0664..cd41214 100644
  };
  
  class SimpleCameraConfiguration : public CameraConfiguration
-@@ -629,6 +631,7 @@ int SimpleCameraData::init()
+@@ -572,6 +574,8 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 	std::unordered_map<uint32_t, DelayedControls::ControlParams> params = {
+ 		{ V4L2_CID_ANALOGUE_GAIN, { delays.gainDelay, false } },
+ 		{ V4L2_CID_EXPOSURE, { delays.exposureDelay, false } },
++		/* First, as it limits the exposure */
++		{ V4L2_CID_VBLANK, { delays.vblankDelay, true } },
+ 	};
+ 	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
+ 
+@@ -629,6 +633,7 @@ int SimpleCameraData::init()
  			swIsp_->ispStatsReady.connect(this, &SimpleCameraData::ispStatsReady);
  			swIsp_->metadataReady.connect(this, &SimpleCameraData::metadataReady);
  			swIsp_->setSensorControls.connect(this, &SimpleCameraData::setSensorControls);
@@ -930,7 +1366,7 @@ index 35e0664..cd41214 100644
  		}
  	}
  
-@@ -1063,6 +1066,14 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+@@ -1063,6 +1068,14 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
  	}
  }
  
@@ -945,7 +1381,7 @@ index 35e0664..cd41214 100644
  /* Retrieve all source pads connected to a sink pad through active routes. */
  std::vector<const MediaPad *> SimpleCameraData::routedSourcePads(MediaPad *sink)
  {
-@@ -1652,6 +1663,8 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+@@ -1652,6 +1665,8 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
  	} else {
  		ipa::softisp::IPAConfigInfo configInfo;
  		configInfo.sensorControls = data->sensor_->controls();
@@ -955,25 +1391,34 @@ index 35e0664..cd41214 100644
  	}
  }
 diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
-index be2f89d..a0281f4 100644
+index be2f89d..23dabce 100644
 --- a/src/libcamera/shaders/bayer_unpacked.frag
 +++ b/src/libcamera/shaders/bayer_unpacked.frag
-@@ -43,9 +43,12 @@ float apply_contrast(float value)
+@@ -43,9 +43,20 @@ float apply_contrast(float value)
          return 1.0 - 0.5 * pow((1.0 - value) / 0.5, contrastExp);
  }
  
 -void main(void) {
 -    vec3 rgb;
+-
 +uniform vec2            tex_step;
 +/** 1.0 when a sensor pixel covers more than one pixel of the output */
 +uniform float           smooth_zoom;
- 
++/** How many sensor pixels, in one direction, make one pixel of the output */
++uniform float           footprint;
++/** The picture before, its size, and how much of it to keep where nothing moved */
++uniform sampler2D       tex_previous;
++uniform vec2            output_size;
++uniform float           temporal;
++/** Expected noise of the brightness, 0 to 1 */
++uniform float           noise;
++
 +vec3 demosaic(vec4 center, vec4 xCoord, vec4 yCoord)
 +{
      #if defined(RAW10P)
      #define pixel(p) p.r / 4.0 + p.g * 64.0
      #define fetch(x, y) pixel(texture2D(tex_y, vec2(x, y)))
-@@ -125,13 +128,36 @@ void main(void) {
+@@ -125,13 +136,48 @@ void main(void) {
      PATTERN.xw  += kB.xw * B;
      PATTERN.xz  += kF.xz * F;
  
@@ -987,9 +1432,10 @@ index be2f89d..a0281f4 100644
              vec3(PATTERN.yx, C));
 +}
 +
-+/** Demosaic the pixel that lies this many pixels away */
++/** Demosaic the pixel that lies this many pixels away, taken in its middle */
 +vec3 demosaic_at(vec2 offset)
 +{
++    offset = floor(center.zw + offset) + 0.5 - center.zw;
 +    vec2 d = offset * tex_step;
 +
 +    return demosaic(center + vec4(d, offset), xCoord + d.x, yCoord + d.y);
@@ -1005,25 +1451,77 @@ index be2f89d..a0281f4 100644
 +        rgb = mix(mix(demosaic_at(-f), demosaic_at(vec2(1.0, 0.0) - f), f.x),
 +                  mix(demosaic_at(vec2(0.0, 1.0) - f), demosaic_at(vec2(1.0) - f), f.x),
 +                  f.y);
-+    } else {
++    } else if (footprint < 1.3) {
 +        rgb = demosaic(center, xCoord, yCoord);
++    } else {
++        /* Average what one pixel of the output covers, it has less noise */
++        float o = footprint / 4.0;
++
++        rgb = (demosaic_at(vec2(-o, -o)) + demosaic_at(vec2(o, -o)) +
++               demosaic_at(vec2(-o, o)) + demosaic_at(vec2(o, o))) / 4.0;
++
++        /* Averaging softens, so sharpen, but less when that means noise */
++        vec3 around = (demosaic_at(vec2(-footprint, 0.0)) + demosaic_at(vec2(footprint, 0.0)) +
++                       demosaic_at(vec2(0.0, -footprint)) + demosaic_at(vec2(0.0, footprint))) / 4.0;
++        rgb = max(rgb + (rgb - around) * 0.6 * max(0.0, 1.0 - noise * 25.0), 0.0);
 +    }
  
      /*
       * \todo: Black level normalising, AWB and digital gain could be
+@@ -162,8 +208,17 @@ void main(void) {
+     rgb = pow(rgb, vec3(gamma));
+ 
+ #if defined (SWAP_BLUE)
+-    gl_FragColor = vec4(rgb.bgr, 1.0);
+-#else
+-    gl_FragColor = vec4(rgb, 1.0);
++    rgb = rgb.bgr;
+ #endif
++
++    if (temporal > 0.0) {
++        /* Where the brightness did not change more than by noise */
++        const vec3 weights = vec3(0.25, 0.5, 0.25);
++        vec3 previous = texture2D(tex_previous, gl_FragCoord.xy / output_size).rgb;
++        float change = abs(dot(rgb - previous, weights));
++
++        rgb = mix(rgb, previous, temporal * (1.0 - smoothstep(noise, 2.5 * noise, change)));
++    }
++
++    gl_FragColor = vec4(rgb, 1.0);
+ }
 diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
-index df0d9c9..f4d92e8 100644
+index df0d9c9..350c2ac 100644
 --- a/src/libcamera/software_isp/debayer_egl.cpp
 +++ b/src/libcamera/software_isp/debayer_egl.cpp
-@@ -114,6 +114,7 @@ int DebayerEGL::getShaderVariableLocations(void)
+@@ -114,6 +114,12 @@ int DebayerEGL::getShaderVariableLocations(void)
  
  	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
  	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
 +	textureUniformSmooth_ = glGetUniformLocation(programId_, "smooth_zoom");
++	uniformFootprint_ = glGetUniformLocation(programId_, "footprint");
++	uniformPrevious_ = glGetUniformLocation(programId_, "tex_previous");
++	uniformOutputSize_ = glGetUniformLocation(programId_, "output_size");
++	uniformTemporal_ = glGetUniformLocation(programId_, "temporal");
++	uniformNoise_ = glGetUniformLocation(programId_, "noise");
  	textureUniformStrideFactor_ = glGetUniformLocation(programId_, "stride_factor");
  	textureUniformBayerFirstRed_ = glGetUniformLocation(programId_, "tex_bayer_first_red");
  	textureUniformProjMatrix_ = glGetUniformLocation(programId_, "proj_matrix");
-@@ -421,12 +422,19 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+@@ -351,10 +357,11 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	/*
+-	 * Don't pass x,y from window_ since process() already adjusts for it.
+-	 * But crop the window to 2/3 of its width and height for speedup.
++	 * Measure what the picture shows: the middle of the frame, with the shape
++	 * of the output. The frame is scaled to the output, not cut to its size.
+ 	 */
+-	stats_->setWindow(quadBayer_ ? window_ : Rectangle(window_.size()));
++	const Size shown = inputCfg.size.boundedToAspectRatio(outputCfg.size);
++	stats_->setWindow(quadBayer_ ? window_ : shown.centeredTo(Rectangle(inputCfg.size).center()));
+ 
+ 	inputBufferCount_ = inputCfg.bufferCount;
+ 	outputBufferCount_ = outputCfg.bufferCount;
+@@ -421,12 +428,19 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
  				? 1.0f
  				: std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
  					   (GLfloat)outputSize_.height / nativeOutputSize_.height);
@@ -1045,15 +1543,39 @@ index df0d9c9..f4d92e8 100644
  	};
  	/* Static const coordinates */
  	static const GLfloat vcoordinates[4][2] = {
-@@ -467,6 +475,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+@@ -467,6 +481,8 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
  	glUniform2fv(textureUniformSize_, 1, imgSize);
  	glUniform2fv(textureUniformStep_, 1, Step);
  	glUniform1f(textureUniformStrideFactor_, Stride);
 +	glUniform1f(textureUniformSmooth_, smooth);
++	glUniform1f(uniformFootprint_, 1.0f / scale);
  	glUniformMatrix4fv(textureUniformProjMatrix_, 1, GL_FALSE, projMatrix);
  
  	LOG(Debayer, Debug) << "vertexIn " << attributeVertex_ << " textureIn " << attributeTexture_
-@@ -660,8 +669,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+@@ -622,6 +638,22 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
+ 	egl_.attachTextureToFBO(*eglImageOut);
+ 	setShaderVariableValues(*eglImageIn, params);
+ 
++	/* Blend with the picture before, unless it is gone or about to be overwritten */
++	const SharedFD &outputFd = output->planes()[0].fd;
++	float temporal = 0.0f;
++	for (auto &[fd, image] : eglImageOutCache_) {
++		if (fd != previousFd_ || fd == outputFd)
++			continue;
++		glActiveTexture(GL_TEXTURE3);
++		glBindTexture(GL_TEXTURE_2D, image->texture_);
++		temporal = params.temporal;
++	}
++	glUniform1i(uniformPrevious_, 3);
++	glUniform2f(uniformOutputSize_, outputSize_.width, outputSize_.height);
++	glUniform1f(uniformTemporal_, temporal);
++	glUniform1f(uniformNoise_, params.noise);
++	previousFd_ = outputFd;
++
+ 	const Rectangle viewport = softwareIspViewport({ width_, height_ }, outputSize_,
+ 						       quadBayer_);
+ 	glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
+@@ -660,8 +692,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
  
  	metadata.planes()[0].bytesused = output->planes()[0].length;
  
@@ -1064,24 +1586,40 @@ index df0d9c9..f4d92e8 100644
  		stats_->finishFrame(frame, 0);
  	} else {
  		if (!inMapped) {
-@@ -674,7 +683,7 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+@@ -674,7 +706,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
  			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
  			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
  		}
 -		stats_->processFrame(frame, 0, inMapped.value());
++		stats_->setZoom(params.zoom);
 +		stats_->processFrame(frame, 0, inMapped.value(), metadata.timestamp);
  	}
  	inDmaSyncer.reset();
  
+@@ -724,6 +757,7 @@ int DebayerEGL::start()
+ void DebayerEGL::stop()
+ {
+ 	eglImageOutCache_.clear();
++	previousFd_ = {};
+ 	eglImageInCache_.clear();
+ 
+ 	eglImageLscLookup_.reset();
 diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
-index 067524e..732a470 100644
+index 067524e..b207a8b 100644
 --- a/src/libcamera/software_isp/debayer_egl.h
 +++ b/src/libcamera/software_isp/debayer_egl.h
-@@ -97,6 +97,7 @@ private:
+@@ -97,6 +97,14 @@ private:
  	GLint attributeTexture_;
  	GLint textureUniformStep_;
  	GLint textureUniformSize_;
 +	GLint textureUniformSmooth_;
++	GLint uniformFootprint_;
++	GLint uniformPrevious_;
++	GLint uniformOutputSize_;
++	GLint uniformTemporal_;
++	GLint uniformNoise_;
++	/* The picture before, still in the output cache */
++	SharedFD previousFd_;
  	GLint textureUniformStrideFactor_;
  	GLint textureUniformBayerFirstRed_;
  	GLint textureUniformProjMatrix_;
@@ -1113,7 +1651,7 @@ index 71b95a1..abf1d7e 100644
  	debayer_->moveToThread(&ispWorkerThread_);
  }
 diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
-index 5918024..6cb9929 100644
+index 5918024..070db56 100644
 --- a/src/libcamera/software_isp/swstats_cpu.cpp
 +++ b/src/libcamera/software_isp/swstats_cpu.cpp
 @@ -11,6 +11,10 @@
@@ -1149,8 +1687,8 @@ index 5918024..6cb9929 100644
  {
  	const uint8_t *src = in.planes()[0].data();
  	const uint8_t *linePointers[3];
-+	/* A quarter of the lines is plenty for a large frame */
-+	const unsigned int skipMask = window_.height > 2000 ? ySkipMask_ | 0x04 : ySkipMask_;
++	/* An eighth of the lines is plenty for a large frame */
++	const unsigned int skipMask = window_.height > 1500 ? ySkipMask_ | 0x0c : ySkipMask_;
 +	/* Reading camera buffers pixel by pixel is slow without caches */
 +	std::vector<uint8_t> lines(stride_ * 2);
  
@@ -1173,51 +1711,64 @@ index 5918024..6cb9929 100644
  		(this->*stats0_)(linePointers, stats_[0]);
  		src += stride_ * 2;
  	}
-@@ -666,16 +679,90 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+@@ -666,16 +679,106 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
  	}
  }
  
 +/*
-+ * Contrast between neighbouring pairs of green pixels in the middle of the
++ * Contrast between neighbouring groups of green pixels in the middle of the
 + * window, relative to its brightness, and the change of a coarse grid of
 + * brightnesses there since the last frame.
++ *
++ * Two lines that see nearly the same are multiplied: what both have is detail,
++ * noise is different in each and averages out. Otherwise noise hides the
++ * contrast completely when there is little light.
 + */
 +void SwStatsCpu::sharpnessBayer10(MappedFrameBuffer &in)
 +{
 +	/* Typical for 10 bit sensors, and good enough to compare frames */
-+	constexpr unsigned int kBlackLevel = 64;
++	constexpr unsigned int kBlackLevel = 4 * 64;
 +
-+	const unsigned int width = (window_.width * 3 / 8) & ~63;
-+	const unsigned int height = (window_.height * 3 / 8) & ~63;
++	/* A quarter of the picture, or less when only its middle is shown */
++	const float part = std::max(4.0f, zoom_ * 1.5f);
++	const unsigned int width = std::max<unsigned int>(window_.width / part, 128) & ~63;
++	const unsigned int height = std::max<unsigned int>(window_.height / part, 128) & ~63;
 +	const unsigned int x0 = (((window_.x + (window_.width - width) / 2) & ~1)) + (greenFirst_ ? 0 : 1);
 +	const unsigned int y0 = (window_.y + (window_.height - height) / 2) & ~1;
++	const unsigned int cellWidth = width / kGridColumns;
 +	std::array<float, kGridColumns * kGridRows> grid{};
-+	uint64_t diff = 0;
++	int64_t common = 0;
++	uint64_t single = 0;
 +	uint64_t sum = 0;
 +	uint64_t count = 0;
 +
 +	sharedStats_->sharpness = 0;
 +	sharedStats_->motion = 0;
-+	if (!width || !height)
++	if (window_.width < 256 || window_.height < 256)
 +		return;
 +
-+	line_.resize(width);
-+	for (unsigned int y = 0; y < height; y += 6) {
++	line_.resize(width * 2);
++	for (unsigned int y = 0; y + 2 < height; y += 6) {
 +		const uint8_t *src = in.planes()[0].data() + (y0 + y) * stride_ + x0 * 2;
 +		float *cells = &grid[y * kGridRows / height * kGridColumns];
 +
 +		/* Reading camera buffers pixel by pixel is slow without caches */
 +		memcpy(line_.data(), src, width * 2);
++		memcpy(line_.data() + width, src + 2 * stride_, width * 2);
 +
 +		for (unsigned int cell = 0; cell < kGridColumns; cell++) {
-+			const uint16_t *g = line_.data() + cell * (width / kGridColumns);
++			const uint16_t *g = line_.data() + cell * cellWidth;
++			const uint16_t *h = g + width;
 +			uint32_t cellSum = 0;
 +
-+			for (unsigned int x = 0; x + 8 <= width / kGridColumns; x += 4) {
-+				int a = g[x] + g[x + 2];
-+				int b = g[x + 4] + g[x + 6];
++			for (unsigned int x = 0; x + 15 <= cellWidth; x += 8) {
++				const int a = g[x] + g[x + 2] + g[x + 4] + g[x + 6];
++				const int b = g[x + 8] + g[x + 10] + g[x + 12] + g[x + 14];
++				const int c = h[x] + h[x + 2] + h[x + 4] + h[x + 6];
++				const int d = h[x + 8] + h[x + 10] + h[x + 12] + h[x + 14];
 +
-+				diff += (a - b) * (a - b);
++				common += static_cast<int64_t>(a - b) * (c - d);
++				single += static_cast<int64_t>(a - b) * (a - b);
 +				cellSum += a;
 +				count++;
 +			}
@@ -1226,16 +1777,19 @@ index 5918024..6cb9929 100644
 +		}
 +	}
 +
-+	if (sum <= 2 * kBlackLevel * count)
++	if (sum <= kBlackLevel * count)
 +		return;
 +
-+	const double mean = static_cast<double>(sum) / count - 2 * kBlackLevel;
++	const double mean = static_cast<double>(sum) / count - kBlackLevel;
 +
-+	/* Without a few levels of signal there is only noise to compare */
-+	sharedStats_->sharpness = static_cast<double>(diff) / count / (mean * mean + 64);
++	/* What is left of the noise. Added, so that noise alone has no peaks. */
++	const double rest = 4.0 * single / count / std::sqrt(static_cast<double>(count));
 +
-+	const float black = 2.0f * kBlackLevel * count / grid.size();
-+	const float total = sum - 2.0f * kBlackLevel * count;
++	sharedStats_->sharpness = (std::max(0.0, static_cast<double>(common) / count) + rest) /
++				  (mean * mean + 256);
++
++	const float black = 1.0f * kBlackLevel * count / grid.size();
++	const float total = sum - 1.0f * kBlackLevel * count;
 +	float change = 0;
 +	for (size_t i = 0; i < grid.size(); i++) {
 +		grid[i] = (grid[i] - black) / total;
@@ -1265,3 +1819,18 @@ index 5918024..6cb9929 100644
  	if (frame % kStatPerNumFrames) {
  		finishFrame(frame, bufferId);
  		return;
+diff --git a/src/libcamera/stream.cpp b/src/libcamera/stream.cpp
+index be0c80c..09af7c2 100644
+--- a/src/libcamera/stream.cpp
++++ b/src/libcamera/stream.cpp
+@@ -222,6 +222,10 @@ std::vector<Size> StreamFormats::sizes(const PixelFormat &pixelformat) const
+ 		for (const Size &size : rangeDiscreteSizes)
+ 			if (limit.contains(size))
+ 				sizes.push_back(size);
++
++		/* The full picture, which rarely is a common size */
++		if (std::find(sizes.begin(), sizes.end(), limit.max) == sizes.end())
++			sizes.push_back(limit.max);
+ 	}
+ 
+ 	std::sort(sizes.begin(), sizes.end());

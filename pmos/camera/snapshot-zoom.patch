@@ -1,6 +1,114 @@
-Digital zoom slider for GNOME Snapshot 51.0, for the DigitalZoom control that
-libcamera-autofocus.patch adds to libcamera's software ISP.
+Digital zoom slider and night mode button for GNOME Snapshot 51.0, for the DigitalZoom
+and NightMode controls that libcamera-autofocus.patch adds to libcamera's software ISP.
+Pictures use the full resolution of the camera, videos stay at 1080p.
 
+diff --git a/aperture/src/camera.rs b/aperture/src/camera.rs
+index fbe0f06..eda84e2 100644
+--- a/aperture/src/camera.rs
++++ b/aperture/src/camera.rs
+@@ -151,11 +151,14 @@ impl Camera {
+         Ok(element)
+     }
+ 
+-    pub(crate) fn best_caps(&self) -> gst::Caps {
++    pub(crate) fn best_caps(&self, full_resolution: bool) -> gst::Caps {
+         let caps = self
+             .caps()
+             .unwrap_or_else(|| gst::Caps::builder("video/x-raw").build());
+-        let highest_res_caps = utils::caps::filter_caps(caps);
++        let highest_res_caps = full_resolution
++            .then(|| utils::caps::largest(&caps))
++            .flatten()
++            .unwrap_or_else(|| utils::caps::filter_caps(caps));
+         log::debug!("Using caps: {highest_res_caps:#?}");
+ 
+         highest_res_caps
+diff --git a/aperture/src/utils.rs b/aperture/src/utils.rs
+index 72ab13b..a8f9f98 100644
+--- a/aperture/src/utils.rs
++++ b/aperture/src/utils.rs
+@@ -29,6 +29,26 @@ pub(crate) mod caps {
+         caps.intersect_with_mode(&crate::SUPPORTED_CAPS, gst::CapsIntersectMode::First)
+     }
+ 
++    /// The raw formats of the size with the most pixels, for pictures.
++    pub(crate) fn largest(caps: &gst::Caps) -> Option<gst::Caps> {
++        let raw = caps.intersect_with_mode(
++            &gst::Caps::builder("video/x-raw").build(),
++            gst::CapsIntersectMode::First,
++        );
++        let (width, height) = raw
++            .iter()
++            .filter_map(|s| Some((s.get::<i32>("width").ok()?, s.get::<i32>("height").ok()?)))
++            .max_by_key(|(width, height)| i64::from(*width) * i64::from(*height))?;
++        let size = gst::Caps::builder("video/x-raw")
++            .field("width", width)
++            .field("height", height)
++            .build();
++
++        Some(sort_caps_for_preferred_formats(
++            raw.intersect_with_mode(&size, gst::CapsIntersectMode::First),
++        ))
++    }
++
+     pub(crate) fn best_mode(caps: &gst::Caps) -> Option<Size> {
+         const MIN_WIDTH: i32 = 640;
+         const MIN_HEIGHT: i32 = 480;
+diff --git a/aperture/src/viewfinder.rs b/aperture/src/viewfinder.rs
+index 7209cb5..f80259a 100644
+--- a/aperture/src/viewfinder.rs
++++ b/aperture/src/viewfinder.rs
+@@ -53,6 +53,9 @@ mod imp {
+         video_format: Cell<VideoFormat>,
+         #[property(get, set = Self::set_enable_hw_encoding, explicit_notify)]
+         enable_hw_encoding: Cell<bool>,
++        /// Use all pixels of the camera, for pictures. Too much for videos.
++        #[property(get, set = Self::set_full_resolution, explicit_notify)]
++        pub full_resolution: Cell<bool>,
+ 
+         pub qrcode_branch: RefCell<Option<gst::Element>>,
+         pub devices: OnceCell<crate::DeviceProvider>,
+@@ -196,6 +199,31 @@ mod imp {
+             }
+         }
+ 
++        fn set_full_resolution(&self, value: bool) {
++            let obj = self.obj();
++
++            if value == self.full_resolution.replace(value) {
++                return;
++            }
++            if let (Some(capsfilter), Some(camera)) =
++                (self.capsfilter.get(), self.camera.borrow().clone())
++            {
++                let is_running = matches!(
++                    self.camerabin().current_state(),
++                    gst::State::Playing | gst::State::Paused
++                );
++
++                if is_running {
++                    obj.stop_stream();
++                }
++                capsfilter.set_property("caps", camera.best_caps(value));
++                if is_running {
++                    obj.start_stream();
++                }
++            }
++            obj.notify_full_resolution();
++        }
++
+         fn set_enable_hw_encoding(&self, value: bool) {
+             let obj = self.obj();
+ 
+@@ -1213,7 +1241,7 @@ impl Viewfinder {
+         }
+ 
+         if let Some(capsfilter) = imp.capsfilter.get() {
+-            let caps = camera.best_caps();
++            let caps = camera.best_caps(imp.full_resolution.get());
+             capsfilter.set_property("caps", &caps);
+         }
+ 
 diff --git a/build.rs b/build.rs
 new file mode 100644
 index 0000000..8892d2c
@@ -62,10 +170,10 @@ index 638e11c..114d033 100644
 +  margin-bottom: 160px;
 +}
 diff --git a/data/resources/ui/camera.ui b/data/resources/ui/camera.ui
-index 0b993e5..eb57575 100644
+index 0b993e5..43fd0f4 100644
 --- a/data/resources/ui/camera.ui
 +++ b/data/resources/ui/camera.ui
-@@ -503,6 +503,46 @@
+@@ -503,6 +503,57 @@
                              </child>
                            </object>
                          </child>
@@ -78,6 +186,17 @@ index 0b993e5..eb57575 100644
 +                              <class name="zoom"/>
 +                              <class name="osd"/>
 +                            </style>
++                            <child>
++                              <object class="GtkToggleButton" id="night_button">
++                                <property name="icon-name">weather-clear-night-symbolic</property>
++                                <property name="valign">center</property>
++                                <property name="tooltip-text" translatable="yes">Night Mode</property>
++                                <style>
++                                  <class name="flat"/>
++                                  <class name="circular"/>
++                                </style>
++                              </object>
++                            </child>
 +                            <child>
 +                              <object class="GtkButton" id="zoom_button">
 +                                <property name="label">1.0×</property>
@@ -92,7 +211,7 @@ index 0b993e5..eb57575 100644
 +                            </child>
 +                            <child>
 +                              <object class="GtkScale" id="zoom_scale">
-+                                <property name="width-request">220</property>
++                                <property name="width-request">180</property>
 +                                <property name="draw-value">False</property>
 +                                <property name="adjustment">
 +                                  <object class="GtkAdjustment" id="zoom_adjustment">
@@ -125,15 +244,17 @@ index 324f5b0..4d9b1c2 100644
  use application::Application;
  use config::{GETTEXT_PACKAGE, LOCALEDIR, RESOURCES_FILE};
 diff --git a/src/widgets/camera.rs b/src/widgets/camera.rs
-index 47b393e..334a0a6 100644
+index 47b393e..b82ba7a 100644
 --- a/src/widgets/camera.rs
 +++ b/src/widgets/camera.rs
-@@ -69,6 +69,15 @@ mod imp {
+@@ -69,6 +69,17 @@ mod imp {
          #[template_child]
          pub guidelines: TemplateChild<crate::GuidelinesBin>,
  
 +        #[template_child]
 +        pub zoom_box: TemplateChild<gtk::Box>,
++        #[template_child]
++        pub night_button: TemplateChild<gtk::ToggleButton>,
 +        #[template_child]
 +        pub zoom_button: TemplateChild<gtk::Button>,
 +        /// Holds the logarithm, so that every doubling is equally far
@@ -144,11 +265,31 @@ index 47b393e..334a0a6 100644
          #[template_child]
          pub camera_controls: TemplateChild<crate::CameraControls>,
  
-@@ -214,6 +223,40 @@ mod imp {
+@@ -108,6 +119,11 @@ mod imp {
+                     }
+                     CaptureMode::QrDetection => (),
+                 };
++                self.viewfinder
++                    .set_full_resolution(matches!(capture_mode, CaptureMode::Picture));
++                self.night_button
++                    .set_sensitive(matches!(capture_mode, CaptureMode::Picture));
++                self.obj().update_zoom();
+                 self.obj()
+                     .set_detect_codes(matches!(capture_mode, CaptureMode::QrDetection));
+ 
+@@ -214,6 +230,46 @@ mod imp {
                  }
              ));
  
++            self.viewfinder.set_full_resolution(true);
 +            self.zoom_adjustment.connect_value_changed(glib::clone!(
++                #[weak]
++                obj,
++                move |_| {
++                    obj.update_zoom();
++                }
++            ));
++            self.night_button.connect_toggled(glib::clone!(
 +                #[weak]
 +                obj,
 +                move |_| {
@@ -162,7 +303,7 @@ index 47b393e..334a0a6 100644
 +                    obj.imp().zoom_adjustment.set_value(0.0);
 +                }
 +            ));
-+            // The camera forgets the zoom whenever its stream stops, which
++            // The camera forgets zoom and night mode whenever its stream stops, which
 +            // happens in more places than the viewfinder's state shows.
 +            glib::timeout_add_seconds_local(
 +                1,
@@ -172,9 +313,7 @@ index 47b393e..334a0a6 100644
 +                    #[upgrade_or]
 +                    glib::ControlFlow::Break,
 +                    move || {
-+                        if obj.imp().page_visible.get()
-+                            && obj.imp().zoom_adjustment.value() > 0.0
-+                        {
++                        if obj.imp().page_visible.get() {
 +                            obj.update_zoom();
 +                        }
 +                        glib::ControlFlow::Continue
@@ -185,7 +324,7 @@ index 47b393e..334a0a6 100644
              self.qr_screen_bin.set_viewfinder(self.viewfinder.clone());
  
              obj.update_state();
-@@ -485,6 +528,21 @@ impl Camera {
+@@ -485,6 +541,27 @@ impl Camera {
          }
  
          imp.viewfinder.set_camera(camera);
@@ -202,20 +341,26 @@ index 47b393e..334a0a6 100644
 +            format!("{zoom:.0}×")
 +        });
 +        if let Some(camera) = imp.viewfinder.camera() {
-+            imp.zoom.set(&camera, zoom);
++            // Videos keep their frame rate, whatever the light is
++            let night = match (self.capture_mode(), imp.night_button.is_active()) {
++                (crate::CaptureMode::Picture, true) => 2.0,
++                (crate::CaptureMode::Picture, false) => 1.0,
++                _ => 0.0,
++            };
++            imp.zoom.set(&camera, zoom, night);
 +        }
      }
  
      fn play_shutter_sound(&self) {
 diff --git a/src/zoom.c b/src/zoom.c
 new file mode 100644
-index 0000000..74f4bfa
+index 0000000..cc46acd
 --- /dev/null
 +++ b/src/zoom.c
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,190 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +/*
-+ * Sets the "DigitalZoom" control of a libcamera camera through PipeWire.
++ * Sets the "DigitalZoom" and "NightMode" controls of a libcamera camera through PipeWire.
 + * GStreamer's pipewiresrc has no way to reach the controls of a camera.
 + */
 +#include <string.h>
@@ -227,6 +372,10 @@ index 0000000..74f4bfa
 +#include <spa/utils/list.h>
 +#include <spa/utils/result.h>
 +
++enum { ZOOM, NIGHT, NUM_CONTROLS };
++
++static const char *const control_names[NUM_CONTROLS] = { "DigitalZoom", "NightMode" };
++
 +struct zoom {
 +	struct pw_thread_loop *loop;
 +	struct pw_context *context;
@@ -236,7 +385,7 @@ index 0000000..74f4bfa
 +	struct spa_list nodes;
 +	/* What the application wants, also for a camera that shows up later */
 +	char *wanted;
-+	float value;
++	float values[NUM_CONTROLS];
 +};
 +
 +struct node {
@@ -246,7 +395,7 @@ index 0000000..74f4bfa
 +	struct spa_hook proxy_listener;
 +	struct spa_hook node_listener;
 +	char *name;
-+	uint32_t prop;
++	uint32_t props[NUM_CONTROLS];
 +};
 +
 +static void node_apply(struct node *n)
@@ -254,12 +403,15 @@ index 0000000..74f4bfa
 +	uint8_t buffer[256];
 +	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
 +	struct spa_pod_frame f;
++	int i;
 +
-+	if (n->prop == SPA_ID_INVALID || !n->zoom->wanted || strcmp(n->zoom->wanted, n->name))
++	if (!n->zoom->wanted || strcmp(n->zoom->wanted, n->name))
 +		return;
 +
 +	spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
-+	spa_pod_builder_add(&b, n->prop, SPA_POD_Float(n->zoom->value), 0);
++	for (i = 0; i < NUM_CONTROLS; i++)
++		if (n->props[i] != SPA_ID_INVALID)
++			spa_pod_builder_add(&b, n->props[i], SPA_POD_Float(n->zoom->values[i]), 0);
 +	pw_node_set_param((struct pw_node *)n->proxy, SPA_PARAM_Props, 0,
 +			  spa_pod_builder_pop(&b, &f));
 +}
@@ -270,6 +422,7 @@ index 0000000..74f4bfa
 +	struct node *n = data;
 +	const char *name = NULL;
 +	uint32_t prop = SPA_ID_INVALID;
++	int i;
 +
 +	if (id != SPA_PARAM_PropInfo || !param)
 +		return;
@@ -277,9 +430,11 @@ index 0000000..74f4bfa
 +				 SPA_PROP_INFO_id, SPA_POD_Id(&prop),
 +				 SPA_PROP_INFO_description, SPA_POD_OPT_String(&name)) < 0)
 +		return;
-+	if (name && !strcmp(name, "DigitalZoom")) {
-+		n->prop = prop;
-+		node_apply(n);
++	for (i = 0; name && i < NUM_CONTROLS; i++) {
++		if (!strcmp(name, control_names[i])) {
++			n->props[i] = prop;
++			node_apply(n);
++		}
 +	}
 +}
 +
@@ -331,7 +486,7 @@ index 0000000..74f4bfa
 +	n->zoom = z;
 +	n->proxy = proxy;
 +	n->name = strdup(name);
-+	n->prop = SPA_ID_INVALID;
++	n->props[ZOOM] = n->props[NIGHT] = SPA_ID_INVALID;
 +	spa_list_append(&z->nodes, &n->link);
 +	pw_proxy_add_listener(proxy, &n->proxy_listener, &proxy_events, n);
 +	pw_node_add_listener((struct pw_node *)proxy, &n->node_listener, &node_events, n);
@@ -378,7 +533,7 @@ index 0000000..74f4bfa
 +	return NULL;
 +}
 +
-+void snapshot_zoom_set(struct zoom *z, const char *name, float value)
++void snapshot_zoom_set(struct zoom *z, const char *name, float zoom, float night)
 +{
 +	struct node *n;
 +
@@ -387,25 +542,26 @@ index 0000000..74f4bfa
 +		free(z->wanted);
 +		z->wanted = strdup(name);
 +	}
-+	z->value = value;
++	z->values[ZOOM] = zoom;
++	z->values[NIGHT] = night;
 +	spa_list_for_each(n, &z->nodes, link)
 +		node_apply(n);
 +	pw_thread_loop_unlock(z->loop);
 +}
 diff --git a/src/zoom.rs b/src/zoom.rs
 new file mode 100644
-index 0000000..ba3eb51
+index 0000000..1dbb64b
 --- /dev/null
 +++ b/src/zoom.rs
 @@ -0,0 +1,41 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
-+//! Digital zoom, done by the camera itself. See `zoom.c`.
++//! Digital zoom and night mode, done by the camera itself. See `zoom.c`.
 +use std::ffi::{CString, c_char, c_float, c_void};
 +use std::ptr::NonNull;
 +
 +unsafe extern "C" {
 +    fn snapshot_zoom_new() -> *mut c_void;
-+    fn snapshot_zoom_set(zoom: *mut c_void, name: *const c_char, value: c_float);
++    fn snapshot_zoom_set(zoom: *mut c_void, name: *const c_char, value: c_float, night: c_float);
 +}
 +
 +#[derive(Debug)]
@@ -423,7 +579,7 @@ index 0000000..ba3eb51
 +}
 +
 +impl Zoom {
-+    pub fn set(&self, camera: &aperture::Camera, value: f64) {
++    pub fn set(&self, camera: &aperture::Camera, value: f64, night: f32) {
 +        let Some(name) = camera
 +            .properties()
 +            .get("node.name")
@@ -435,7 +591,7 @@ index 0000000..ba3eb51
 +        };
 +        if let Some(zoom) = self.0 {
 +            // SAFETY: the object is never freed, and the name is copied.
-+            unsafe { snapshot_zoom_set(zoom.as_ptr(), name.as_ptr(), value as c_float) }
++            unsafe { snapshot_zoom_set(zoom.as_ptr(), name.as_ptr(), value as c_float, night) }
 +        }
 +    }
 +}

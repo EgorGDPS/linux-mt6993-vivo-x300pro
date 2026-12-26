@@ -1,0 +1,25 @@
+Do not set up a running stream again when its format still fits. GStreamer applications did it three times at every start,
+and with large pictures the camera buffers got lost in between (black picture). For PipeWire 1.6.12.
+
+diff --git a/src/gst/gstpipewiresrc.c b/src/gst/gstpipewiresrc.c
+index 5c05ed2..60a302e 100644
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -1140,14 +1140,13 @@ gst_pipewire_src_negotiate (GstBaseSrc * basesrc)
+   pw_thread_loop_lock (pwsrc->stream->core->loop);
+   if (pw_stream_get_state(pwsrc->stream->pwstream, NULL) == PW_STREAM_STATE_STREAMING) {
+     g_autoptr (GstCaps) current_caps = NULL;
+-    g_autoptr (GstCaps) preferred_new_caps = NULL;
+ 
+     current_caps = gst_pad_get_current_caps (GST_BASE_SRC_PAD (pwsrc));
+-    preferred_new_caps = gst_caps_copy_nth (possible_caps, 0);
+ 
+-    if (current_caps && gst_caps_is_equal (current_caps, preferred_new_caps)) {
++    /* The possible caps are rarely fixed, so they never equal the current ones */
++    if (current_caps && gst_caps_can_intersect (current_caps, possible_caps)) {
+       GST_DEBUG_OBJECT (pwsrc,
+-                        "Stream running and new caps equal current ones. "
++                        "Stream running and current caps still possible. "
+                         "Skipping renegotiation.");
+       pw_thread_loop_unlock (pwsrc->stream->core->loop);
+       goto no_nego_needed;

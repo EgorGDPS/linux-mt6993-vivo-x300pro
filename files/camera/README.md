@@ -103,7 +103,29 @@ The same libcamera patch adds a control `DigitalZoom` (1 to 100). The GPU cuts t
 so a 1920 pixel wide picture keeps its detail up to about 2x; beyond that pixels are only blended. It also puts the middle
 of the sensor into the middle of the picture; before, 16:9 pictures lost the lower quarter of the sensor.
 PipeWire passes the control on by itself. [`snapshot-zoom.patch`](../../pmos/camera/snapshot-zoom.patch) adds a slider
-for it to GNOME Snapshot 51.0. Both have to be built by hand for now.
+for it to GNOME Snapshot 51.0, and takes pictures with all 12 megapixels while videos stay at 1080p. Both have to be
+built by hand for now.
+
+[`pipewiresrc-renegotiate.patch`](../../pmos/camera/pipewiresrc-renegotiate.patch) is for PipeWire's GStreamer plugin.
+Without it every start of a camera sets up the stream three times, and with 12 megapixels the picture may stay black. The
+camera app gets the changed plugin with `GST_PLUGIN_PATH`.
+
+For less noise the GPU averages the sensor pixels that make one output pixel, and blends in some of the picture before
+where nothing moves. Focus and exposure are measured in the middle of what the picture shows.
+
+## Exposure and night mode
+
+libcamera's exposure routine for sensors without a gain model starts at the lowest gain and changes by a few percent at a
+time, more than 10 seconds in a dark room. The libcamera patch replaces it: the right exposure is worked out at once from
+the brightness statistics. A control `NightMode` says how to expose in the dark:
+
+| Value | Longest exposure | Used for |
+| --- | --- | --- |
+| 0 | one frame at 30 per second | video, and programs that do not set it |
+| 1 | 1/15 s, before the gain goes above 8x | photos |
+| 2 | 1/5 s (main camera 184 ms), before any gain | the moon button in the camera app |
+
+Longer exposures make longer frames, so the preview slows down to about 5 frames per second in night mode.
 
 ## Colours
 
