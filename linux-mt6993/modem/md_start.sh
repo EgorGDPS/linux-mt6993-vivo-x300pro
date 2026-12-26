@@ -17,8 +17,8 @@ done
 insmod ./md1_ccif_hs2.ko prep=1 || exit 1; rmmod md1_ccif_hs2
 insmod ./md1_bringup.ko action=letgo; rmmod md1_bringup
 insmod ./md1_ccif_hs2.ko skip_pwr=1 serve=1 $HS2_PARAMS
-# the modem alternates between links 1 (the driver's default, wwan0) and 2
-[ -d /sys/class/net/wwan1 ] || ip link add dev wwan1 parentdev wwan0 type wwan linkid 2
+# the modem moves between links 1 (the driver's default, wwan0) and up, and its VoLTE connection holds one
+for n in 1 2 3; do [ -d /sys/class/net/wwan$n ] || ip link add dev wwan$n parentdev wwan0 type wwan linkid $((n+1)); done
 sync
 ls -l /dev/md1ccci
 # fresh writable copies of the calibration partitions for this boot

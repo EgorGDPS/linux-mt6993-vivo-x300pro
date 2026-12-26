@@ -18,6 +18,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | USB to a PC | network and serial (device mode only) |
 | ✅ | 4G / 5G mobile data | through a patched ModemManager, see [modem](linux-mt6993/modem/README.md); not started at boot |
 | ✅ | SMS | sending and receiving, checked with Chatty |
+| ✅ | Phone calls | in and out with sound both ways, on 4G (VoLTE), 3G and 2G; earpiece and speaker mode; VoLTE tested with one operator (Vodafone Turkey) and newer than the v0.3 add-ons; see [modem](linux-mt6993/modem/README.md) |
 | ✅ | Rotation, compass, light sensor | screen rotation and automatic brightness work; compass and gyroscope give readings, see [files/sensors](files/sensors) |
 | ✅ | Speakers | test sound plays (EL2; not listened to at EL1); needs the [tuning file from your phone](FIRMWARE.md) |
 | ✅ | Phone microphones | all three record; speech checked on the main one (EL2) |
@@ -42,7 +43,6 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ❗ | Suspend | Sleeps and wakes with an alarm or the power key, screen, Wi-Fi, Bluetooth and USB come back. Power use asleep is not measured, and calls and SMS do not wake it: keep automatic suspend off. |
 | ❗ | Unexpected resets | The phone sometimes resets on its own; the cause is not known. Wi-Fi is then dead until one more restart, which `mt6993-heal` does by itself. |
 | ❗ | Turning the screen off from a shell | `wlr-randr --off` crashes Phosh. |
-| ❗ | Phone calls | In and out with sound both ways, on **2G and 3G only**: choose that network mode first, on 4G/5G calls end at once (no IMS/VoLTE). Earpiece and speaker mode. If mobile data connected during a call, hanging up did not reach the other side; a fix is in, but has not been tried in a call yet. See [pmos/modem](pmos/modem). |
 | ❗ | Proximity sensor | Always reports "far". |
 
 ## Dead

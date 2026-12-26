@@ -89,7 +89,7 @@ Tested on the Vivo X300 Pro (PD2502), Linux 7.4-rc7:
 | Touch, haptics, torch, backlight | drivers start, not tried by hand | work |
 | Battery and charger | reported, charging | reported, charging |
 | Speakers | sound card appears, not listened to | test sound plays |
-| SMS and calls ([pmos/modem](pmos/modem)) | not tested | SMS works; calls work on 2G/3G |
+| SMS and calls ([pmos/modem](pmos/modem)) | not tested | SMS works; calls work on 4G (VoLTE), 3G and 2G |
 | Sensors ([files/sensors](files/sensors)) | not tested | rotation and automatic brightness work; proximity does not |
 | Microphones | not tested | recording works on all three, speech clear on the main one |
 | Fingerprint ([files/fingerprint](files/fingerprint)) | not tested | lock screen and `sudo` work |

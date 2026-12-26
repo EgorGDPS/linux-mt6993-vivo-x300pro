@@ -210,10 +210,31 @@ index be085bf..a002d64 100644
      if (!mm_base_sms_init_from_properties (sms, properties, &error)) {
          mm_dbus_method_invocation_take_error (ctx->invocation, error);
 diff --git a/src/mm-modem-helpers.c b/src/mm-modem-helpers.c
-index 31ca413..f4e3db7 100644
+index 31ca413..a8c4fd5 100644
 --- a/src/mm-modem-helpers.c
 +++ b/src/mm-modem-helpers.c
-@@ -881,19 +881,19 @@ static const gchar *creg_regex[] = {
+@@ -669,14 +669,19 @@ mm_3gpp_parse_clcc_response (const gchar  *str,
+          * 7: Alternating voice/data, data mode
+          * 8: Alternating voice/fax, fax mode
+          * 9: unknown
++         * Not in the standard:
++         * 20: Voice over IMS (MediaTek)
+          */
+-        if (aux != 0 && aux != 3 && aux != 4 && aux != 5) {
++        if (aux != 0 && aux != 3 && aux != 4 && aux != 5 && aux != 20) {
+             mm_obj_dbg (log_object, "+CLCC line is not a voice call, skipping.");
+             goto next;
+         }
+ 
+         if (g_match_info_get_match_count (match_info) >= 7)
+             call_info->number = mm_get_string_unquoted_from_match_info (match_info, 6);
++        /* MediaTek modems add a second plus sign in IMS calls */
++        if (call_info->number && g_str_has_prefix (call_info->number, "++"))
++            memmove (call_info->number, call_info->number + 1, strlen (call_info->number));
+ 
+         list = g_list_append (list, call_info);
+         call_info = NULL;
+@@ -881,19 +886,19 @@ static const gchar *creg_regex[] = {
      [3] = "\\+(CREG|CGREG|CEREG):\\s*([0-9]),\\s*([0-9]|[1-9][0-9]+)\\s*,\\s*([^,]*)\\s*,\\s*([^,\\s]*)",
      [4] = "\\+(CREG|CGREG|CEREG):\\s*0*([0-9]),\\s*0*([0-9]+)\\s*,\\s*(\"[^,]*\")\\s*,\\s*(\"[^,\\s]*\")",
      /* +CREG: <stat>,<lac>,<ci>,<AcT>     (ETSI 27.007 CREG=2 unsolicited) */
@@ -288,10 +309,10 @@ index c7f9163..bbe282c 100644
  #endif
 diff --git a/src/plugins/mtk/mm-broadband-bearer-mtk-ccci.c b/src/plugins/mtk/mm-broadband-bearer-mtk-ccci.c
 new file mode 100644
-index 0000000..424cac1
+index 0000000..ef6b1d6
 --- /dev/null
 +++ b/src/plugins/mtk/mm-broadband-bearer-mtk-ccci.c
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,634 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
@@ -300,6 +321,8 @@ index 0000000..424cac1
 + *   AT+EAPNACT=1,"<apn>","default",0  activate
 + *   +EIF: <interface>, ifup, <family>, <address>, 0
 + *   +CGEV: ME PDN ACT <aid>           the PDN is up, on link <interface> % 100
++ *   AT+CGPADDR=<aid>                  tells its interface from that of the modem's
++ *                                     own IMS connection, which has no PDN ACT
 + *   AT+EIF=<interface>,"ifst","up",<family>   the host is ready...
 + *   AT+EPDN=<aid>,"ifst",<16 + family>        ...and wants traffic
 + *   AT+EAPNACT=0,<aid>,0              deactivate; "+EIF: ..., ifdown" follows
@@ -334,6 +357,12 @@ index 0000000..424cac1
 +/* 3GPP connect */
 +
 +typedef struct {
++    guint  interface;
++    guint  family;
++    gchar *address;
++} Interface;
++
++typedef struct {
 +    MMBaseModem    *modem;
 +    MMPortSerialAt *primary;
 +    MMPort         *data;
@@ -343,11 +372,21 @@ index 0000000..424cac1
 +    guint           call_wait_id;
 +    guint           call_wait_secs;
 +    gboolean        accepted;   /* final OK to the activation */
++    gboolean        checking;   /* asking which interface is ours */
 +    gint            aid;
++    GPtrArray      *interfaces; /* all that came up meanwhile */
++    guint           n_checked;
 +    guint           interface;
 +    guint           family;
 +    gchar          *address;
 +} ConnectContext;
++
++static void
++interface_free (Interface *interface)
++{
++    g_free (interface->address);
++    g_free (interface);
++}
 +
 +static void
 +connect_stop_waiting (ConnectContext *ctx)
@@ -371,6 +410,7 @@ index 0000000..424cac1
 +    g_clear_object (&ctx->data);
 +    g_object_unref (ctx->primary);
 +    g_object_unref (ctx->modem);
++    g_ptr_array_unref (ctx->interfaces);
 +    g_free (ctx->address);
 +    g_slice_free (ConnectContext, ctx);
 +}
@@ -544,17 +584,24 @@ index 0000000..424cac1
 +    send (ctx, command, 10, (GAsyncReadyCallback) epdn_ready, task);
 +}
 +
-+/* Continue once the modem has said OK, named the interface and named the PDN;
-+ * the order isn't fixed. */
++static gboolean
++connect_timeout (GTask *task)
++{
++    ConnectContext *ctx = g_task_get_task_data (task);
++
++    ctx->timeout_id = 0;
++    connect_failed (task, g_error_new (MM_CORE_ERROR, MM_CORE_ERROR_TIMEOUT,
++                                       "The modem didn't bring up a network interface"));
++    return G_SOURCE_REMOVE;
++}
++
 +static void
-+connect_check_activated (GTask *task)
++connect_use_interface (GTask *task)
 +{
 +    ConnectContext   *ctx = g_task_get_task_data (task);
 +    MMPort           *data;
 +    g_autofree gchar *command = NULL;
 +
-+    if (!ctx->accepted || !ctx->interface || ctx->aid < 0)
-+        return;
 +    connect_stop_waiting (ctx);
 +
 +    if (!(ctx->family & (FAMILY_IPV4 | FAMILY_IPV6)) ||
@@ -576,6 +623,72 @@ index 0000000..424cac1
 +    send (ctx, command, 10, (GAsyncReadyCallback) eif_up_ready, task);
 +}
 +
++static void connect_check_activated (GTask *task);
++
++static void
++cgpaddr_ready (MMBaseModem  *modem,
++               GAsyncResult *res,
++               GTask        *task)
++{
++    ConnectContext *ctx = g_task_get_task_data (task);
++    const gchar    *response;
++    GError         *error = NULL;
++    guint           i;
++
++    ctx->checking = FALSE;
++    response = mm_base_modem_at_command_full_finish (modem, res, &error);
++    if (!response) {
++        g_prefix_error (&error, "couldn't get the connection's address: ");
++        connect_failed (task, error);
++        return;
++    }
++
++    for (i = 0; i < ctx->interfaces->len; i++) {
++        Interface        *interface = g_ptr_array_index (ctx->interfaces, i);
++        g_autofree gchar *quoted = NULL;
++
++        quoted = g_strdup_printf ("\"%s\"", interface->address ? interface->address : "");
++        /* Only IPv4 addresses are known to be written the same way in both */
++        if (strchr (quoted, '.') ? !!strstr (response, quoted) : ctx->interfaces->len == 1) {
++            ctx->interface = interface->interface;
++            ctx->family = interface->family;
++            ctx->address = g_strdup (interface->address);
++            connect_use_interface (task);
++            return;
++        }
++    }
++
++    /* None of these is ours. Look again when the next one comes up, which may
++     * already have happened while the modem was answering. */
++    mm_obj_dbg (modem, "no interface for PDN %d yet", ctx->aid);
++    if (!ctx->timeout_id)
++        ctx->timeout_id = g_timeout_add_seconds (INTERFACE_UP_TIMEOUT_SECS, (GSourceFunc) connect_timeout, task);
++    if (ctx->interfaces->len > ctx->n_checked)
++        connect_check_activated (task);
++}
++
++/* Continue once the modem has said OK, named an interface and named the PDN;
++ * the order isn't fixed. */
++static void
++connect_check_activated (GTask *task)
++{
++    ConnectContext   *ctx = g_task_get_task_data (task);
++    g_autofree gchar *command = NULL;
++
++    if (!ctx->accepted || !ctx->interfaces->len || ctx->aid < 0 || ctx->checking)
++        return;
++
++    /* The command has its own timeout */
++    if (ctx->timeout_id) {
++        g_source_remove (ctx->timeout_id);
++        ctx->timeout_id = 0;
++    }
++    ctx->checking = TRUE;
++    ctx->n_checked = ctx->interfaces->len;
++    command = g_strdup_printf ("+CGPADDR=%d", ctx->aid);
++    send (ctx, command, 10, (GAsyncReadyCallback) cgpaddr_ready, task);
++}
++
 +static void
 +connect_interface_event (MMBroadbandModemMtkCcci *modem,
 +                         guint                    interface,
@@ -585,13 +698,15 @@ index 0000000..424cac1
 +                         GTask                   *task)
 +{
 +    ConnectContext *ctx = g_task_get_task_data (task);
++    Interface      *item;
 +
 +    if (g_strcmp0 (event, "ifup") != 0)
 +        return;
-+    ctx->interface = interface;
-+    ctx->family = family;
-+    g_free (ctx->address);
-+    ctx->address = g_strdup (address);
++    item = g_new0 (Interface, 1);
++    item->interface = interface;
++    item->family = family;
++    item->address = g_strdup (address);
++    g_ptr_array_add (ctx->interfaces, item);
 +    connect_check_activated (task);
 +}
 +
@@ -604,17 +719,6 @@ index 0000000..424cac1
 +
 +    ctx->aid = (gint) aid;
 +    connect_check_activated (task);
-+}
-+
-+static gboolean
-+connect_timeout (GTask *task)
-+{
-+    ConnectContext *ctx = g_task_get_task_data (task);
-+
-+    ctx->timeout_id = 0;
-+    connect_failed (task, g_error_new (MM_CORE_ERROR, MM_CORE_ERROR_TIMEOUT,
-+                                       "The modem didn't bring up a network interface"));
-+    return G_SOURCE_REMOVE;
 +}
 +
 +static void
@@ -729,6 +833,7 @@ index 0000000..424cac1
 +    ctx->modem = MM_BASE_MODEM (g_object_ref (modem));
 +    ctx->primary = g_object_ref (primary);
 +    ctx->aid = -1;
++    ctx->interfaces = g_ptr_array_new_with_free_func ((GDestroyNotify) interface_free);
 +    g_task_set_task_data (task, ctx, (GDestroyNotify) connect_context_free);
 +
 +    if (call_ongoing (ctx->modem)) {
@@ -886,10 +991,10 @@ index 0000000..217dd3f
 +#endif /* MM_BROADBAND_BEARER_MTK_CCCI_H */
 diff --git a/src/plugins/mtk/mm-broadband-modem-mtk-ccci.c b/src/plugins/mtk/mm-broadband-modem-mtk-ccci.c
 new file mode 100644
-index 0000000..825b372
+index 0000000..627c0d3
 --- /dev/null
 +++ b/src/plugins/mtk/mm-broadband-modem-mtk-ccci.c
-@@ -0,0 +1,706 @@
+@@ -0,0 +1,719 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/* MediaTek SoC-integrated modems (CCCI/DPMAIF) driven with AT commands */
@@ -1126,6 +1231,13 @@ index 0000000..825b372
 +initialization_done (GTask *task)
 +{
 +    InitializationContext *ctx = g_task_get_task_data (task);
++    MMBaseModem           *self = g_task_get_source_object (task);
++
++    /* Calls and texts over LTE. The IMS client is in the modem: it opens its own
++     * connection to the "ims" APN and registers as soon as there is LTE coverage.
++     * The switches: voice, video, voice and video over Wi-Fi, SMS, emergency. */
++    mm_base_modem_at_command (self, "+EIMSPDN=\"onoff\",1", 5, FALSE, NULL, NULL);
++    mm_base_modem_at_command (self, "+EIMSCFG=1,0,0,0,1,1", 5, FALSE, NULL, NULL);
 +
 +    g_task_return_pointer (task, ctx->parent_context, NULL);
 +    g_object_unref (task);
@@ -1561,6 +1673,12 @@ index 0000000..825b372
 +    iface->enable_unsolicited_events_finish = modem_voice_enable_unsolicited_events_finish;
 +    iface->disable_unsolicited_events = modem_voice_disable_unsolicited_events;
 +    iface->disable_unsolicited_events_finish = modem_voice_enable_unsolicited_events_finish;
++    /* Call waiting is a network service. To ask about it with +CCWA the modem
++     * leaves LTE for 2G, which ends an ongoing IMS (VoLTE) call. */
++    iface->call_waiting_setup = NULL;
++    iface->call_waiting_setup_finish = NULL;
++    iface->call_waiting_query = NULL;
++    iface->call_waiting_query_finish = NULL;
 +}
 +
 +static void
@@ -1714,7 +1832,7 @@ index 0000000..62fd4d8
 +    MM_PLUGIN_CLASS (klass)->create_modem = create_modem;
 +}
 diff --git a/src/tests/test-modem-helpers.c b/src/tests/test-modem-helpers.c
-index 418ee9e..d5d9bfb 100644
+index 418ee9e..dba2c39 100644
 --- a/src/tests/test-modem-helpers.c
 +++ b/src/tests/test-modem-helpers.c
 @@ -1678,6 +1678,26 @@ test_cereg2_novatel_lte_solicited (void *f, gpointer d)
@@ -1744,7 +1862,29 @@ index 418ee9e..d5d9bfb 100644
  static void
  test_cereg2_novatel_lte_unsolicited (void *f, gpointer d)
  {
-@@ -5428,6 +5448,8 @@ int main (int argc, char **argv)
+@@ -4692,6 +4712,21 @@ test_clcc_response_single_long (void)
+     common_test_clcc_response (response, expected_call_info_list, G_N_ELEMENTS (expected_call_info_list));
+ }
+ 
++static void
++test_clcc_response_ims (void)
++{
++    static const MMCallInfo expected_call_info_list[] = {
++        { 1, MM_CALL_DIRECTION_INCOMING, MM_CALL_STATE_RINGING_IN,  (gchar *) "+123456789" },
++        { 2, MM_CALL_DIRECTION_OUTGOING, MM_CALL_STATE_RINGING_OUT, (gchar *) "123456789" },
++    };
++
++    const gchar *response =
++        "+CLCC: 1,1,4,20,0,\"++123456789\",145,,,0\r\n"
++        "+CLCC: 2,0,3,20,0,\"123456789\",129";
++
++    common_test_clcc_response (response, expected_call_info_list, G_N_ELEMENTS (expected_call_info_list));
++}
++
+ static void
+ test_clcc_response_multiple (void)
+ {
+@@ -5428,6 +5463,8 @@ int main (int argc, char **argv)
      g_test_suite_add (suite, TESTCASE (test_cereg2_altair_lte_solicited, reg_data));
      g_test_suite_add (suite, TESTCASE (test_cereg2_altair_lte_unsolicited, reg_data));
      g_test_suite_add (suite, TESTCASE (test_cereg2_novatel_lte_solicited, reg_data));
@@ -1753,3 +1893,11 @@ index 418ee9e..d5d9bfb 100644
      g_test_suite_add (suite, TESTCASE (test_cereg2_novatel_lte_unsolicited, reg_data));
  
      g_test_suite_add (suite, TESTCASE (test_c5greg1_solicited, reg_data));
+@@ -5550,6 +5587,7 @@ int main (int argc, char **argv)
+     g_test_suite_add (suite, TESTCASE (test_clcc_response_empty, NULL));
+     g_test_suite_add (suite, TESTCASE (test_clcc_response_single, NULL));
+     g_test_suite_add (suite, TESTCASE (test_clcc_response_single_long, NULL));
++    g_test_suite_add (suite, TESTCASE (test_clcc_response_ims, NULL));
+     g_test_suite_add (suite, TESTCASE (test_clcc_response_multiple, NULL));
+     g_test_suite_add (suite, TESTCASE (test_clcc_response_ignore_non_voice, NULL));
+ 

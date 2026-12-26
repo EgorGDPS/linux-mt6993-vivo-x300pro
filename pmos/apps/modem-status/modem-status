@@ -76,7 +76,7 @@ def read_status():
     s['cell'] = val(loc, 'modem', 'location', '3gpp') or {}
     s['meas'] = val(run_json(['mmcli', '-m', 'any', '--signal-get', '-J']), 'modem', 'signal') or {}
     s['iface'] = s['rx'] = None
-    for n in ('wwan0', 'wwan1'):
+    for n in ('wwan0', 'wwan1', 'wwan2', 'wwan3'):
         if 'inet' in run(['ip', 'addr', 'show', n])[1]:
             s['iface'] = n
             try:
@@ -128,8 +128,8 @@ class Window(Adw.ApplicationWindow):
         group = Adw.PreferencesGroup(title='Controls'); page.add(group)
         self.radio = Adw.SwitchRow(title='Radio', subtitle='Off: no calls, texts or data')
         self.data = Adw.SwitchRow(title='Mobile data')
-        self.mode = Adw.ComboRow(title='Network mode', subtitle='Calls need 2G/3G until VoLTE works',
-                                 model=Gtk.StringList.new(['4G/5G (fast data)', '2G/3G (calls)']))
+        self.mode = Adw.ComboRow(title='Network mode', subtitle='Calls on 4G need the VoLTE light below',
+                                 model=Gtk.StringList.new(['4G/5G', '2G/3G only']))
         self.radio.connect('notify::active', self.on_radio)
         self.data.connect('notify::active', self.on_data)
         self.mode.connect('notify::selected', self.on_mode)

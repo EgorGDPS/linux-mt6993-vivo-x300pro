@@ -35,7 +35,8 @@ Restart the phone. The desktop user must be called `user` with id 1000, as on th
 ## Use
 - **Modem:** open the "Modem" app and press Start. It does not start by itself.
 - **SMS:** Chatty.
-- **Calls:** choose 2G/3G in the Modem app first, then use Calls. On 4G/5G calls end at once.
+- **Calls:** the add-ons of v0.3 have no VoLTE yet: choose 2G/3G in the Modem app first, then use
+  Calls. With the current sources calls also work on 4G when "VoLTE" is green in the Modem app.
 - **Fingerprint:** open the "Fingerprint" app to add a finger. It then unlocks the lock screen. For
   `sudo` see [files/fingerprint](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/files/fingerprint/README.md#sudo).
 - **NFC:** open the "NFC Tags" app. "Read" shows a tag held to the back, "Share" makes the phone a tag
