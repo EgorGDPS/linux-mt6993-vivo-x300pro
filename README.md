@@ -19,6 +19,9 @@ Wi-Fi driver: [wifi](wifi). Files to take from your phone: [FIRMWARE.md](FIRMWAR
 
 Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of the generic MediaTek MT6993 SoC tree ([EgorGDPS/linux-mt6993](https://github.com/EgorGDPS/linux-mt6993)).
 
+> **After a crash** the phone stops in fastboot on purpose. This starts Linux again when it is in slot B:
+> `fastboot set_active b && fastboot reboot`. A normal restart goes straight to Linux.
+
 ## What Lives Here (Board-Specific)
 
 - **`files/arch/arm64/boot/dts/mediatek/mt6993-vivo-pd2502.dts`**: PD2502 16 GiB RAM map, GPUEB shared reserved-memory (`0xf3680000`), ramoops (`0xaec00000`), simple-framebuffer (`0xfd470000`, `1260x2800`), Goodix GT9916 SPI6 touchscreen, and enabled SoC peripherals (`&gpueb_mbox`, `&gpufreq`, `&gpu`, `&simplefb_flush`, `&ufs0`, `&usb0`)
