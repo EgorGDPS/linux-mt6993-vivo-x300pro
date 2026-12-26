@@ -1,9 +1,22 @@
 Autofocus by contrast for libcamera's software image processing, for libcamera 0.8.0.
 
 The statistics get the contrast of the picture's centre, a new algorithm "Af" searches for the lens position with the
-most of it, and the simple pipeline handler moves the lens. With a distance sensor it looks there first. Apply on top of the two patches of postmarketOS
+most of it, and the simple pipeline handler moves the lens. With a distance sensor it looks there first.
+Also a control "DigitalZoom", and the middle of the sensor in the middle of the picture. Apply on top of the two patches of postmarketOS
 (temp/libcamera in pmaports). LGPL-2.1-or-later, like the files it changes.
 
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 300c3f2..d48007b 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -25,6 +25,7 @@ struct DebayerParams {
+ 	RGB<double> blackLevel = RGB<double>({ 0.0, 0.0, 0.0 });
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
++	float zoom = 1.0;
+ 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
+ 
+ 	/**
 diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
 index 12e70ec..8be5193 100644
 --- a/include/libcamera/internal/software_isp/software_isp.h
@@ -110,6 +123,72 @@ index 52f60d9..a1d3b8b 100644
  	paramsComputed(uint32 frame);
  	metadataReady(uint32 frame, libcamera.ControlList metadata);
  };
+diff --git a/src/ipa/softisp/algorithms/adjust.cpp b/src/ipa/softisp/algorithms/adjust.cpp
+index 56e2cf0..419ba6c 100644
+--- a/src/ipa/softisp/algorithms/adjust.cpp
++++ b/src/ipa/softisp/algorithms/adjust.cpp
+@@ -22,6 +22,8 @@ namespace ipa::softisp::algorithms {
+ constexpr float kDefaultContrast = 1.0f;
+ constexpr float kDefaultSaturation = 1.0f;
+ 
++constexpr float kMaxZoom = 100.0f;
++
+ LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
+ 
+ int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningData)
+@@ -30,6 +32,8 @@ int Adjust::init(IPAContext &context, [[maybe_unused]] const ValueNode &tuningDa
+ 		ControlInfo(0.1f, 10.0f, kDefaultGamma);
+ 	context.ctrlMap[&controls::Contrast] =
+ 		ControlInfo(0.0f, 2.0f, kDefaultContrast);
++	context.ctrlMap[&controls::debug::DigitalZoom] =
++		ControlInfo(1.0f, kMaxZoom, 1.0f);
+ 	if (context.ccmEnabled)
+ 		context.ctrlMap[&controls::Saturation] =
+ 			ControlInfo(0.0f, 2.0f, kDefaultSaturation);
+@@ -42,6 +46,7 @@ int Adjust::configure(IPAContext &context,
+ 	context.activeState.knobs.gamma = kDefaultGamma;
+ 	context.activeState.knobs.contrast = std::optional<float>();
+ 	context.activeState.knobs.saturation = std::optional<float>();
++	context.activeState.knobs.zoom = 1.0f;
+ 
+ 	return 0;
+ }
+@@ -63,6 +68,12 @@ void Adjust::queueRequest(typename Module::Context &context,
+ 		LOG(IPASoftIspAdjust, Debug) << "Setting contrast to " << contrast.value();
+ 	}
+ 
++	const auto &zoom = controls.get(controls::debug::DigitalZoom);
++	if (zoom.has_value()) {
++		context.activeState.knobs.zoom = std::clamp(*zoom, 1.0f, kMaxZoom);
++		LOG(IPASoftIspAdjust, Debug) << "Setting zoom to " << *zoom;
++	}
++
+ 	const auto &saturation = controls.get(controls::Saturation);
+ 	if (saturation.has_value()) {
+ 		context.activeState.knobs.saturation = saturation;
+@@ -106,12 +117,13 @@ void Adjust::prepare(IPAContext &context,
+ 		frameContext.saturation = saturation;
+ 	}
+ 
++	params->zoom = context.activeState.knobs.zoom;
+ 	params->gamma = 1.0 / context.activeState.knobs.gamma;
+ 	const float contrast = context.activeState.knobs.contrast.value_or(kDefaultContrast);
+ 	params->contrastExp = tan(std::clamp(contrast * M_PI_4, 0.0, M_PI_2 - 0.00001));
+ }
+ 
+-void Adjust::process([[maybe_unused]] IPAContext &context,
++void Adjust::process(IPAContext &context,
+ 		     [[maybe_unused]] const uint32_t frame,
+ 		     IPAFrameContext &frameContext,
+ 		     [[maybe_unused]] const SwIspStats *stats,
+@@ -119,6 +131,7 @@ void Adjust::process([[maybe_unused]] IPAContext &context,
+ {
+ 	const auto &gamma = frameContext.gamma;
+ 	metadata.set(controls::Gamma, gamma);
++	metadata.set(controls::debug::DigitalZoom, context.activeState.knobs.zoom);
+ 
+ 	const auto &contrast = frameContext.contrast;
+ 	metadata.set(controls::Contrast, contrast.value_or(kDefaultContrast));
 diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
 new file mode 100644
 index 0000000..6dde7e7
@@ -771,10 +850,14 @@ index d98f4b1..7d10771 100644
      'agc.cpp',
      'blc.cpp',
 diff --git a/src/ipa/softisp/ipa_context.h b/src/ipa/softisp/ipa_context.h
-index 1c5db17..b119fc1 100644
+index 1c5db17..3eb3680 100644
 --- a/src/ipa/softisp/ipa_context.h
 +++ b/src/ipa/softisp/ipa_context.h
-@@ -58,6 +58,11 @@ struct IPAActiveState {
+@@ -55,9 +55,15 @@ struct IPAActiveState {
+ 		/* 0..2 range, 1.0 = normal */
+ 		std::optional<float> contrast;
+ 		std::optional<float> saturation;
++		float zoom = 1.0;
  	} knobs;
  
  	ipa::lsc::ActiveState lsc;
@@ -802,6 +885,23 @@ index a166176..2fd6755 100644
  }
  
  std::string IPASoftIsp::logPrefix() const
+diff --git a/src/libcamera/control_ids_debug.yaml b/src/libcamera/control_ids_debug.yaml
+index 7975327..15b5320 100644
+--- a/src/libcamera/control_ids_debug.yaml
++++ b/src/libcamera/control_ids_debug.yaml
+@@ -3,4 +3,11 @@
+ %YAML 1.1
+ ---
+ vendor: debug
+-controls: []
++controls:
++  - DigitalZoom:
++      type: float
++      direction: inout
++      description: |
++        Magnify the middle of the picture by this factor. The software ISP cuts
++        it out of the full sensor picture, so up to the ratio between the sensor
++        and the output size no detail is lost.
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
 index 35e0664..cd41214 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
@@ -854,11 +954,106 @@ index 35e0664..cd41214 100644
  		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
  	}
  }
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index be2f89d..a0281f4 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -43,9 +43,12 @@ float apply_contrast(float value)
+         return 1.0 - 0.5 * pow((1.0 - value) / 0.5, contrastExp);
+ }
+ 
+-void main(void) {
+-    vec3 rgb;
++uniform vec2            tex_step;
++/** 1.0 when a sensor pixel covers more than one pixel of the output */
++uniform float           smooth_zoom;
+ 
++vec3 demosaic(vec4 center, vec4 xCoord, vec4 yCoord)
++{
+     #if defined(RAW10P)
+     #define pixel(p) p.r / 4.0 + p.g * 64.0
+     #define fetch(x, y) pixel(texture2D(tex_y, vec2(x, y)))
+@@ -125,13 +128,36 @@ void main(void) {
+     PATTERN.xw  += kB.xw * B;
+     PATTERN.xz  += kF.xz * F;
+ 
+-    rgb =  (alternate.y == 0.0) ?
++    return (alternate.y == 0.0) ?
+         ((alternate.x == 0.0) ?
+             vec3(C, PATTERN.xy) :
+             vec3(PATTERN.z, C, PATTERN.w)) :
+         ((alternate.x == 0.0) ?
+             vec3(PATTERN.w, C, PATTERN.z) :
+             vec3(PATTERN.yx, C));
++}
++
++/** Demosaic the pixel that lies this many pixels away */
++vec3 demosaic_at(vec2 offset)
++{
++    vec2 d = offset * tex_step;
++
++    return demosaic(center + vec4(d, offset), xCoord + d.x, yCoord + d.y);
++}
++
++void main(void) {
++    vec3 rgb;
++
++    if (smooth_zoom > 0.5) {
++        /* Blend the four nearest pixels, taken exactly in their middle */
++        vec2 f = fract(center.zw - 0.5);
++
++        rgb = mix(mix(demosaic_at(-f), demosaic_at(vec2(1.0, 0.0) - f), f.x),
++                  mix(demosaic_at(vec2(0.0, 1.0) - f), demosaic_at(vec2(1.0) - f), f.x),
++                  f.y);
++    } else {
++        rgb = demosaic(center, xCoord, yCoord);
++    }
+ 
+     /*
+      * \todo: Black level normalising, AWB and digital gain could be
 diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
-index df0d9c9..245cd4d 100644
+index df0d9c9..f4d92e8 100644
 --- a/src/libcamera/software_isp/debayer_egl.cpp
 +++ b/src/libcamera/software_isp/debayer_egl.cpp
-@@ -660,8 +660,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+@@ -114,6 +114,7 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
++	textureUniformSmooth_ = glGetUniformLocation(programId_, "smooth_zoom");
+ 	textureUniformStrideFactor_ = glGetUniformLocation(programId_, "stride_factor");
+ 	textureUniformBayerFirstRed_ = glGetUniformLocation(programId_, "tex_bayer_first_red");
+ 	textureUniformProjMatrix_ = glGetUniformLocation(programId_, "proj_matrix");
+@@ -421,12 +422,19 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 				? 1.0f
+ 				: std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
+ 					   (GLfloat)outputSize_.height / nativeOutputSize_.height);
+-	GLfloat trans = -(1.0f - scale);
++	/* The middle of the sensor belongs in the middle of the output */
++	const Rectangle viewport = softwareIspViewport({ width_, height_ }, outputSize_,
++						       quadBayer_);
++	const GLfloat transX = (GLfloat)outputSize_.width / viewport.width - 1.0f;
++	const GLfloat transY = (GLfloat)outputSize_.height / viewport.height - 1.0f;
++	/* Blend between pixels as soon as they get larger than the output's */
++	const GLfloat smooth = scale * params.zoom > 1.0f ? 1.0f : 0.0f;
++	scale *= params.zoom;
+ 	GLfloat projMatrix[] = {
+ 		scale, 0, 0, 0,
+ 		0, scale, 0, 0,
+ 		0, 0, 1, 0,
+-		trans, trans, 0, 1
++		transX, transY, 0, 1
+ 	};
+ 	/* Static const coordinates */
+ 	static const GLfloat vcoordinates[4][2] = {
+@@ -467,6 +475,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	glUniform2fv(textureUniformSize_, 1, imgSize);
+ 	glUniform2fv(textureUniformStep_, 1, Step);
+ 	glUniform1f(textureUniformStrideFactor_, Stride);
++	glUniform1f(textureUniformSmooth_, smooth);
+ 	glUniformMatrix4fv(textureUniformProjMatrix_, 1, GL_FALSE, projMatrix);
+ 
+ 	LOG(Debayer, Debug) << "vertexIn " << attributeVertex_ << " textureIn " << attributeTexture_
+@@ -660,8 +669,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
  
  	metadata.planes()[0].bytesused = output->planes()[0].length;
  
@@ -869,7 +1064,7 @@ index df0d9c9..245cd4d 100644
  		stats_->finishFrame(frame, 0);
  	} else {
  		if (!inMapped) {
-@@ -674,7 +674,7 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+@@ -674,7 +683,7 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
  			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
  			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
  		}
@@ -878,6 +1073,18 @@ index df0d9c9..245cd4d 100644
  	}
  	inDmaSyncer.reset();
  
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index 067524e..732a470 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -97,6 +97,7 @@ private:
+ 	GLint attributeTexture_;
+ 	GLint textureUniformStep_;
+ 	GLint textureUniformSize_;
++	GLint textureUniformSmooth_;
+ 	GLint textureUniformStrideFactor_;
+ 	GLint textureUniformBayerFirstRed_;
+ 	GLint textureUniformProjMatrix_;
 diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
 index 71b95a1..abf1d7e 100644
 --- a/src/libcamera/software_isp/software_isp.cpp

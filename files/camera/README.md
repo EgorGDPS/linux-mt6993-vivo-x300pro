@@ -21,7 +21,8 @@ libcamera turns the raw frames into pictures on the GPU. It only knows a fixed l
 gives the name `mtk-seninf` of MediaTek's sensor interface, which is on that list.
 
 Applications get the camera from PipeWire. PulseAudio keeps the sound card on this phone, and
-`50-camera-only.conf` keeps WirePlumber away from sound and Bluetooth.
+`50-camera-only.conf` keeps WirePlumber away from sound and Bluetooth. `51-camera-names.conf` gives the cameras
+the names Main, Ultrawide, Tele and Front.
 
     apk add libcamera libcamera-ipa pipewire wireplumber pipewire-spa-libcamera \
         xdg-desktop-portal xdg-desktop-portal-phosh snapshot
@@ -89,6 +90,14 @@ differ. Without them the laser is not used for the search.
 
 An unpatched libcamera refuses such a file, so keep the patched one apart, for example with the prefix `/usr/local` and
 the settings directory `/usr/local/etc`; musl looks for libraries there first.
+
+## Zoom
+
+The same libcamera patch adds a control `DigitalZoom` (1 to 100). The GPU cuts the middle out of the full sensor picture,
+so a 1920 pixel wide picture keeps its detail up to about 2x; beyond that pixels are only blended. It also puts the middle
+of the sensor into the middle of the picture; before, 16:9 pictures lost the lower quarter of the sensor.
+PipeWire passes the control on by itself. [`snapshot-zoom.patch`](../../pmos/camera/snapshot-zoom.patch) adds a slider
+for it to GNOME Snapshot 51.0. Both have to be built by hand for now.
 
 ## Colours
 

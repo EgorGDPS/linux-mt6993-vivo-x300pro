@@ -1,0 +1,441 @@
+Digital zoom slider for GNOME Snapshot 51.0, for the DigitalZoom control that
+libcamera-autofocus.patch adds to libcamera's software ISP.
+
+diff --git a/build.rs b/build.rs
+new file mode 100644
+index 0000000..8892d2c
+--- /dev/null
++++ b/build.rs
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Builds src/zoom.c. Without extra crates, so that Cargo.lock stays as it is.
++use std::env;
++use std::process::Command;
++
++fn run(command: &mut Command) -> String {
++    let output = command.output().expect("Could not start a build tool");
++    assert!(
++        output.status.success(),
++        "{command:?}: {}",
++        String::from_utf8_lossy(&output.stderr)
++    );
++    String::from_utf8(output.stdout).unwrap()
++}
++
++fn main() {
++    println!("cargo:rerun-if-changed=src/zoom.c");
++    let out = env::var("OUT_DIR").unwrap();
++    let flags = run(Command::new("pkg-config").args(["--cflags", "libpipewire-0.3"]));
++
++    run(Command::new("cc")
++        .args(["-O2", "-fPIC", "-Wall", "-c", "src/zoom.c", "-o"])
++        .arg(format!("{out}/zoom.o"))
++        .args(flags.split_whitespace()));
++    run(Command::new("ar")
++        .arg("crs")
++        .arg(format!("{out}/libsnapshotzoom.a"))
++        .arg(format!("{out}/zoom.o")));
++    println!("cargo:rustc-link-search=native={out}");
++    println!("cargo:rustc-link-lib=static=snapshotzoom");
++    println!("cargo:rustc-link-lib=pipewire-0.3");
++}
+diff --git a/data/resources/style.css b/data/resources/style.css
+index 638e11c..114d033 100644
+--- a/data/resources/style.css
++++ b/data/resources/style.css
+@@ -87,3 +87,17 @@ camera .recording-label {
+ camera.portrait .recording-label {
+   margin-bottom: 24px;
+ }
++
++camera .zoom {
++  padding: 3px 18px 3px 6px;
++  border-radius: 500px;
++  margin-bottom: 84px;
++}
++
++camera.mobile .zoom {
++  margin-bottom: 100px;
++}
++
++camera.mobile .recording-label {
++  margin-bottom: 160px;
++}
+diff --git a/data/resources/ui/camera.ui b/data/resources/ui/camera.ui
+index 0b993e5..eb57575 100644
+--- a/data/resources/ui/camera.ui
++++ b/data/resources/ui/camera.ui
+@@ -503,6 +503,46 @@
+                             </child>
+                           </object>
+                         </child>
++                        <child type="overlay">
++                          <object class="GtkBox" id="zoom_box">
++                            <property name="halign">center</property>
++                            <property name="valign">end</property>
++                            <property name="spacing">6</property>
++                            <style>
++                              <class name="zoom"/>
++                              <class name="osd"/>
++                            </style>
++                            <child>
++                              <object class="GtkButton" id="zoom_button">
++                                <property name="label">1.0×</property>
++                                <property name="width-request">72</property>
++                                <property name="tooltip-text" translatable="yes">Reset Zoom</property>
++                                <style>
++                                  <class name="flat"/>
++                                  <class name="pill"/>
++                                  <class name="numeric"/>
++                                </style>
++                              </object>
++                            </child>
++                            <child>
++                              <object class="GtkScale" id="zoom_scale">
++                                <property name="width-request">220</property>
++                                <property name="draw-value">False</property>
++                                <property name="adjustment">
++                                  <object class="GtkAdjustment" id="zoom_adjustment">
++                                    <property name="lower">0</property>
++                                    <property name="upper">2</property>
++                                    <property name="step-increment">0.02</property>
++                                    <property name="page-increment">0.1</property>
++                                  </object>
++                                </property>
++                                <accessibility>
++                                  <property name="label" translatable="yes">Zoom</property>
++                                </accessibility>
++                              </object>
++                            </child>
++                          </object>
++                        </child>
+                         <child>
+                           <object class="FlashBin" id="flash_bin">
+                             <child>
+diff --git a/src/main.rs b/src/main.rs
+index 324f5b0..4d9b1c2 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,6 +5,7 @@ mod application;
+ mod enums;
+ mod utils;
+ mod widgets;
++mod zoom;
+ 
+ use application::Application;
+ use config::{GETTEXT_PACKAGE, LOCALEDIR, RESOURCES_FILE};
+diff --git a/src/widgets/camera.rs b/src/widgets/camera.rs
+index 47b393e..334a0a6 100644
+--- a/src/widgets/camera.rs
++++ b/src/widgets/camera.rs
+@@ -69,6 +69,15 @@ mod imp {
+         #[template_child]
+         pub guidelines: TemplateChild<crate::GuidelinesBin>,
+ 
++        #[template_child]
++        pub zoom_box: TemplateChild<gtk::Box>,
++        #[template_child]
++        pub zoom_button: TemplateChild<gtk::Button>,
++        /// Holds the logarithm, so that every doubling is equally far
++        #[template_child]
++        pub zoom_adjustment: TemplateChild<gtk::Adjustment>,
++        pub zoom: crate::zoom::Zoom,
++
+         #[template_child]
+         pub camera_controls: TemplateChild<crate::CameraControls>,
+ 
+@@ -214,6 +223,40 @@ mod imp {
+                 }
+             ));
+ 
++            self.zoom_adjustment.connect_value_changed(glib::clone!(
++                #[weak]
++                obj,
++                move |_| {
++                    obj.update_zoom();
++                }
++            ));
++            self.zoom_button.connect_clicked(glib::clone!(
++                #[weak]
++                obj,
++                move |_| {
++                    obj.imp().zoom_adjustment.set_value(0.0);
++                }
++            ));
++            // The camera forgets the zoom whenever its stream stops, which
++            // happens in more places than the viewfinder's state shows.
++            glib::timeout_add_seconds_local(
++                1,
++                glib::clone!(
++                    #[weak]
++                    obj,
++                    #[upgrade_or]
++                    glib::ControlFlow::Break,
++                    move || {
++                        if obj.imp().page_visible.get()
++                            && obj.imp().zoom_adjustment.value() > 0.0
++                        {
++                            obj.update_zoom();
++                        }
++                        glib::ControlFlow::Continue
++                    }
++                ),
++            );
++
+             self.qr_screen_bin.set_viewfinder(self.viewfinder.clone());
+ 
+             obj.update_state();
+@@ -485,6 +528,21 @@ impl Camera {
+         }
+ 
+         imp.viewfinder.set_camera(camera);
++        imp.zoom_adjustment.set_value(0.0);
++    }
++
++    fn update_zoom(&self) {
++        let imp = self.imp();
++        let zoom = 10f64.powf(imp.zoom_adjustment.value());
++
++        imp.zoom_button.set_label(&if zoom < 9.95 {
++            format!("{zoom:.1}×")
++        } else {
++            format!("{zoom:.0}×")
++        });
++        if let Some(camera) = imp.viewfinder.camera() {
++            imp.zoom.set(&camera, zoom);
++        }
+     }
+ 
+     fn play_shutter_sound(&self) {
+diff --git a/src/zoom.c b/src/zoom.c
+new file mode 100644
+index 0000000..74f4bfa
+--- /dev/null
++++ b/src/zoom.c
+@@ -0,0 +1,179 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/*
++ * Sets the "DigitalZoom" control of a libcamera camera through PipeWire.
++ * GStreamer's pipewiresrc has no way to reach the controls of a camera.
++ */
++#include <string.h>
++
++#include <pipewire/pipewire.h>
++#include <spa/param/props.h>
++#include <spa/pod/builder.h>
++#include <spa/pod/parser.h>
++#include <spa/utils/list.h>
++#include <spa/utils/result.h>
++
++struct zoom {
++	struct pw_thread_loop *loop;
++	struct pw_context *context;
++	struct pw_core *core;
++	struct pw_registry *registry;
++	struct spa_hook registry_listener;
++	struct spa_list nodes;
++	/* What the application wants, also for a camera that shows up later */
++	char *wanted;
++	float value;
++};
++
++struct node {
++	struct spa_list link;
++	struct zoom *zoom;
++	struct pw_proxy *proxy;
++	struct spa_hook proxy_listener;
++	struct spa_hook node_listener;
++	char *name;
++	uint32_t prop;
++};
++
++static void node_apply(struct node *n)
++{
++	uint8_t buffer[256];
++	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
++	struct spa_pod_frame f;
++
++	if (n->prop == SPA_ID_INVALID || !n->zoom->wanted || strcmp(n->zoom->wanted, n->name))
++		return;
++
++	spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
++	spa_pod_builder_add(&b, n->prop, SPA_POD_Float(n->zoom->value), 0);
++	pw_node_set_param((struct pw_node *)n->proxy, SPA_PARAM_Props, 0,
++			  spa_pod_builder_pop(&b, &f));
++}
++
++static void on_param(void *data, int seq, uint32_t id, uint32_t index, uint32_t next,
++		     const struct spa_pod *param)
++{
++	struct node *n = data;
++	const char *name = NULL;
++	uint32_t prop = SPA_ID_INVALID;
++
++	if (id != SPA_PARAM_PropInfo || !param)
++		return;
++	if (spa_pod_parse_object(param, SPA_TYPE_OBJECT_PropInfo, NULL,
++				 SPA_PROP_INFO_id, SPA_POD_Id(&prop),
++				 SPA_PROP_INFO_description, SPA_POD_OPT_String(&name)) < 0)
++		return;
++	if (name && !strcmp(name, "DigitalZoom")) {
++		n->prop = prop;
++		node_apply(n);
++	}
++}
++
++static const struct pw_node_events node_events = {
++	PW_VERSION_NODE_EVENTS,
++	.param = on_param,
++};
++
++static void on_removed(void *data)
++{
++	pw_proxy_destroy(((struct node *)data)->proxy);
++}
++
++static void on_destroy(void *data)
++{
++	struct node *n = data;
++
++	spa_list_remove(&n->link);
++	spa_hook_remove(&n->proxy_listener);
++	spa_hook_remove(&n->node_listener);
++	free(n->name);
++}
++
++static const struct pw_proxy_events proxy_events = {
++	PW_VERSION_PROXY_EVENTS,
++	.removed = on_removed,
++	.destroy = on_destroy,
++};
++
++static void on_global(void *data, uint32_t id, uint32_t permissions, const char *type,
++		      uint32_t version, const struct spa_dict *props)
++{
++	struct zoom *z = data;
++	const char *class, *name;
++	struct pw_proxy *proxy;
++	struct node *n;
++
++	if (!props || strcmp(type, PW_TYPE_INTERFACE_Node))
++		return;
++	class = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
++	name = spa_dict_lookup(props, PW_KEY_NODE_NAME);
++	if (!class || strcmp(class, "Video/Source") || !name)
++		return;
++
++	proxy = pw_registry_bind(z->registry, id, type, PW_VERSION_NODE, sizeof(*n));
++	if (!proxy)
++		return;
++	n = pw_proxy_get_user_data(proxy);
++	n->zoom = z;
++	n->proxy = proxy;
++	n->name = strdup(name);
++	n->prop = SPA_ID_INVALID;
++	spa_list_append(&z->nodes, &n->link);
++	pw_proxy_add_listener(proxy, &n->proxy_listener, &proxy_events, n);
++	pw_node_add_listener((struct pw_node *)proxy, &n->node_listener, &node_events, n);
++	pw_node_enum_params((struct pw_node *)proxy, 0, SPA_PARAM_PropInfo, 0, UINT32_MAX, NULL);
++}
++
++static const struct pw_registry_events registry_events = {
++	PW_VERSION_REGISTRY_EVENTS,
++	.global = on_global,
++};
++
++/* Lives as long as the application. Returns NULL without PipeWire. */
++struct zoom *snapshot_zoom_new(void)
++{
++	struct zoom *z = calloc(1, sizeof(*z));
++
++	if (!z)
++		return NULL;
++	pw_init(NULL, NULL);
++	spa_list_init(&z->nodes);
++	z->loop = pw_thread_loop_new("zoom", NULL);
++	if (!z->loop)
++		goto free;
++	z->context = pw_context_new(pw_thread_loop_get_loop(z->loop), NULL, 0);
++	if (!z->context)
++		goto loop;
++	z->core = pw_context_connect(z->context, NULL, 0);
++	if (!z->core)
++		goto context;
++	z->registry = pw_core_get_registry(z->core, PW_VERSION_REGISTRY, 0);
++	if (!z->registry)
++		goto context;
++	pw_registry_add_listener(z->registry, &z->registry_listener, &registry_events, z);
++	if (pw_thread_loop_start(z->loop) < 0)
++		goto context;
++	return z;
++
++context:
++	pw_context_destroy(z->context);
++loop:
++	pw_thread_loop_destroy(z->loop);
++free:
++	free(z);
++	return NULL;
++}
++
++void snapshot_zoom_set(struct zoom *z, const char *name, float value)
++{
++	struct node *n;
++
++	pw_thread_loop_lock(z->loop);
++	if (!z->wanted || strcmp(z->wanted, name)) {
++		free(z->wanted);
++		z->wanted = strdup(name);
++	}
++	z->value = value;
++	spa_list_for_each(n, &z->nodes, link)
++		node_apply(n);
++	pw_thread_loop_unlock(z->loop);
++}
+diff --git a/src/zoom.rs b/src/zoom.rs
+new file mode 100644
+index 0000000..ba3eb51
+--- /dev/null
++++ b/src/zoom.rs
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! Digital zoom, done by the camera itself. See `zoom.c`.
++use std::ffi::{CString, c_char, c_float, c_void};
++use std::ptr::NonNull;
++
++unsafe extern "C" {
++    fn snapshot_zoom_new() -> *mut c_void;
++    fn snapshot_zoom_set(zoom: *mut c_void, name: *const c_char, value: c_float);
++}
++
++#[derive(Debug)]
++pub struct Zoom(Option<NonNull<c_void>>);
++
++impl Default for Zoom {
++    fn default() -> Self {
++        // SAFETY: takes nothing, and NULL is handled.
++        let zoom = NonNull::new(unsafe { snapshot_zoom_new() });
++        if zoom.is_none() {
++            log::warn!("No connection to PipeWire, zoom does not work");
++        }
++        Self(zoom)
++    }
++}
++
++impl Zoom {
++    pub fn set(&self, camera: &aperture::Camera, value: f64) {
++        let Some(name) = camera
++            .properties()
++            .get("node.name")
++            .and_then(|name| name.get::<String>().ok())
++            .and_then(|name| CString::new(name).ok())
++        else {
++            log::warn!("Camera without a node name, cannot zoom");
++            return;
++        };
++        if let Some(zoom) = self.0 {
++            // SAFETY: the object is never freed, and the name is copied.
++            unsafe { snapshot_zoom_set(zoom.as_ptr(), name.as_ptr(), value as c_float) }
++        }
++    }
++}

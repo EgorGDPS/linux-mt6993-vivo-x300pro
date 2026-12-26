@@ -83,6 +83,7 @@ put 644 gps/50-mt6993-gnss.conf /etc/geoclue/conf.d/50-mt6993-gnss.conf
 put 755 camera/mt6993-camera.initd /etc/init.d/mt6993-camera
 put 644 camera/configuration.yaml /etc/libcamera/configuration.yaml
 put 644 camera/50-camera-only.conf /etc/wireplumber/wireplumber.conf.d/50-camera-only.conf
+put 644 camera/51-camera-names.conf /etc/wireplumber/wireplumber.conf.d/51-camera-names.conf
 put 644 camera/70-mt6993-camera.rules /etc/udev/rules.d/70-mt6993-camera.rules
 mkdir -p "$D/root/modem/fs"
 
