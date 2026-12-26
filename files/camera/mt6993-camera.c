@@ -1202,14 +1202,27 @@ static int cam_link_validate(struct media_link *link)
 	return 0;
 }
 
-/* One camera at a time: the other link has to be disabled first. */
+/*
+ * One camera at a time: turning a link on turns the other one off, which fails while that one
+ * streams. Refusing instead would lock out libcamera, which reads the links only once and does
+ * not notice when another program changes them. Called with the graph mutex held.
+ */
 static int cam_link_setup(struct media_entity *entity, const struct media_pad *local,
 			  const struct media_pad *remote, u32 flags)
 {
-	struct media_pad *now = media_pad_remote_pad_first(local);
+	struct media_link *link;
+	int ret;
 
-	if (flags & MEDIA_LNK_FL_ENABLED && now && now != remote)
-		return -EBUSY;
+	if (!(flags & MEDIA_LNK_FL_ENABLED))
+		return 0;
+	list_for_each_entry(link, &entity->links, list) {
+		if (link->sink != local || link->source == remote ||
+		    !(link->flags & MEDIA_LNK_FL_ENABLED))
+			continue;
+		ret = __media_entity_setup_link(link, link->flags & ~MEDIA_LNK_FL_ENABLED);
+		if (ret)
+			return ret;
+	}
 	return 0;
 }
 
