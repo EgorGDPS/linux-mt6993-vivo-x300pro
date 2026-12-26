@@ -20,7 +20,7 @@ PLUGINS=/usr/local/lib/gstreamer-1.0
 unmount() { for m in proc dev; do ! mountpoint -q "$WORK/$m" || umount "$WORK/$m"; done; }
 
 build() {
-	mkdir -p "$WORK/etc/apk" "$WORK/proc" "$WORK/dev" "$WORK/src/patches"
+	mkdir -p "$WORK/etc/apk/cache" "$WORK/proc" "$WORK/dev" "$WORK/src/patches"
 	cp -r /etc/apk/keys "$WORK/etc/apk/"
 	grep -v postmarketos /etc/apk/repositories > "$WORK/etc/apk/repositories"
 	cp /etc/resolv.conf "$WORK/etc/"
@@ -28,13 +28,18 @@ build() {
 	trap unmount EXIT
 	mountpoint -q "$WORK/proc" || mount -t proc proc "$WORK/proc"
 	mountpoint -q "$WORK/dev" || mount --bind /dev "$WORK/dev"
-	apk add --root "$WORK" --initdb --no-cache \
-		alpine-base build-base git meson samurai coreutils linux-headers openssl gettext \
-		cargo clang-dev clang-libclang desktop-file-utils \
-		py3-jinja2 py3-pip py3-yaml yaml-dev eudev-dev gnutls-dev libevent-dev \
-		libjpeg-turbo-dev libyuv-dev libunwind-dev libpisp-dev mesa-dev \
-		glib-dev gstreamer-dev gst-plugins-base-dev gst-plugins-bad-dev pipewire-dev \
-		gtk4.0-dev libadwaita-dev lcms2-dev libseccomp-dev libglycin-dev libglycin-gtk4-dev
+	packages="alpine-base build-base git meson samurai coreutils linux-headers openssl gettext
+		cargo clang-dev clang-libclang desktop-file-utils
+		py3-jinja2 py3-pip py3-yaml yaml-dev eudev-dev gnutls-dev libevent-dev
+		libjpeg-turbo-dev libyuv-dev libunwind-dev libpisp-dev mesa-dev
+		glib-dev gstreamer-dev gst-plugins-base-dev gst-plugins-bad-dev pipewire-dev
+		gtk4.0-dev libadwaita-dev lcms2-dev libseccomp-dev libglycin-dev libglycin-gtk4-dev"
+	# Try again when a download hangs; the cache keeps what is there already
+	for try in 1 2 3 4 5; do
+		# shellcheck disable=SC2086
+		! apk add --root "$WORK" --initdb --timeout 20 $packages || break
+		[ $try != 5 ] || exit 1
+	done
 
 	cat > "$WORK/src/inside.sh" <<'EOF'
 set -eu

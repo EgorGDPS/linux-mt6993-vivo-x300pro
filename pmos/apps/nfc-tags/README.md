@@ -1,7 +1,7 @@
 # NFC
 
 The NXP SN220 works with the kernel's `nxp-nci` driver and `neard`, plus the fixes in
-[`0020-nfc.patch`](../../linux-mt6993/patches/0020-nfc.patch).
+[`0020-nfc.patch`](../../../linux-mt6993/patches/0020-nfc.patch).
 
 - `nfc-tags`: the "NFC Tags" app. It uses the chip only while it is open.
 - `nfc-read`: prints the contents of a tag in a terminal.

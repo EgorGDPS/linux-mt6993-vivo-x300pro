@@ -42,7 +42,7 @@ Restart the phone. The desktop user must be called `user` with id 1000, as on th
   with your text or link. The chip only searches while the app is open.
 - **GPS:** switch on location in Phosh and open a maps app outside. The very first position can take 5 minutes.
 - **Camera:** open the "Camera" app (Snapshot) and allow the access it asks for. All four cameras work; autofocus, zoom and night
-  mode need the patches in [files/camera](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/tree/linux-7.4/files/camera#focus).
+  mode need the changed app: run `camera-app/build.sh` as root, it builds on the phone. See `camera-app/README.md`.
 - **Charging:** 9 V starts by itself with a USB PD charger. See
   [pmos/battery](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/pmos/battery/README.md).
 - **Rotation and automatic brightness:** switch them on in Phosh. Keep automatic suspend off.
