@@ -18,7 +18,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | USB to a PC | network and serial (device mode only) |
 | ✅ | 4G / 5G mobile data | through a patched ModemManager, see [modem](linux-mt6993/modem/README.md); started at boot by [`mt6993-modem`](pmos/system/mt6993-modem.initd) |
 | ✅ | SMS | sending and receiving, checked with Chatty |
-| ✅ | Phone calls | in and out with sound both ways, on 4G (VoLTE), 3G and 2G; earpiece and speaker mode; VoLTE tested with one operator (Vodafone Turkey) and newer than the v0.3 add-ons; see [modem](linux-mt6993/modem/README.md) |
+| ✅ | Phone calls | in and out with sound both ways, on 4G (VoLTE), 3G and 2G; earpiece and speaker mode; VoLTE tested with one operator (Vodafone Turkey); see [modem](linux-mt6993/modem/README.md) |
 | ✅ | Rotation, compass, light sensor | screen rotation and automatic brightness work; compass and gyroscope give readings, see [files/sensors](files/sensors) |
 | ✅ | Speakers | test sound plays (EL2; not listened to at EL1); needs the [tuning file from your phone](FIRMWARE.md) |
 | ✅ | Phone microphones | all three record; speech checked on the main one (EL2) |

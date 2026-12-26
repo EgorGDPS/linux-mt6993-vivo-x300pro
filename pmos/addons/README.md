@@ -33,11 +33,10 @@ Then as the normal user, for the camera: `rc-update --user add pipewire default`
 Restart the phone. The desktop user must be called `user` with id 1000, as on the test phone.
 
 ## Use
-- **Modem:** starts at boot through the `mt6993-modem` service; the v0.3 add-ons do not have that
-  yet, there open the "Modem" app and press Start.
+- **Modem:** starts at boot through the `mt6993-modem` service. The "Modem" app shows its state.
 - **SMS:** Chatty.
-- **Calls:** the add-ons of v0.3 have no VoLTE yet: choose 2G/3G in the Modem app first, then use
-  Calls. With the current sources calls also work on 4G when "VoLTE" is green in the Modem app.
+- **Calls:** use Calls. They work on 4G when "VoLTE" is green in the Modem app; otherwise choose
+  2G/3G there first.
 - **Fingerprint:** open the "Fingerprint" app to add a finger. It then unlocks the lock screen. For
   `sudo` see [files/fingerprint](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/files/fingerprint/README.md#sudo).
 - **NFC:** open the "NFC Tags" app. "Read" shows a tag held to the back, "Share" makes the phone a tag
