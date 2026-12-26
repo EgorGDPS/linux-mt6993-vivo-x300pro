@@ -24,6 +24,7 @@ Board-specific bringup layer for **vivo X300 Pro (`PD2502`)** built on top of th
 - **`files/arch/arm64/boot/dts/mediatek/mt6993-vivo-pd2502.dts`**: PD2502 16 GiB RAM map, GPUEB shared reserved-memory (`0xf3680000`), ramoops (`0xaec00000`), simple-framebuffer (`0xfd470000`, `1260x2800`), Goodix GT9916 SPI6 touchscreen, and enabled SoC peripherals (`&gpueb_mbox`, `&gpufreq`, `&gpu`, `&simplefb_flush`, `&ufs0`, `&usb0`)
 - **`files/drivers/input/touchscreen/goodix_berlin_core.c`**: Goodix Berlin THP mutual-capacitance frame touch support for the PD2502 GT9916 panel
 - **`files/drivers/power/supply/`**: MT6379 charger with battery guard, thermistor and percentage without the hardware gauge
+- **`pmos/apps/`**: [the apps](pmos/apps) made for this phone, among them the camera app; services are in the other `pmos/` folders
 - **`pmos/battery/`**: [9 V USB PD charging and the battery count](pmos/battery/README.md); **`files/sspm/`**: client for the power management processor
 - **`files/drivers/mfd/mtk-spmi-pmic.c`**: PD2502 MT6661_3 touch LDO rail (`vtouch` 1.8V + `avddvtouch` 3.0V) bringup override
 - **`scripts/`**: `build.sh` (everything), `apply_tree.sh` (patches only), `pack_boot.py`, `get-phone-files.sh`. `build_pmos_initramfs.sh`, `pack_boot_images.sh` and `pack_dt_table.py` belong to the first bring-up and are not used by `build.sh`
