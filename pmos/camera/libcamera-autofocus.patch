@@ -17,10 +17,10 @@ index 12e70ec..8be5193 100644
  private:
  	void saveIspParams(uint32_t frame);
 diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
-index 65d826f..9bdc105 100644
+index 65d826f..250a1e6 100644
 --- a/include/libcamera/internal/software_isp/swisp_stats.h
 +++ b/include/libcamera/internal/software_isp/swisp_stats.h
-@@ -56,6 +56,17 @@ struct SwIspStats {
+@@ -56,6 +56,24 @@ struct SwIspStats {
  	 * \brief A histogram of luminance values of all the sampled pixels
  	 */
  	Histogram yHistogram;
@@ -35,14 +35,29 @@ index 65d826f..9bdc105 100644
 +	 * \brief Capture time of the frame that \a sharpness belongs to
 +	 */
 +	uint64_t sharpnessTime;
++	/**
++	 * \brief How much the centre differs from the frame before
++	 *
++	 * Mean difference of a coarse grid of brightnesses, relative to the
++	 * brightness. Focus and exposure hardly change it, a moving camera does.
++	 */
++	float motion;
  };
  
  } /* namespace libcamera */
 diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
-index 6fe60e6..4d53935 100644
+index 6fe60e6..09453b4 100644
 --- a/include/libcamera/internal/software_isp/swstats_cpu.h
 +++ b/include/libcamera/internal/software_isp/swstats_cpu.h
-@@ -56,7 +56,9 @@ public:
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <stdint.h>
+ #include <vector>
+ 
+@@ -56,7 +57,9 @@ public:
  	void setWindow(const Rectangle &window);
  	void startFrame(uint32_t frame);
  	void finishFrame(uint32_t frame, uint32_t bufferId);
@@ -53,15 +68,20 @@ index 6fe60e6..4d53935 100644
  
  	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
  	{
-@@ -104,6 +106,7 @@ private:
+@@ -104,6 +107,12 @@ private:
  	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
  
  	void processBayerFrame2(MappedFrameBuffer &in);
-+	float sharpnessBayer10(MappedFrameBuffer &in) const;
++	void sharpnessBayer10(MappedFrameBuffer &in);
++
++	static constexpr unsigned int kGridColumns = 8;
++	static constexpr unsigned int kGridRows = 6;
++	std::array<float, kGridColumns * kGridRows> grid_{};
++	std::vector<uint16_t> line_;
  	void processQuadBayerFrame(MappedFrameBuffer &in);
  
  	processFrameFn processFrame_;
-@@ -112,6 +115,8 @@ private:
+@@ -112,6 +121,8 @@ private:
  	statsProcessFn stats0_;
  	statsProcessFn stats2_;
  	bool swapLines_;
@@ -92,10 +112,10 @@ index 52f60d9..a1d3b8b 100644
  };
 diff --git a/src/ipa/softisp/algorithms/af.cpp b/src/ipa/softisp/algorithms/af.cpp
 new file mode 100644
-index 0000000..d8b174d
+index 0000000..6dde7e7
 --- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.cpp
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,526 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
 + * Autofocus by contrast, with a hint from a distance sensor
@@ -171,11 +191,21 @@ index 0000000..d8b174d
 +/* The best place has to be this much sharper than the worst */
 +constexpr float kMinContrast = 1.4;
 +constexpr float kMinContrastFine = 1.15;
++/* ... and more without a measured distance, close to the old place */
++constexpr float kLocalContrast = 2.0;
 +/* Start again after so many frames that differ by so much */
 +constexpr float kChange = 2.0;
 +constexpr unsigned int kChangedFrames = 15;
 +/* ... or up to so many, when starting again keeps leading to the same place */
 +constexpr unsigned int kChangedFramesMax = 240;
++
++/* The picture moves when its brightness pattern changes this much per frame */
++constexpr float kMotion = 0.08;
++/* It has to be still for so many frames before a search */
++constexpr unsigned int kStillFrames = 4;
++/* ... but do not wait longer than this */
++constexpr unsigned int kMaxWait = 90;
++constexpr unsigned int kMaxRetries = 2;
 +
 +/* Search this part of the range around the measured distance */
 +constexpr int32_t kHintRange = 9;
@@ -289,6 +319,10 @@ index 0000000..d8b174d
 +	changedFrames_ = kChangedFrames;
 +	target_.reset();
 +	hint_.reset();
++	pending_ = false;
++	retries_ = 0;
++	still_ = 0;
++	waited_ = 0;
 +	openLaser();
 +	state_ = State::Waiting;
 +
@@ -349,8 +383,16 @@ index 0000000..d8b174d
 +{
 +	distance_ = readLaser();
 +	hint_.reset();
-+	if (distance_ > 0 && far_ && near_)
++	local_ = false;
++	pending_ = false;
++	coarseBest_ = 0;
++	if (distance_ > 0 && far_ && near_) {
 +		hint_ = lensFor(distance_);
++	} else if (focused_ && target_ && !retries_) {
++		/* Often it is only a little off: look near the old place first */
++		hint_ = target_;
++		local_ = true;
++	}
 +
 +	if (hint_) {
 +		const int32_t range = (max_ - min_) / kHintRange;
@@ -392,6 +434,7 @@ index 0000000..d8b174d
 +{
 +	const int32_t at = moves_.back().position;
 +
++	retries_ = 0;
 +	LOG(IPASoftIspAf, Info)
 +		<< (focused_ ? "Focused at " : "Nothing to focus on, lens at ") << target
 +		<< " (" << min_ << " to " << max_ << "), distance " << distance_ << " mm";
@@ -413,7 +456,8 @@ index 0000000..d8b174d
 +	std::ostringstream curve;
 +	for (const Point &point : points_)
 +		curve << " " << std::lround(point.position) << ":" << point.sharpness;
-+	LOG(IPASoftIspAf, Debug) << "Sharpness" << curve.str();
++	LOG(IPASoftIspAf, Debug) << "Motion up to " << motion_ << ", sharpness" << curve.str();
++	motion_ = 0;
 +
 +	const auto [worst, best] =
 +		std::minmax_element(points_.begin(), points_.end(),
@@ -422,8 +466,30 @@ index 0000000..d8b174d
 +				    });
 +	const bool edge = best == points_.begin() || best == points_.end() - 1;
 +	const float contrast = best->sharpness / std::max(worst->sharpness, 1e-9f);
++	const unsigned int moving = std::count_if(points_.begin(), points_.end(),
++						  [](const Point &point) { return point.moving; });
++	const bool moved = moving * 5 > points_.size() || best->moving;
++	const float bestSharpness = best->sharpness;
++
++	/*
++	 * What was measured is worth nothing when the picture moved, or when the
++	 * fine sweep does not find what the coarse one did. Wait and try again.
++	 */
++	if ((moved || (state_ == State::Fine && !hint_ && bestSharpness * 2.5f < coarseBest_)) &&
++	    retries_ < kMaxRetries) {
++		LOG(IPASoftIspAf, Debug)
++			<< (moved ? "The picture moved" : "The sweeps do not agree") << ", again";
++		retries_++;
++		pending_ = true;
++		still_ = 0;
++		waited_ = 0;
++		state_ = State::Holding;
++		move(context, target_.value_or(std::lround(best->position)));
++		return;
++	}
 +
 +	if (state_ == State::Coarse) {
++		coarseBest_ = bestSharpness;
 +		focused_ = contrast > kMinContrast;
 +		if (focused_) {
 +			const int32_t centre = std::lround(peak());
@@ -433,7 +499,7 @@ index 0000000..d8b174d
 +			sweep(context, State::Fine, centre - range, centre + range, kFineSteps);
 +			return;
 +		}
-+		arrive(context, default_);
++		arrive(context, target_.value_or(default_));
 +		return;
 +	}
 +
@@ -442,7 +508,9 @@ index 0000000..d8b174d
 +		const bool limit = best->position < min_ + std::abs(step_) ||
 +				   best->position > max_ - std::abs(step_);
 +
-+		if (edge && !limit && contrast > kMinContrastFine) {
++		if ((edge && !limit && contrast > kMinContrastFine) ||
++		    (local_ && (contrast <= kLocalContrast || edge ||
++				bestSharpness < 0.6f * reference_))) {
 +			sweep(context, State::Coarse, min_, max_, kCoarseSteps);
 +			return;
 +		}
@@ -464,13 +532,18 @@ index 0000000..d8b174d
 +	const float sharpness = stats->sharpness;
 +	const uint64_t time = stats->sharpnessTime;
 +
++	const bool moving = stats->motion > kMotion;
++
++	still_ = moving ? 0 : still_ + 1;
++	motion_ = std::max(motion_, stats->motion);
++
 +	switch (state_) {
 +	case State::Waiting:
 +		frames_++;
 +		/* Wakes the sensor up, so that it is ready in time */
 +		if (frames_ == 2)
 +			readLaser();
-+		if (frames_ >= kStartFrames)
++		if (frames_ >= kStartFrames && (still_ >= kStillFrames || frames_ >= kMaxWait))
 +			start(context);
 +		break;
 +
@@ -478,7 +551,7 @@ index 0000000..d8b174d
 +	case State::Fine:
 +		if (time < validFrom_)
 +			break;
-+		points_.push_back({ positionAt(time), sharpness });
++		points_.push_back({ positionAt(time), sharpness, moving });
 +
 +		if (validTo_) {
 +			if (time >= validTo_)
@@ -507,6 +580,12 @@ index 0000000..d8b174d
 +		break;
 +
 +	case State::Holding: {
++		if (pending_) {
++			if (still_ >= kStillFrames || ++waited_ >= kMaxWait)
++				start(context);
++			break;
++		}
++
 +		average_ += (sharpness - average_) / 8;
 +		if (average_ > kChange * reference_ || average_ * kChange < reference_)
 +			changed_++;
@@ -536,8 +615,7 @@ index 0000000..d8b174d
 +			needed = std::min(needed * 4, kChangedFramesMax);
 +
 +		/* Not while the picture still moves: that has no peak */
-+		if (hintChanged_ >= 3 ||
-+		    (changed_ >= needed && std::abs(sharpness - average_) < 0.1f * average_)) {
++		if ((hintChanged_ >= 3 || changed_ >= needed) && still_ >= kStillFrames) {
 +			LOG(IPASoftIspAf, Debug)
 +				<< "Sharpness went from " << reference_ << " to " << average_
 +				<< (hintChanged_ >= 3 ? ", distance changed" : "");
@@ -566,10 +644,10 @@ index 0000000..d8b174d
 +} /* namespace libcamera */
 diff --git a/src/ipa/softisp/algorithms/af.h b/src/ipa/softisp/algorithms/af.h
 new file mode 100644
-index 0000000..93a1e58
+index 0000000..798afd9
 --- /dev/null
 +++ b/src/ipa/softisp/algorithms/af.h
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,110 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/*
 + * Autofocus by contrast, with a hint from a distance sensor
@@ -613,6 +691,7 @@ index 0000000..93a1e58
 +	struct Point {
 +		float position;
 +		float sharpness;
++		bool moving;
 +	};
 +
 +	struct Move {
@@ -661,6 +740,13 @@ index 0000000..93a1e58
 +	std::optional<int32_t> hint_;
 +	unsigned int hintChanged_ = 0;
 +	unsigned int hintSteady_ = 0;
++	unsigned int still_ = 0;
++	unsigned int waited_ = 0;
++	bool pending_ = false;
++	bool local_ = false;
++	unsigned int retries_ = 0;
++	float coarseBest_ = 0;
++	float motion_ = 0;
 +
 +	bool focused_ = false;
 +	float reference_ = 0;
@@ -820,20 +906,21 @@ index 71b95a1..abf1d7e 100644
  	debayer_->moveToThread(&ispWorkerThread_);
  }
 diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
-index 5918024..e933cbe 100644
+index 5918024..6cb9929 100644
 --- a/src/libcamera/software_isp/swstats_cpu.cpp
 +++ b/src/libcamera/software_isp/swstats_cpu.cpp
-@@ -11,6 +11,9 @@
+@@ -11,6 +11,10 @@
  
  #include "libcamera/internal/software_isp/swstats_cpu.h"
  
++#include <cmath>
 +#include <string.h>
 +#include <vector>
 +
  #include <libcamera/base/log.h>
  
  #include <libcamera/stream.h>
-@@ -516,6 +519,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+@@ -516,6 +520,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
  {
  	stride_ = inputCfg.stride;
  	stats_.resize(statsBufferCount);
@@ -841,7 +928,7 @@ index 5918024..e933cbe 100644
  
  	BayerFormat bayerFormat =
  		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
-@@ -541,6 +545,9 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+@@ -541,6 +546,9 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
  			sumShift_ = 0;
  			return 0;
  		case 10:
@@ -851,7 +938,7 @@ index 5918024..e933cbe 100644
  			stats0_ = &SwStatsCpu::statsBGGR10Line0;
  			sumShift_ = 2;
  			return 0;
-@@ -635,19 +642,24 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+@@ -635,19 +643,24 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
  {
  	const uint8_t *src = in.planes()[0].data();
  	const uint8_t *linePointers[3];
@@ -879,56 +966,76 @@ index 5918024..e933cbe 100644
  		(this->*stats0_)(linePointers, stats_[0]);
  		src += stride_ * 2;
  	}
-@@ -666,16 +678,69 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+@@ -666,16 +679,90 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
  	}
  }
  
 +/*
-+ * Contrast between neighbouring pairs of green pixels, in the middle quarter
-+ * (by width and height) of the window, relative to its brightness.
++ * Contrast between neighbouring pairs of green pixels in the middle of the
++ * window, relative to its brightness, and the change of a coarse grid of
++ * brightnesses there since the last frame.
 + */
-+float SwStatsCpu::sharpnessBayer10(MappedFrameBuffer &in) const
++void SwStatsCpu::sharpnessBayer10(MappedFrameBuffer &in)
 +{
 +	/* Typical for 10 bit sensors, and good enough to compare frames */
 +	constexpr unsigned int kBlackLevel = 64;
 +
-+	const unsigned int width = (window_.width / 4) & ~7;
-+	const unsigned int height = window_.height / 4;
-+	const unsigned int x0 = ((window_.x + window_.width * 3 / 8) & ~1) + (greenFirst_ ? 0 : 1);
-+	const unsigned int y0 = (window_.y + window_.height * 3 / 8) & ~1;
++	const unsigned int width = (window_.width * 3 / 8) & ~63;
++	const unsigned int height = (window_.height * 3 / 8) & ~63;
++	const unsigned int x0 = (((window_.x + (window_.width - width) / 2) & ~1)) + (greenFirst_ ? 0 : 1);
++	const unsigned int y0 = (window_.y + (window_.height - height) / 2) & ~1;
++	std::array<float, kGridColumns * kGridRows> grid{};
 +	uint64_t diff = 0;
 +	uint64_t sum = 0;
 +	uint64_t count = 0;
 +
-+	if (width < 8)
-+		return 0;
++	sharedStats_->sharpness = 0;
++	sharedStats_->motion = 0;
++	if (!width || !height)
++		return;
 +
-+	std::vector<uint16_t> line(width);
-+
-+	for (unsigned int y = y0; y < y0 + height; y += 4) {
-+		const uint8_t *src = in.planes()[0].data() + y * stride_ + x0 * 2;
++	line_.resize(width);
++	for (unsigned int y = 0; y < height; y += 6) {
++		const uint8_t *src = in.planes()[0].data() + (y0 + y) * stride_ + x0 * 2;
++		float *cells = &grid[y * kGridRows / height * kGridColumns];
 +
 +		/* Reading camera buffers pixel by pixel is slow without caches */
-+		memcpy(line.data(), src, width * 2);
-+		const uint16_t *g = line.data();
++		memcpy(line_.data(), src, width * 2);
 +
-+		for (unsigned int x = 0; x + 8 <= width; x += 4) {
-+			int a = g[x] + g[x + 2];
-+			int b = g[x + 4] + g[x + 6];
++		for (unsigned int cell = 0; cell < kGridColumns; cell++) {
++			const uint16_t *g = line_.data() + cell * (width / kGridColumns);
++			uint32_t cellSum = 0;
 +
-+			diff += (a - b) * (a - b);
-+			sum += a;
-+			count++;
++			for (unsigned int x = 0; x + 8 <= width / kGridColumns; x += 4) {
++				int a = g[x] + g[x + 2];
++				int b = g[x + 4] + g[x + 6];
++
++				diff += (a - b) * (a - b);
++				cellSum += a;
++				count++;
++			}
++			cells[cell] += cellSum;
++			sum += cellSum;
 +		}
 +	}
 +
 +	if (sum <= 2 * kBlackLevel * count)
-+		return 0;
++		return;
 +
 +	const double mean = static_cast<double>(sum) / count - 2 * kBlackLevel;
 +
 +	/* Without a few levels of signal there is only noise to compare */
-+	return static_cast<double>(diff) / count / (mean * mean + 64);
++	sharedStats_->sharpness = static_cast<double>(diff) / count / (mean * mean + 64);
++
++	const float black = 2.0f * kBlackLevel * count / grid.size();
++	const float total = sum - 2.0f * kBlackLevel * count;
++	float change = 0;
++	for (size_t i = 0; i < grid.size(); i++) {
++		grid[i] = (grid[i] - black) / total;
++		change += std::abs(grid[i] - grid_[i]);
++	}
++	sharedStats_->motion = change;
++	grid_ = grid;
 +}
 +
  /**
@@ -944,7 +1051,8 @@ index 5918024..e933cbe 100644
 +void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input,
 +			      uint64_t timestamp)
  {
-+	sharedStats_->sharpness = sharpness_ ? sharpnessBayer10(input) : 0;
++	if (sharpness_)
++		sharpnessBayer10(input);
 +	sharedStats_->sharpnessTime = timestamp;
 +
  	if (frame % kStatPerNumFrames) {
