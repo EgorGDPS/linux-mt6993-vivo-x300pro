@@ -1473,6 +1473,10 @@ static int cam_probe(struct platform_device *pdev)
 	ret = v4l2_async_nf_register(&cam->notifier);
 	if (ret)
 		goto err_video;
+	/* The focus motor of a sensor is added after cam_notify_bound(), so the last has no node. */
+	ret = v4l2_device_register_subdev_nodes(&cam->v4l2_dev);
+	if (ret)
+		goto err_notifier;
 	ret = media_device_register(&cam->mdev);
 	if (ret)
 		goto err_notifier;

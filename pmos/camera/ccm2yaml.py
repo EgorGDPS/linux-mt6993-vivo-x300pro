@@ -69,9 +69,10 @@ def default_look(path):
     return [((t[8] + t[9]) // 2, m[4]), (t[6], m[4]), (t[7], m[2]), (t[2], m[2]), (t[3], m[0])]
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 or sys.argv[1:] == ['--af']:
         sys.exit(__doc__)
-    tables = [default_look(p) for p in sys.argv[1:]]
+    focus = sys.argv[1] == '--af'       # only for a libcamera with libcamera-autofocus.patch
+    tables = [default_look(p) for p in sys.argv[1 + focus:]]
     print('# made by ccm2yaml.py from this phone\'s own files; do not publish')
     print('%YAML 1.1\n---\nversion: 1\nalgorithms:\n  - BlackLevel:\n      blackLevel: 4096\n  - Awb:\n  - Ccm:\n      ccms:')
     for entry in zip(*tables):
@@ -80,4 +81,4 @@ if __name__ == '__main__':
         print('        - ct: %d' % ct)
         for i in (0, 3, 6):
             print('          %s%s%s' % ('ccm: [ ' if i == 0 else '       ', ', '.join('%7.4f' % v for v in x[i:i + 3]), ' ]' if i == 6 else ','))
-    print('  - Adjust:\n  - Agc:\n...')
+    print('  - Adjust:\n  - Agc:' + ('\n  - Af:' if focus else '') + '\n...')

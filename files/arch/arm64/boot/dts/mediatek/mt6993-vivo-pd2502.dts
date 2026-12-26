@@ -125,6 +125,15 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		camera_front_lens: lens@e {
+			compatible = "vivo,pd2502-dw9800k";
+			reg = <0xe>;
+			vana-supply = <&camera_vdda2>;
+			vdig-supply = <&mt6661_lnc0_8>;
+			vaf-supply = <&mt6661_4_ldc0_3>;
+			vio-supply = <&mt6661_lnc0_10>;
+		};
+
 		camera@10 {
 			compatible = "samsung,s5kjn1";
 			reg = <0x10>;
@@ -139,6 +148,7 @@
 			vddio-supply = <&mt6661_lnc0_10>;
 			vddd-supply = <&camera_front_vddd>;
 			vdda-supply = <&camera_front_vdda>;
+			lens-focus = <&camera_front_lens>;
 			orientation = <0>;
 			rotation = <90>;
 
@@ -162,6 +172,15 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		camera_tele_lens: lens@74 {
+			compatible = "vivo,pd2502-ak7316";
+			reg = <0x74>;
+			vana-supply = <&camera_vdda2>;
+			vdig-supply = <&mt6661_lnc0_8>;
+			vaf-supply = <&mt6661_4_ldc0_3>;
+			vio-supply = <&mt6661_lnc0_10>;
+		};
+
 		camera@10 {
 			compatible = "samsung,s5khp9";
 			reg = <0x10>;
@@ -175,6 +194,7 @@
 			vdda-supply = <&camera_vdda2>;
 			vddl-supply = <&mt6661_lnc0_8>;
 			vddio-supply = <&mt6661_lnc0_10>;
+			lens-focus = <&camera_tele_lens>;
 			orientation = <1>;
 			rotation = <270>;
 
@@ -206,6 +226,15 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		camera_main_lens: lens@c {
+			compatible = "vivo,pd2502-dw9827c";
+			reg = <0xc>;
+			vana-supply = <&camera_vdda2>;
+			vdig-supply = <&mt6661_lnc0_8>;
+			vaf-supply = <&mt6661_5_ldc0_4>;
+			vio-supply = <&mt6661_lnc0_10>;
+		};
+
 		camera@1a {
 			compatible = "sony,imx09a";
 			reg = <0x1a>;
@@ -222,6 +251,7 @@
 			vddl-supply = <&mt6661_lnc0_8>;
 			vddd-supply = <&camera_main_vddd>;
 			vddio-supply = <&mt6661_lnc0_10>;
+			lens-focus = <&camera_main_lens>;
 			orientation = <1>;
 			rotation = <270>;
 
@@ -245,6 +275,15 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		camera_wide_lens: lens@c {
+			compatible = "vivo,pd2502-aw8601";
+			reg = <0xc>;
+			vana-supply = <&camera_vdda2>;
+			vdig-supply = <&mt6661_lnc0_8>;
+			vaf-supply = <&mt6661_5_ldc0_3>;
+			vio-supply = <&mt6661_lnc0_10>;
+		};
+
 		camera@2d {
 			compatible = "samsung,s5kjn1";
 			reg = <0x2d>;
@@ -259,6 +298,7 @@
 			vddio-supply = <&mt6661_lnc0_10>;
 			vddd-supply = <&camera_wide_vddd>;
 			vdda-supply = <&camera_wide_vdda>;
+			lens-focus = <&camera_wide_lens>;
 			orientation = <1>;
 			rotation = <270>;
 
@@ -515,6 +555,18 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 		};
+
+		mt6661_5_ldc0_3: ldc0-3 {
+			regulator-name = "camera-wide-lens";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+
+		mt6661_5_ldc0_4: ldc0-4 {
+			regulator-name = "camera-main-lens";
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3200000>;
+		};
 	};
 };
 
@@ -544,6 +596,12 @@
 				regulator-name = "camera-main-link-vdd12";
 				regulator-min-microvolt = <1200000>;
 				regulator-max-microvolt = <1200000>;
+			};
+
+			mt6661_4_ldc0_3: ldc0-3 {
+				regulator-name = "camera-front-tele-lens";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 		};
 	};

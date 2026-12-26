@@ -74,6 +74,38 @@ static const struct regulator_ops mt6667_pin_ops = {
 	.enable_time = 1000,				\
 }
 
+static const unsigned int mt6661_ldc_volts[] = {
+	1200000, 1500000, 1800000, 2000000, 2400000, 2500000, 2600000, 2700000,
+	2800000, 2900000, 3000000, 3100000, 3200000, 3300000, 3400000, 3500000,
+};
+
+static const struct regulator_ops mt6661_ldc_ops = {
+	.enable = mt6661_ldo_enable,
+	.disable = mt6661_ldo_disable,
+	.is_enabled = regulator_is_enabled_regmap,
+	.list_voltage = regulator_list_voltage_table,
+	.map_voltage = regulator_map_voltage_ascend,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+};
+
+#define MT6661_LDC(_id, _name, _vsel, _en) {		\
+	.name = _name,					\
+	.of_match = _name,				\
+	.regulators_node = "regulators",		\
+	.id = _id,					\
+	.type = REGULATOR_VOLTAGE,			\
+	.owner = THIS_MODULE,				\
+	.ops = &mt6661_ldc_ops,				\
+	.volt_table = mt6661_ldc_volts,			\
+	.n_voltages = ARRAY_SIZE(mt6661_ldc_volts),	\
+	.vsel_reg = _vsel,				\
+	.vsel_mask = 0x0f,	/* the rest is fine tuning */	\
+	.enable_reg = _en,				\
+	.enable_mask = BIT(0),				\
+	.enable_time = 1000,				\
+}
+
 #define MT6661_LDO(id, name, vsel, en)	MT6661_SUPPLY(id, name, vsel, en, 500000, 6250, 256, &mt6661_ldo_ops)
 #define MT6661_BUCK(id, name, vsel, en)	MT6661_SUPPLY(id, name, vsel, en, 0, 5000, 241, &mt6661_buck_ops)
 
@@ -81,6 +113,8 @@ static const struct regulator_desc mt6661_ldos[] = {
 	MT6661_LDO(0, "lnc0-8", 0x24b, 0x2087),
 	MT6661_LDO(1, "lnc0-10", 0x24d, 0x2007),
 	MT6661_BUCK(2, "buck5", 0x244, 0x1687),
+	MT6661_LDC(3, "ldc0-3", 0x1e61, 0x1f07),
+	MT6661_LDC(4, "ldc0-4", 0x1e62, 0x1f47),
 };
 
 /* These chips have other users too, and mtk-spmi-pmic looks after them */
@@ -103,6 +137,7 @@ static const struct regulator_desc mt6661_shared[] = {
 		.enable_mask = BIT(0),
 		.enable_time = 1000,
 	},
+	MT6661_LDC(2, "ldc0-3", 0x1e61, 0x1f07),
 };
 
 static const struct regulator_desc mt6667_pins[] = { {

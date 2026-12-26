@@ -1,10 +1,8 @@
 # Cameras
 
-The front and ultrawide cameras (Samsung S5KJN1) work in camera apps: 4080x3072 at 30 frames per second. The I2C
-address of the ultrawide is 0x2d, not the 0x36 of the stock device tree.
-The telephoto (S5KHP9, 4080x3072) and the main camera (Sony IMX09A, 4096x3072) send their colour bars without a wrong
-bit and are listed by libcamera; real pictures have not been checked yet, and there is no focus or image stabiliser
-control. The main sensor answers at 0x1a, not the 0x10 of the stock device tree.
+All four cameras work in camera apps, at 30 frames per second: front and ultrawide (Samsung S5KJN1, 4080x3072),
+telephoto (S5KHP9, 4080x3072) and main (Sony IMX09A, 4096x3072). The image stabilisers are not used. The ultrawide
+answers at I2C address 0x2d and the main sensor at 0x1a, not at the 0x36 and 0x10 of the stock device tree.
 
 - `mt6993-camera.c` receives the picture from the sensor and writes it to memory, one 16-bit word per pixel.
   Nothing of MediaTek's image processor is used. The receiver set-up follows MediaTek's GPL-2.0 driver, and
@@ -14,6 +12,7 @@ control. The main sensor answers at 0x1a, not the 0x10 of the stock device tree.
 - `pd2502-camera-sensor.c` drives the telephoto and the main sensor. Their register lists are vivo's and not here:
   `get-phone-files.sh` makes `/lib/firmware/pd2502/s5khp9.cam` and `imx09a.cam` from your phone's own files with
   `pmos/camera/sensor2cam.py`. Without its file only that camera is missing.
+- `pd2502-camera-lens.c` moves the four focus motors (see below).
 - The front and ultrawide sensors use the mainline `s5kjn1` driver with two more supplies (`patches/0021-camera.patch` in
   linux-mt6993).
 - [`pmos/camera`](../../pmos/camera) has the service that loads the drivers and the settings for the programs.
@@ -51,6 +50,25 @@ MediaTek's part comes from OnePlus's GPL-2.0 release for the MT6993,
   lanes down and nothing arrives, although the sensor runs. Its supplies must be on whenever this camera is, and
   nothing else: the chip needs no clock, firmware or commands to stay out of the way.
 - BUCK5 of the fifth MT6661 (1.05 V) feeds more than the camera: switching it off restarts the phone.
+
+## Focus
+
+| Camera | Motor | I2C address | Range |
+| --- | --- | --- | --- |
+| Front | DW9800K | 0x0e | 0-1023 |
+| Ultrawide | AW8601 | 0x0c | 0-1023 |
+| Telephoto | AK7316 | 0x74 | 0-16383 |
+| Main | DW9827C | 0x0c | 0-1023 |
+
+The addresses in the stock device tree are placeholders. A motor has power only while its sensor runs. The AK7316
+rejects a position while it is in standby, and reports one only when awake.
+
+libcamera 0.8.0 has no autofocus for cameras that use its software image processing.
+[`libcamera-autofocus.patch`](../../pmos/camera/libcamera-autofocus.patch) adds it: the lens passes over its range,
+stops where the middle of the picture is sharpest, and searches again when the scene changes. So far this was tried in a simulation only. It becomes active with a
+line `  - Af:` in the colour file (`ccm2yaml.py --af`). An unpatched libcamera refuses such a file, so keep the patched
+one apart, for example with the prefix `/usr/local` and the settings directory `/usr/local/etc`; musl looks for
+libraries there first.
 
 ## Colours
 
