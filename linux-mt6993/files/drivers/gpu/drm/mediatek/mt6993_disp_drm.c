@@ -135,6 +135,27 @@ static unsigned int min_frame_us = 9000;
 module_param(min_frame_us, uint, 0644);
 MODULE_PARM_DESC(min_frame_us, "Minimum frame period in us (default: 9000 = ~111 Hz, ensures >=800us idle gap)");
 
+/*
+ * The panel gives a pulse (TE) at the start of each of its own refreshes, every
+ * 8.28 ms at 120 Hz, and a frame takes 8.0 ms to send. One started at the pulse
+ * stays ahead of the line being shown all the way; one started at any other time
+ * crosses it, which shows as green flashes and stray lines.
+ */
+#define TE_PERIOD_US			8282
+#define TE_LATE_US			100	/* this long after the pulse is still in time */
+#define TE_SPIN_US			250	/* awake this long before the pulse */
+#define TE_TIMEOUT_US			20000
+
+static bool use_te = true;
+module_param(use_te, bool, 0644);
+MODULE_PARM_DESC(use_te, "Start each frame at the panel's TE pulse (default: true)");
+
+static unsigned long te_frames, te_missing;
+module_param(te_frames, ulong, 0444);
+MODULE_PARM_DESC(te_frames, "Frames started at a TE pulse");
+module_param(te_missing, ulong, 0444);
+MODULE_PARM_DESC(te_missing, "Frames sent without one, none came in 20 ms");
+
 static bool force_lk_fb;
 module_param(force_lk_fb, bool, 0644);
 MODULE_PARM_DESC(force_lk_fb, "Copy GEM buffer into fixed LK FB 0xfd470000 instead of flipping OVL_EXDMA_ADDR");
@@ -199,6 +220,10 @@ struct mt6993_disp {
 	u32 hw_brightness;
 	bool hbm_enabled;
 	struct drm_pending_vblank_event *pending_event;
+	struct drm_pending_vblank_event *sending_event;
+	ktime_t last_te;
+	bool te_synced;
+	bool flip_unsaid;
 	bool flip_pending;
 	bool panel_sleeping;
 	bool hw_lost;
@@ -584,6 +609,66 @@ static int mt6993_dsi_recover(struct mt6993_disp *disp, const char *reason,
 	return ret;
 }
 
+/* The new buffer is the one being read from here on: tell DRM, once per frame. */
+static void mt6993_disp_flip_done(struct mt6993_disp *disp)
+{
+	struct drm_pending_vblank_event *event = disp->sending_event;
+	unsigned long flags;
+
+	if (!disp->flip_unsaid)
+		return;
+	disp->flip_unsaid = false;
+	disp->sending_event = NULL;
+	drm_crtc_handle_vblank(&disp->crtc);
+	if (event) {
+		spin_lock_irqsave(&disp->drm.event_lock, flags);
+		drm_crtc_send_vblank_event(&disp->crtc, event);
+		spin_unlock_irqrestore(&disp->drm.event_lock, flags);
+	}
+}
+
+/* Until the panel's next pulse, or no time at all if it has only just been. */
+static void mt6993_disp_wait_te(struct mt6993_disp *disp)
+{
+	void __iomem *intsta = disp->dsi0 + DSI_INTSTA;
+	s64 since = ktime_us_delta(ktime_get(), disp->last_te);
+	u32 status, left;
+	int ret = -ETIMEDOUT;
+
+	disp->te_synced = false;
+	if (!use_te)
+		return;
+
+	/* The flag was cleared at the last pulse used, so it now stands for a later one. */
+	if (since < TE_PERIOD_US + TE_LATE_US && (readl(intsta) & DSI_INTSTA_TE_RDY)) {
+		disp->last_te = ktime_add_us(disp->last_te, TE_PERIOD_US);
+		goto synced;
+	}
+
+	/* Flags are cleared by writing 0. */
+	writel((u32)~DSI_INTSTA_TE_RDY, intsta);
+	if (since < USEC_PER_SEC) {
+		left = TE_PERIOD_US - (u32)since % TE_PERIOD_US;
+		if (left > TE_SPIN_US + 50) {
+			usleep_range(left - TE_SPIN_US - 50, left - TE_SPIN_US);
+			writel((u32)~DSI_INTSTA_TE_RDY, intsta);
+		}
+		ret = readl_poll_timeout_atomic(intsta, status, status & DSI_INTSTA_TE_RDY,
+						2, 2 * TE_SPIN_US);
+	}
+	if (ret)
+		ret = readl_poll_timeout(intsta, status, status & DSI_INTSTA_TE_RDY,
+					 10, TE_TIMEOUT_US);
+	if (ret) {
+		te_missing++;
+		return;
+	}
+	disp->last_te = ktime_get();
+synced:
+	te_frames++;
+	disp->te_synced = true;
+}
+
 static int mt6993_disp_send_frame_once(struct mt6993_disp *disp,
 				       dma_addr_t addr, void *vaddr, u32 pitch,
 				       const char **fail_stage)
@@ -655,11 +740,14 @@ static int mt6993_disp_send_frame_once(struct mt6993_disp *disp,
 	 * Arm DISP_MUTEX0_EN and kick DSI_START atomically with IRQs disabled
 	 * so preemption/IRQs cannot split OVL_EXDMA3/DSC0 start from DSI0 start.
 	 */
+	mt6993_disp_wait_te(disp);
 	{
 		unsigned long irq_flags;
 		u32 val, status;
 
 		local_irq_save(irq_flags);
+		if (disp->te_synced)
+			writel((u32)~DSI_INTSTA_TE_RDY, disp->dsi0 + DSI_INTSTA);
 		mt6993_rmw(disp->dsi0 + DSI_INTSTA,
 			   DSI_INTSTA_CMD_DONE | DSI_INTSTA_FRAME_DONE, 0);
 		writel(DSI_MEM_CONTI_VAL, disp->dsi0 + DSI_MEM_CONTI);
@@ -673,6 +761,7 @@ static int mt6993_disp_send_frame_once(struct mt6993_disp *disp,
 		writel(val & ~BIT(0), disp->dsi0 + DSI_START);
 		writel(val | BIT(0), disp->dsi0 + DSI_START);
 		local_irq_restore(irq_flags);
+		mt6993_disp_flip_done(disp);
 
 		ret = readl_poll_timeout(disp->dsi0 + DSI_INTSTA, status,
 					 (status & DSI_INTSTA_CMD_DONE) &&
@@ -761,6 +850,12 @@ static int mt6993_disp_send_frame(struct mt6993_disp *disp, dma_addr_t addr,
 	disp->frame_count++;
 	pace_us = disp->active_frame_us ? disp->active_frame_us : min_frame_us;
 	mutex_unlock(&disp->hw_lock);
+
+	/* The pulses set the pace; at 60 Hz the one in between is let go by. */
+	if (disp->te_synced) {
+		pace_us = pace_us > TE_PERIOD_US * 3 / 2 ? TE_PERIOD_US * 3 / 2 : 0;
+		elapsed_us = ktime_us_delta(ktime_get(), disp->last_te);
+	}
 
 	if (pace_us && elapsed_us < pace_us) {
 		unsigned long pad = pace_us - elapsed_us;
@@ -867,6 +962,8 @@ static void mt6993_disp_flip_work(struct work_struct *work)
 		event = disp->pending_event;
 		disp->pending_event = NULL;
 		disp->flip_pending = false;
+		disp->sending_event = event;
+		disp->flip_unsaid = true;
 		spin_unlock_irqrestore(&disp->lock, flags);
 
 		if (addr && pitch) {
@@ -878,13 +975,8 @@ static void mt6993_disp_flip_work(struct work_struct *work)
 				     readl(disp->dsi0 + DSI_INTSTA));
 		}
 
-		drm_crtc_handle_vblank(&disp->crtc);
-
-		if (event) {
-			spin_lock_irqsave(&disp->drm.event_lock, flags);
-			drm_crtc_send_vblank_event(&disp->crtc, event);
-			spin_unlock_irqrestore(&disp->drm.event_lock, flags);
-		}
+		/* nothing was sent, or not as far as its start */
+		mt6993_disp_flip_done(disp);
 	}
 }
 
