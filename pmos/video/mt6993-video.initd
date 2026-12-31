@@ -1,0 +1,55 @@
+#!/sbin/openrc-run
+
+description="Vivo X300 Pro (MT6993) memory speed, video encoder and decoder"
+
+DIR=${MT6993_MODULES:-/usr/local/lib/mt6993}
+STATE=${MT6993_VIDEO_STATE:-/var/lib/mt6993-video}
+MODS="mt6993-dvfsrc mc videodev videobuf2-common videobuf2-v4l2 videobuf2-memops videobuf2-dma-sg v4l2-mem2mem mt6993-vcp mt6993-vcodec"
+
+depend() {
+	need localmount
+	after modules kmod-sets mt6993-sspm mt6993-camera
+	before greetd
+}
+
+load() {
+	for m in $MODS; do
+		grep -q "^$(echo "$m" | tr - _) " /proc/modules && continue
+		echo "$m" > "$STATE/loading"
+		a=; [ "$m" = mt6993-dvfsrc ] && a="${floor:+floor=$floor}"
+		insmod "$DIR/$m.ko" $a || { echo "$m" > "$STATE/failed"; break; }
+	done
+	rm -f "$STATE/loading"
+	sync
+}
+
+# As for the cameras: loading runs beside the boot, and if the phone went down in the middle of it,
+# video stays off until the mark is removed.
+start() {
+	mkdir -p "$STATE"
+	if [ -e "$STATE/loading" ]; then
+		eerror "The last start stopped while loading $(cat "$STATE/loading"): hardware video stays off."
+		eerror "To try again: rm $STATE/loading; rc-service mt6993-video start"
+		return 1
+	fi
+	ebegin "Loading video drivers"
+	rm -f "$STATE/failed"
+	echo start > "$STATE/loading"
+	sync
+	load </dev/null >/dev/null 2>&1 &
+	i=0
+	while [ -e "$STATE/loading" ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ ! -e "$STATE/loading" ] && [ ! -e "$STATE/failed" ]
+	eend $? "not finished: $(cat "$STATE/loading" "$STATE/failed" 2>/dev/null)"
+}
+
+# The helper processor starts once per boot, so its driver stays loaded.
+stop() {
+	[ "$RC_GOINGDOWN" = YES ] && return 0
+	ebegin "Removing the video driver"
+	rmmod mt6993_vcodec
+	eend $?
+}

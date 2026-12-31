@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install the PD2502 add-ons on the phone: Wi-Fi, Bluetooth, sound,
-# vibration, torch, sensors, SMS and calls, fingerprint, GPS, camera, power and fast charging.
+# vibration, torch, sensors, SMS and calls, fingerprint, GPS, camera, video, power and fast charging.
 # Run as root from the unpacked folder. Writes files only, never partitions.
 # DESTDIR=/some/folder installs there instead, to have a look first.
 set -eu
@@ -86,6 +86,9 @@ put 644 camera/configuration.yaml /etc/libcamera/configuration.yaml
 put 644 camera/50-camera-only.conf /etc/wireplumber/wireplumber.conf.d/50-camera-only.conf
 put 644 camera/51-camera-names.conf /etc/wireplumber/wireplumber.conf.d/51-camera-names.conf
 put 644 camera/70-mt6993-camera.rules /etc/udev/rules.d/70-mt6993-camera.rules
+# video encoder and decoder, memory speed
+put 755 video/mt6993-video.initd /etc/init.d/mt6993-video
+[ -e "$D/etc/conf.d/mt6993-video" ] || put 644 video/mt6993-video.confd /etc/conf.d/mt6993-video
 mkdir -p "$D/root/modem/fs"
 
 [ -d "$BK" ] && echo "old versions are in $BK"

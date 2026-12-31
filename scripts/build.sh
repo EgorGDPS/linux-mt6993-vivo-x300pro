@@ -71,7 +71,7 @@ MODS="sound/soundcore.ko sound/core/snd.ko sound/core/snd-timer.ko sound/core/sn
 	drivers/media/v4l2-core/v4l2-fwnode.ko drivers/media/v4l2-core/v4l2-cci.ko
 	drivers/media/common/videobuf2/videobuf2-common.ko drivers/media/common/videobuf2/videobuf2-v4l2.ko
 	drivers/media/common/videobuf2/videobuf2-memops.ko drivers/media/common/videobuf2/videobuf2-dma-contig.ko
-	drivers/media/i2c/s5kjn1.ko drivers/dma-buf/heaps/system_heap.ko"
+	drivers/media/v4l2-core/v4l2-mem2mem.ko drivers/media/i2c/s5kjn1.ko drivers/dma-buf/heaps/system_heap.ko"
 kmake -s Image mediatek/mt6993-vivo-pd2502.dtb
 kmake -s $MODS		# only what the phone loads, not the whole configuration
 KREL=$(cat "$LINUX/include/config/kernel.release")
@@ -95,11 +95,12 @@ gzip -9nc "$U/uniLoader" > "$WORK/uniLoader.gz"
 
 echo "== other modules"
 rm -rf "$WORK/ext"; mkdir -p "$WORK/ext"
-cp -r "$REPO/files/sound/mt6993_audio" "$REPO/files/periph" "$REPO/files/usb-host" "$REPO/files/sensors" "$REPO/files/sspm" "$REPO/files/camera" \
+cp -r "$REPO/files/sound/mt6993_audio" "$REPO/files/periph" "$REPO/files/usb-host" "$REPO/files/sensors" "$REPO/files/sspm" "$REPO/files/camera" "$REPO/files/video" \
 	"$REPO/files/bluetooth" "$REPO/linux-mt6993/modem" "$REPO"/files/fingerprint/{ffa,gud,goodix} \
 	"$REPO"/files/gps/{conninfra,gps} "$WORK/ext/"
 mkdir "$WORK/ext/pd2502-pd"; cp "$REPO"/pmos/pd2502-pd/{Makefile,mt6379_pd.c,sc8550v_monitor.c,policy.h,pd2502-tcpm.h} "$WORK/ext/pd2502-pd/"
 cp "$LINUX"/drivers/firmware/arm_ffa/{bus,driver,smccc}.c "$LINUX/drivers/firmware/arm_ffa/common.h" "$WORK/ext/ffa/"
+cp "$LINUX/drivers/media/common/videobuf2/videobuf2-dma-sg.c" "$WORK/ext/video/"
 for d in "$WORK"/ext/*/; do
 	X=	# both are built just before
 	case $(basename "$d") in gud) X=$WORK/ext/ffa/Module.symvers ;; gps) X=$WORK/ext/conninfra/Module.symvers ;; esac
@@ -120,7 +121,7 @@ for m in $MODS; do
 	esac
 	strip_to "$LINUX/$m" "$A/modules/$t"
 done
-for m in "$WORK"/ext/{mt6993_audio,periph,usb-host,sensors,sspm,camera,ffa,gud,goodix,conninfra,gps}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
+for m in "$WORK"/ext/{mt6993_audio,periph,usb-host,sensors,sspm,camera,video,ffa,gud,goodix,conninfra,gps}/*.ko; do strip_to "$m" "$A/modules/mt6993"; done
 strip_to "$WORK/ext/pd2502-pd/mt6379_pd.ko" "$A/modules/pd2502-pd"
 for m in "$WORK"/ext/modem/*.ko; do strip_to "$m" "$A/modules/modem"; done
 strip_to "$WORK/ext/bluetooth/btmt6653.ko" "$A/modules/mt6653/bt"
@@ -131,6 +132,7 @@ mkdir -p "$A/fingerprint"; cp "$REPO"/pmos/fingerprint/* "$REPO"/pmos/apps/finge
 mkdir -p "$A/gps"; cp "$REPO"/pmos/gps/* "$REPO/files/gps/android-files.txt" "$A/gps/"
 "$REPO/files/gps/android/build.sh" "$A/gps"
 mkdir -p "$A/camera"; cp "$REPO"/pmos/camera/* "$A/camera/"
+mkdir -p "$A/video"; cp "$REPO"/pmos/video/* "$A/video/"
 mkdir -p "$A/camera-app"; cp "$REPO"/pmos/apps/camera/* "$A/camera-app/"
 [ -z "${MODEMMANAGER:-}" ] || cp "$MODEMMANAGER" "$A/modem/ModemManager"
 cp "$REPO"/pmos/modem/{mt6993-callaudio,mt6993-modem-start,mt6993-modem-boot,mt6993-modem.sudoers,*.service} "$REPO"/pmos/apps/modem-status/* \

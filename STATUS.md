@@ -1,6 +1,6 @@
 # Port status: vivo X300 Pro (PD2502)
 
-Linux 7.4-rc7 with postmarketOS (Phosh) on slot B, last updated 2026-12-26.
+Linux 7.4-rc7 with postmarketOS (Phosh) on slot B, last updated 2027-01-01.
 Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 
 ✅ works  ❗ partial, read the note  ❌ dead (not working or not ported)
@@ -13,7 +13,7 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | KVM | EL2 only; a test guest ran on all 8 cores |
 | ✅ | Internal storage (UFS) | root filesystem |
 | ✅ | GPU (Mali-G1 Ultra) | panthor; runs the desktop |
-| ✅ | Display | 1260x2800, 120 Hz, normal screen blanking; brightness slider up to 65% of the panel's limit, the rest through the `hbm` attribute |
+| ✅ | Display | 1260x2800, 120 Hz, normal screen blanking; frames now start at the panel's sync pulse, which ended the green flashes and stray lines; brightness slider up to 65% of the panel's limit, the rest through the `hbm` attribute |
 | ✅ | Touchscreen | multi-touch; fast typing can register some touches twice |
 | ✅ | USB to a PC | network and serial (device mode only) |
 | ✅ | 4G / 5G mobile data | through a patched ModemManager, see [modem](linux-mt6993/modem/README.md); started at boot by [`mt6993-modem`](pmos/system/mt6993-modem.initd) |
@@ -32,6 +32,8 @@ Tested at EL2 unless noted; see the [EL1/EL2 table](README.md#el1-el2-and-kvm).
 | ✅ | Charging | 5 V, and 9 V USB PD at up to about 11 W through a [service](pmos/battery); no FlashCharge; the battery percentage can be a few percent off |
 | ✅ | USB host (OTG) | powers a plugged-in device with 5 V (up to 0.8 A) and talks to it at USB 2 speed; tried with one device, not with sticks or hubs; see [files/usb-host](files/usb-host) |
 | ✅ | Cameras | Main, ultrawide, telephoto and front work in the camera app: 12 megapixel photos, 1080p video. Autofocus (the main camera also uses the laser distance sensor), automatic exposure, zoom slider up to 100x and a night mode need a [patched libcamera, PipeWire plugin and camera app](pmos/apps/camera), which a script builds on the phone. Pictures are noisy in the dark. No image stabiliser. |
+| ✅ | Hardware video | decoder for H.264, HEVC (also 10-bit), VP9 and AV1, encoder for H.264 and HEVC, as V4L2 devices for GStreamer and ffmpeg; 1080p H.264 at about 160 (decoding) and 110 (encoding) pictures a second; tested at EL2 only; GStreamer programs use it by themselves, Firefox does not; see [files/video](files/video) |
+| ✅ | Memory speed, core voltage | DVFSRC runs: memory copies at 18 GB/s instead of 9.7, the level goes up on demand of the hardware and down in sleep; the cost in battery is not measured; see [files/video](files/video#memory-speed) |
 | ✅ | Vibration, torch | not tried by hand at EL1 |
 
 ## Partial

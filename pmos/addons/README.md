@@ -1,6 +1,6 @@
 # PD2502 add-ons
 
-Wi-Fi, Bluetooth, sound, vibration, torch, sensors, NFC, USB devices, SMS, phone calls, fingerprint, GPS, cameras, CPU speed caps and
+Wi-Fi, Bluetooth, sound, vibration, torch, sensors, NFC, USB devices, SMS, phone calls, fingerprint, GPS, cameras, hardware video, CPU speed caps and
 9 V charging for the
 **vivo X300 Pro (PD2502) only**, for a kernel built with the same version of `scripts/build.sh` (`7.4.0-rc7-mt6993-mainline`), with postmarketOS edge and Phosh.
 
@@ -18,7 +18,7 @@ On the phone, as root, in the unpacked folder:
     ./install.sh
     ./get-phone-files.sh
     for s in kmod-sets local mt6993-audio mt6993-periph mt6993-nfc neard usb-host mt6993-sensors mt6653-wifi mt6653-bluetooth mt6993-fingerprint \
-        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge mt6993-gnss mt6993-camera mt6993-modem; do
+        mt6993-heal mt6993-sspm cpu-cap gauge-save fast-charge mt6993-gnss mt6993-camera mt6993-video mt6993-modem; do
         rc-update add $s default
     done
 
@@ -44,6 +44,8 @@ Restart the phone. The desktop user must be called `user` with id 1000, as on th
 - **GPS:** switch on location in Phosh and open a maps app outside. The very first position can take 5 minutes.
 - **Camera:** open the "Camera" app (Snapshot) and allow the access it asks for. All four cameras work; autofocus, zoom and night
   mode need the changed app: run `camera-app/build.sh` as root, it builds on the phone. See `camera-app/README.md`.
+- **Video:** GStreamer programs use the hardware by themselves. See
+  [files/video](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/files/video/README.md).
 - **Charging:** 9 V starts by itself with a USB PD charger. See
   [pmos/battery](https://github.com/EgorGDPS/linux-mt6993-vivo-x300pro/blob/linux-7.4/pmos/battery/README.md).
 - **Rotation and automatic brightness:** switch them on in Phosh. Keep automatic suspend off.
